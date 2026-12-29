@@ -10,3 +10,4 @@ export * from "./social.js";
 export * from "./events.js";
 export * from "./push.js";
 export * from "./mentions.js";
+export * from "./gif.js";

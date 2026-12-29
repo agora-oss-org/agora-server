@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+- **GIF addresses must be GIPHY.** A comment's or chat message's `gif` was stored unchecked
+  (`z.unknown()`), and every reader's device fetches those addresses directly — so a hostile client
+  could plant any URL (a tracking pixel harvesting reader IPs, for one) in a thread or conversation.
+  The new `gifSchema` (`@agora-server/contract`) accepts only the SDK's `GifData` shape, with `url`,
+  `gifUrl` and `gifPreviewUrl` each required to be an `https` address on `giphy.com` or a subdomain —
+  no credentials, no explicit port — and stores the **normalised** address so every client resolves
+  the host that was checked. Unknown keys are dropped. Enforced on all five write paths: comment
+  create/update, message send (JSON **and** the multipart path, which previously skipped body
+  validation for `gif` entirely) and message edit; a bad gif is `400 <feature>/invalid-body`.
+  On the read side, `shapeComment`/`shapeChatMessage` and the `message:updated` socket payload now
+  return `gif: null` for any stored gif that fails the check, so rows written before this change
+  can't reach a client either. **Client impact:** a non-GIPHY GIF source (Tenor, self-hosted) is now
+  rejected, and `altText`/`aspectRatio` must match the SDK's `GifData` (`aspectRatio` a decimal string).
+
 ### Fixed
 - **The compose `demo` service passed only 7 of the demo image's 11 runtime knobs.** Three of the four
   it dropped default to values that are wrong for any self-hosted deployment:

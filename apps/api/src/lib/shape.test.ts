@@ -87,7 +87,10 @@ function commentRow(over: Record<string, any> = {}) {
     userId: "u1",
     parentId: null,
     content: "a comment",
-    gif: { url: "g" },
+    gif: {
+      id: "g1", url: "https://giphy.com/gifs/g1", gifUrl: "https://media1.giphy.com/media/g1/200w.gif",
+      gifPreviewUrl: "https://media1.giphy.com/media/g1/giphy-preview.gif", altText: "", aspectRatio: "1.5",
+    },
     mentions: [],
     upvotes: [],
     downvotes: [],
@@ -160,8 +163,15 @@ describe("shapeComment", () => {
   it("preserves content when not deleted", () => {
     const c = shapeComment(commentRow());
     expect(c.content).toBe("a comment");
-    expect(c.gif).toEqual({ url: "g" });
+    expect((c.gif as any).gifUrl).toBe("https://media1.giphy.com/media/g1/200w.gif");
     expect(c.userDeletedAt).toBeNull();
+  });
+
+  it("blanks a stored gif whose address is not GIPHY (rows written before the write-side check)", () => {
+    const row = commentRow();
+    const c = shapeComment({ ...row, gif: { ...(row.gif as object), gifUrl: "https://evil.example/track.gif" } });
+    expect(c.gif).toBeNull();
+    expect(c.content).toBe("a comment"); // only the gif is dropped
   });
 
   it("blanks content/gif when user-deleted (Reddit-style), keeping the row", () => {

@@ -12,7 +12,7 @@ import {
   stewardCases, stewardCaseEvents, userSuspensions,
   events, eventRsvps, eventInvites,
 } from "../db/schema/index.js";
-import { REACTION_TYPES } from "@agora-server/contract";
+import { REACTION_TYPES, safeGif } from "@agora-server/contract";
 import type { ReactionType, ReactionCounts, User, Entity, Comment, AuthUser, Report } from "@agora-server/contract";
 
 // ─── Shared contract surface (re-exported from @agora-server/contract) ──────────────
@@ -141,7 +141,7 @@ export function shapeComment(
     parentId: row.parentId ?? null,
     // Reddit-style placeholder: blank content/gif once the author deletes it.
     content: deleted ? null : row.content ?? null,
-    gif: deleted ? null : row.gif ?? null,
+    gif: deleted ? null : safeGif(row.gif),
     mentions: (row.mentions as unknown[]) ?? [],
     upvotes: row.upvotes ?? [],
     downvotes: row.downvotes ?? [],
@@ -585,7 +585,7 @@ export function shapeChatMessage(row: ChatMessageRow, opts: { userReactions?: st
     conversationId: row.conversationId,
     userId: row.userId ?? null,
     content: deleted ? null : row.content ?? null,
-    gif: deleted ? null : row.gif ?? null,
+    gif: deleted ? null : safeGif(row.gif),
     mentions: (row.mentions as unknown[]) ?? [],
     metadata: (row.metadata as Record<string, unknown>) ?? {},
     parentMessageId: row.parentMessageId ?? null,

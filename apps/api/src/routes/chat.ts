@@ -2,7 +2,7 @@
 // REST writes fan out durable socket.io events (realtime/socket.ts) after the DB commit.
 import { Hono } from "hono";
 import { and, eq, desc, asc, count, inArray, gt, ne, sql } from "drizzle-orm";
-import { muteConversationSchema } from "@agora-server/contract";
+import { muteConversationSchema, gifSchema, safeGif } from "@agora-server/contract";
 import type { Variables } from "../http/context.js";
 import { Errors } from "../http/errors.js";
 import { requireAuth } from "../middleware/auth.js";
@@ -383,6 +383,9 @@ export const chatRoutes = new Hono<{ Variables: Variables }>()
       const f = form["files"];
       attachedFiles = (Array.isArray(f) ? f : f ? [f] : []).filter((x): x is File => typeof x !== "string");
       // File-only messages are valid; otherwise require content or a gif (mirrors sendMessageSchema).
+      // Multipart bypasses sendMessageSchema, so the gif gets the same GIPHY-only check here — an
+      // unchecked address would be fetched by every reader's device.
+      if (body.gif !== undefined && body.gif !== null) body.gif = parseBody(gifSchema, body.gif, "chat");
       if (!body.content && !body.gif && attachedFiles.length === 0) {
         throw Errors.badRequest("chat/empty-message", "Message needs content, a gif, or a file");
       }
@@ -436,7 +439,7 @@ export const chatRoutes = new Hono<{ Variables: Variables }>()
       editedAt: new Date(),
     }).where(eq(chatMessages.id, msg.id)).returning();
     emitToConversation(convo.id, "message:updated", {
-      messageId: row!.id, conversationId: convo.id, content: row!.content, gif: row!.gif as any,
+      messageId: row!.id, conversationId: convo.id, content: row!.content, gif: safeGif(row!.gif),
       mentions: row!.mentions as any, metadata: row!.metadata as any, editedAt: row!.editedAt,
     });
     return c.json(await enrichSpaceReputation(c, shapeChatMessage(row!)));

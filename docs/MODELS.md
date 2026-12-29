@@ -15,10 +15,18 @@ moderationStatus(approved|removed|null), moderatedAt?, moderatedById?, moderated
 
 ## Comment
 `id, projectId, foreignId?, entityId, entity?, userId, user?, parentId?, parentComment?, content?,
-gif?(GifData), mentions[], upvotes[] (v6), downvotes[] (v6), reactionCounts, userReaction?, repliesCount,
+gif?(GifData — GIPHY-only, see below), mentions[], upvotes[] (v6), downvotes[] (v6), reactionCounts, userReaction?, repliesCount,
 metadata(jsonb), createdAt, updatedAt, deletedAt?, parentDeletedAt? (v6), userDeletedAt? (Reddit-style),
 moderationStatus, moderatedAt?, moderatedById?, moderatedByType?, moderationReason?`
 `include`: user | entity | space | parent
+
+### GifData (comments + chat messages)
+`id, url, gifUrl, gifPreviewUrl, altText, aspectRatio` — the shape the SDK's GIPHY picker sends.
+**GIPHY-only:** `url`, `gifUrl` and `gifPreviewUrl` must each be an `https` address on `giphy.com` or
+a subdomain (no credentials, no port); anything else is `400 <feature>/invalid-body`. Unknown keys are
+dropped, `altText` defaults to `""`, `aspectRatio` is a decimal **string** (`"1.5"`). Readers' devices
+fetch these addresses directly, which is why the server pins the host. A stored gif that fails the
+check (rows older than the check) reads back as `gif: null`.
 
 ## User (public) / AuthUser / UserFull
 UserFull: `id, projectId, foreignId?, role(admin|moderator|visitor), email?, name?, username?, avatar?,

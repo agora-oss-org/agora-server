@@ -2,6 +2,7 @@
 // The server's parseBody(schema, raw) wraps these to throw a Replyke-shaped 400.
 import { z } from "zod";
 import { REACTION_TYPES } from "./reactions.js";
+import { gifSchema } from "./gif.js";
 
 // .nullish() (= nullable + optional): SDK clients commonly send absent fields as `null`
 // rather than omitting them. Accepting null avoids spurious 400s; handlers coerce null →
@@ -63,7 +64,7 @@ export const createCommentSchema = z.object({
   entityId: z.string().uuid(),
   parentId: z.string().uuid().nullish(),
   content: z.string().nullish(),
-  gif: z.unknown().nullish(),
+  gif: gifSchema.nullish(),
   foreignId: z.string().nullish(),
   mentions,
   metadata,
@@ -72,7 +73,7 @@ export const createCommentSchema = z.object({
 export const updateCommentSchema = z
   .object({
     content: z.string().nullable().optional(),
-    gif: z.unknown().optional(),
+    gif: gifSchema.nullish(),
     mentions,
     metadata,
   })
@@ -468,7 +469,7 @@ export const updateConversationSchema = z
 
 const messageBody = {
   content: z.string().max(10000).optional(),
-  gif: z.unknown().optional(),
+  gif: gifSchema.nullish(),
   mentions,
   metadata,
 };

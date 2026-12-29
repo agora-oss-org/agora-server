@@ -98,7 +98,11 @@ describe("createSpaceSchema", () => {
 describe("sendMessageSchema — refine requires content or gif", () => {
   it("accepts a text message and a gif-only message", () => {
     expect(sendMessageSchema.safeParse({ content: "hi" }).success).toBe(true);
-    expect(sendMessageSchema.safeParse({ gif: { id: "x" } }).success).toBe(true);
+    const gif = {
+      id: "x", url: "https://giphy.com/gifs/x", gifUrl: "https://media1.giphy.com/media/x/200w.gif",
+      gifPreviewUrl: "https://media1.giphy.com/media/x/giphy-preview.gif", altText: "", aspectRatio: "1.5",
+    };
+    expect(sendMessageSchema.safeParse({ gif }).success).toBe(true);
   });
   it("rejects an empty message (neither content nor gif)", () => {
     expect(sendMessageSchema.safeParse({}).success).toBe(false);
