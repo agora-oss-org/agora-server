@@ -273,12 +273,13 @@ content is reachable anonymously.
 | GET | `/spaces/:id/children?page=&limit=` | ✅ |
 | POST | `/spaces/:id/join` | ✅ |
 | DELETE | `/spaces/:id/leave` | ✅ |
-| GET | `/spaces/:id/members?…` | ✅ |
-| DELETE | `/spaces/:id/members/:id` | ✅ |
+| GET | `/spaces/:id/members?…` | ✅ — `status`/`role` filters. Non-moderators read **active** members only; `status=pending\|rejected\|banned` (and those rows in the unfiltered list) are for the owner, active admins/moderators and project admins — otherwise `403 spaces/insufficient-role`. Unknown `status`/`role` → `400 spaces/invalid-status` / `spaces/invalid-role`. |
+| DELETE | `/spaces/:id/members/:id` | ✅ — never deletes a `banned` row: `409 spaces/member-banned` (use `…/unban`) |
 | PATCH | `/spaces/:id/members/:id/role` | ✅ |
-| PATCH | `/spaces/:id/members/:id/approve` | ✅ |
-| PATCH | `/spaces/:id/members/:id/decline` | ✅ |
-| PATCH | `/spaces/:id/members/:id/unban` | ✅ |
+| PATCH | `/spaces/:id/members/:id/approve` | ✅ — only a `pending` row; otherwise `409 spaces/request-not-pending` |
+| PATCH | `/spaces/:id/members/:id/decline` | ✅ — only a `pending` row; otherwise `409 spaces/request-not-pending` |
+| PATCH | `/spaces/:id/members/:id/ban` | ✅ — row → `banned` (created if absent), role reset to `member`. Caller must outrank the target (owner/project admin > admin > moderator > member): `403 spaces/insufficient-role`; owner unbannable `403 spaces/cannot-ban-owner`; self `400 spaces/cannot-ban-self`. `{ message, membership: { id, status } }` |
+| PATCH | `/spaces/:id/members/:id/unban` | ✅ — only a `banned` row; otherwise `409 spaces/member-not-banned` |
 | GET | `/spaces/:id/membership/me` | ✅ |
 | GET | `/spaces/:id/team` | ✅ |
 | GET/PATCH | `/spaces/:id/digest-config` | ✅ |

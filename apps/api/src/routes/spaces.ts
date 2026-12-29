@@ -2,7 +2,7 @@
 // Static routes (/by-slug, /user-spaces, …) MUST stay above /:id.
 // NOTE: :memberId is treated as the member's USER id (operate on space_members by user).
 import { Hono } from "hono";
-import { and, eq, isNull, desc, asc, count, inArray, ilike, or, sql } from "drizzle-orm";
+import { and, eq, ne, isNull, desc, asc, count, inArray, ilike, or, sql } from "drizzle-orm";
 import type { Variables } from "../http/context.js";
 import { Errors } from "../http/errors.js";
 import { requireAuth } from "../middleware/auth.js";
@@ -20,6 +20,8 @@ import * as webhooks from "../lib/webhooks.js";
 import { isProjectAdmin } from "../lib/project-roles.js";
 import { spaceRepGate } from "../middleware/space-rep.js";
 import { enrichSpaceReputation } from "../lib/space-reputation-enrich.js";
+import { resolveMemberListStatuses } from "../lib/space-member-list.js";
+import { MEMBER_TRANSITIONS, memberTransitionError, banRefusal, type MemberAction } from "../lib/space-member-transitions.js";
 import { discoverableSpacesSql, assertSpaceVisible, assertSpaceVisibleById, spaceVisibleToViewer } from "../lib/space-visibility.js";
 
 type SpaceRow = typeof spaces.$inferSelect;
@@ -54,6 +56,35 @@ async function requireSpaceRole(c: any, space: SpaceRow, roles: Array<"admin" | 
     throw Errors.forbidden("spaces/insufficient-role", "Insufficient space role");
   }
   return m.role;
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const SPACE_MEMBER_ROLES = ["admin", "moderator", "member"] as const;
+
+// Non-throwing sibling of requireSpaceRole(["admin","moderator"]): may this caller see the space's
+// private moderation state? Project admins/owners/operators, the space owner, and ACTIVE admins and
+// moderators — a pending/banned row carrying a moderator role must not qualify.
+async function canModerateSpace(c: any, space: SpaceRow): Promise<boolean> {
+  const auth = c.var.auth;
+  if (!auth) return false;
+  if (isProjectAdmin(auth)) return true;
+  if (space.userId === auth.userId) return true;
+  const m = await membershipOf(c.var.projectId, space.id, auth.userId);
+  return !!m && m.status === "active" && (m.role === "admin" || m.role === "moderator");
+}
+
+// Apply a moderator action to a member's row ONLY while it is in the status that action acts on
+// (lib/space-member-transitions.ts). The status sits in the WHERE clause, so check + write are one
+// atomic statement. No matching row → 404 (no membership) or 409 (stale: the row has moved on).
+async function transitionMember(projectId: string, spaceId: string, userId: string, action: MemberAction): Promise<Membership> {
+  const { from, to } = MEMBER_TRANSITIONS[action];
+  const [m] = await getDb().update(spaceMembers).set({ status: to }).where(and(
+    eq(spaceMembers.projectId, projectId), eq(spaceMembers.spaceId, spaceId),
+    eq(spaceMembers.userId, userId), eq(spaceMembers.status, from),
+  )).returning();
+  if (m) return m;
+  const current = await membershipOf(projectId, spaceId, userId);
+  throw memberTransitionError(action, current?.status ?? null);
 }
 
 // True if making `newParentId` the parent of `spaceId` would create a cycle — i.e. newParentId
@@ -317,8 +348,12 @@ export const spaceRoutes = new Hono<{ Variables: Variables }>()
     return c.json({ message: "ok", membership: { id: m.id, spaceId: space.id, userId: uid, role: m.role, status: m.status, joinedAt: m.joinedAt } });
   })
   .delete("/:id/leave", requireAuth, async (c) => {
+    // A ban is the moderators' record, not the member's to delete: leaving must not erase it, or a
+    // banned person could leave and rejoin with a clean row. The banned row stays; the reply is the
+    // same either way.
     await getDb().delete(spaceMembers).where(and(
-      eq(spaceMembers.projectId, c.var.projectId), eq(spaceMembers.spaceId, c.req.param("id")), eq(spaceMembers.userId, c.var.auth!.userId)
+      eq(spaceMembers.projectId, c.var.projectId), eq(spaceMembers.spaceId, c.req.param("id")), eq(spaceMembers.userId, c.var.auth!.userId),
+      ne(spaceMembers.status, "banned"),
     ));
     return c.json({ message: "left" });
   })
@@ -353,15 +388,23 @@ export const spaceRoutes = new Hono<{ Variables: Variables }>()
         isAdmin, isModerator: isMod,
       } });
   })
-  .get("/:id/members", async (c) => {
-    await assertSpaceVisibleById(c, c.req.param("id"));
+  .get("/:id/members", requireAuth, async (c) => {
+    const space = await getSpace(c);
+    await assertSpaceVisible(c, space);
     const { page, limit, offset } = readPagination(c);
     // Optional filters (SDK's useFetchSpaceMembers sends these; e.g. status=pending for join requests).
-    const statusQ = c.req.query("status");
+    // Only ACTIVE members are the roster every viewer of the space may read. pending (who has asked
+    // to join), rejected and banned are private moderation state — owner, active admins/moderators
+    // and project admins only (lib/space-member-list.ts). Without this gate any signed-in account
+    // that could see the space could list its join requests.
+    const statuses = resolveMemberListStatuses({ canModerate: await canModerateSpace(c, space), status: c.req.query("status") });
     const roleQ = c.req.query("role");
-    const conds = [eq(spaceMembers.projectId, c.var.projectId), eq(spaceMembers.spaceId, c.req.param("id"))];
-    if (statusQ) conds.push(eq(spaceMembers.status, statusQ as any));
-    if (roleQ) conds.push(eq(spaceMembers.role, roleQ as any));
+    if (roleQ && !(SPACE_MEMBER_ROLES as readonly string[]).includes(roleQ)) {
+      throw Errors.badRequest("spaces/invalid-role", "Unknown member role", "role");
+    }
+    const conds = [eq(spaceMembers.projectId, c.var.projectId), eq(spaceMembers.spaceId, space.id)];
+    if (statuses) conds.push(inArray(spaceMembers.status, statuses));
+    if (roleQ) conds.push(eq(spaceMembers.role, roleQ as (typeof SPACE_MEMBER_ROLES)[number]));
     const where = and(...conds);
     const [{ n } = { n: 0 }] = await getDb().select({ n: count() }).from(spaceMembers).where(where);
     const rows = await getDb().select({ m: spaceMembers, p: profiles })
@@ -383,7 +426,18 @@ export const spaceRoutes = new Hono<{ Variables: Variables }>()
   .delete("/:id/members/:memberId", requireAuth, async (c) => {
     const space = await getSpace(c);
     await requireSpaceRole(c, space, ["admin", "moderator"]);
-    await getDb().delete(spaceMembers).where(and(eq(spaceMembers.spaceId, space.id), eq(spaceMembers.userId, c.req.param("memberId"))));
+    // Removing a member must never erase a ban: the banned row is the record that keeps them out, and
+    // deleting it would let them rejoin clean. Lifting a ban is its own action (…/unban). The status
+    // guard is in the DELETE itself, so a ban landing mid-request is still kept.
+    const targetId = c.req.param("memberId");
+    const removed = await getDb().delete(spaceMembers).where(and(
+      eq(spaceMembers.projectId, c.var.projectId), eq(spaceMembers.spaceId, space.id),
+      eq(spaceMembers.userId, targetId), ne(spaceMembers.status, "banned"),
+    )).returning({ id: spaceMembers.id });
+    if (removed.length === 0) {
+      const current = await membershipOf(c.var.projectId, space.id, targetId);
+      if (current?.status === "banned") throw Errors.conflict("spaces/member-banned", "Member is banned; unban them to lift the ban");
+    }
     return c.json({ success: true });
   })
   .patch("/:id/members/:memberId/role", requireAuth, async (c) => {
@@ -397,8 +451,7 @@ export const spaceRoutes = new Hono<{ Variables: Variables }>()
   .patch("/:id/members/:memberId/approve", requireAuth, async (c) => {
     const space = await getSpace(c);
     await requireSpaceRole(c, space, ["admin", "moderator"]);
-    const [m] = await getDb().update(spaceMembers).set({ status: "active" }).where(and(eq(spaceMembers.spaceId, space.id), eq(spaceMembers.userId, c.req.param("memberId")))).returning();
-    if (!m) throw Errors.notFound("spaces/member-not-found", "Member not found");
+    const m = await transitionMember(c.var.projectId, space.id, c.req.param("memberId"), "approve");
     await notifyOnSpaceApproved(space.projectId, c.req.param("memberId"), c.var.auth!.userId, {
       id: space.id, name: space.name, shortId: space.shortId, slug: space.slug, avatar: space.avatarFileId,
     });
@@ -407,15 +460,39 @@ export const spaceRoutes = new Hono<{ Variables: Variables }>()
   .patch("/:id/members/:memberId/decline", requireAuth, async (c) => {
     const space = await getSpace(c);
     await requireSpaceRole(c, space, ["admin", "moderator"]);
-    const [m] = await getDb().update(spaceMembers).set({ status: "rejected" }).where(and(eq(spaceMembers.spaceId, space.id), eq(spaceMembers.userId, c.req.param("memberId")))).returning();
-    if (!m) throw Errors.notFound("spaces/member-not-found", "Member not found");
+    const m = await transitionMember(c.var.projectId, space.id, c.req.param("memberId"), "decline");
     return c.json({ message: "declined", membership: { id: m.id, status: m.status } });
+  })
+  // Ban: the member's row becomes `banned` (created if they had none — a pre-emptive ban), which
+  // removes them from the space: only an ACTIVE row grants membership, and the members_count trigger
+  // drops them from the count. Their role is reset to `member`, so a later unban does not hand back
+  // moderator powers. The row is the durable record — leave cannot delete it.
+  .patch("/:id/members/:memberId/ban", requireAuth, async (c) => {
+    const space = await getSpace(c);
+    const actorRole = await requireSpaceRole(c, space, ["admin", "moderator"]);
+    const uid = c.var.auth!.userId;
+    const targetId = c.req.param("memberId");
+    if (!UUID_RE.test(targetId)) throw Errors.notFound("spaces/member-not-found", "Member not found");
+    const actor = isProjectAdmin(c.var.auth!) || space.userId === uid ? "owner" : (actorRole as "admin" | "moderator");
+    const target = await membershipOf(c.var.projectId, space.id, targetId);
+    const refusal = banRefusal({ actor, isSelf: targetId === uid, targetIsSpaceOwner: space.userId === targetId, target });
+    if (refusal) throw refusal;
+    // The target must be an account in THIS project — never write a row for a foreign/unknown id.
+    const [profile] = await getDb().select({ id: profiles.id }).from(profiles)
+      .where(and(eq(profiles.projectId, c.var.projectId), eq(profiles.id, targetId))).limit(1);
+    if (!profile) throw Errors.notFound("spaces/member-not-found", "Member not found");
+    const [m] = await getDb().insert(spaceMembers)
+      .values({ projectId: c.var.projectId, spaceId: space.id, userId: targetId, role: "member", status: "banned" })
+      .onConflictDoUpdate({ target: [spaceMembers.spaceId, spaceMembers.userId], set: { status: "banned", role: "member" } })
+      .returning();
+    logger.info("space member banned");
+    logger.debug({ spaceId: space.id, targetId, actorId: uid }, "space member banned");
+    return c.json({ message: "banned", membership: { id: m!.id, status: m!.status } });
   })
   .patch("/:id/members/:memberId/unban", requireAuth, async (c) => {
     const space = await getSpace(c);
     await requireSpaceRole(c, space, ["admin", "moderator"]);
-    const [m] = await getDb().update(spaceMembers).set({ status: "active" }).where(and(eq(spaceMembers.spaceId, space.id), eq(spaceMembers.userId, c.req.param("memberId")))).returning();
-    if (!m) throw Errors.notFound("spaces/member-not-found", "Member not found");
+    const m = await transitionMember(c.var.projectId, space.id, c.req.param("memberId"), "unban");
     return c.json({ message: "unbanned", membership: { id: m.id, status: m.status } });
   })
   // ── digest config ─────────────────────────────────────────────────────────

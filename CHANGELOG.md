@@ -7,7 +7,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **`PATCH /spaces/:id/members/:memberId/ban`** — the route the SDK's `useBanMember` (v7.13.5) calls.
+  Sets the member's row to `banned`, creating it if they had none (a pre-emptive ban), and resets
+  their role to `member` so an unban never restores moderator powers. A banned row is not a
+  membership, so they are out of the space and `membersCount` drops. Gated to active
+  admins/moderators, the space owner and project admins, on a strict ladder — you can only ban
+  someone **below** you (`lib/space-member-transitions.ts` `banRefusal`): a moderator can't ban a
+  moderator or admin, an admin can't ban an admin (`403 spaces/insufficient-role`). The owner can
+  never be banned (`403 spaces/cannot-ban-owner`); nobody bans themselves
+  (`400 spaces/cannot-ban-self`); an id that isn't an account in the project is
+  `404 spaces/member-not-found`. Idempotent. Returns `{ message, membership: { id, status } }`.
+
 ### Security
+- **A ban can no longer be shed by leaving and rejoining.** `DELETE /spaces/:id/leave` deleted the
+  caller's membership row whatever its status, so a banned member could leave and `POST …/join`
+  again with a clean row. Leave now keeps a `banned` row (same `200` reply); a rejoin returns the
+  existing banned membership.
+- **Removing a member no longer erases a ban.** `DELETE /spaces/:id/members/:memberId` deleted the row
+  whatever its status, so removing a banned member cleared the ban and let them rejoin. A banned row
+  is now kept and the call returns `409 spaces/member-banned`; lifting a ban is `…/unban` only.
+- **Approve / decline / unban act only on the status they are for.** They updated the member's row
+  unconditionally, so a stale Decline flipped an **active** member to `rejected`, Approve lifted a
+  ban, and Unban approved a pending request. Each now carries its required status in the `UPDATE`
+  (`pending` for approve/decline, `banned` for unban — `lib/space-member-transitions.ts`), atomically,
+  so two moderators racing can't both win. A stale action is `409 spaces/request-not-pending` /
+  `409 spaces/member-not-banned`; no membership row is still `404 spaces/member-not-found`.
+- **A space's join requests are no longer readable by everyone who can see the space.**
+  `GET /spaces/:id/members` applied only the discovery gate, so any signed-in account that could see
+  a space could pass `?status=pending` and list who had asked to join it — and the unfiltered list
+  returned pending, rejected and banned rows (and counted them) to everyone too. Only **active**
+  members are now readable by ordinary viewers; `pending`, `rejected` and `banned` rows are for the
+  space owner, its **active** admins/moderators, and project admins/operators
+  (`lib/space-member-list.ts`). A non-moderator asking for a private status gets
+  `403 spaces/insufficient-role` rather than a misleading empty list, and the unfiltered list's
+  `totalItems` counts active members only. An unknown `status` or `role` is now a `400`
+  (`spaces/invalid-status` / `spaces/invalid-role`) instead of a `500` from the enum cast.
+  **Client impact:** a non-moderator screen that listed non-active members now gets a 403 or fewer rows.
 - **GIF addresses must be GIPHY.** A comment's or chat message's `gif` was stored unchecked
   (`z.unknown()`), and every reader's device fetches those addresses directly — so a hostile client
   could plant any URL (a tracking pixel harvesting reader IPs, for one) in a thread or conversation.
