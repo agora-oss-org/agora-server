@@ -35,16 +35,26 @@ export type ProjectDetection = {
   rowsCapped: number;
 };
 
-/** Checks every project. One that fails is logged and doesn't stop the others. `projects` counts all of
- *  them, skipped and failed ones included. */
+/** A clock that reads `now` at this moment and runs on from there. */
+function clockFrom(now: Date): () => Date {
+  const began = performance.now();
+  return () => new Date(now.getTime() + performance.now() - began);
+}
+
+/** Checks every project, each at the time the sweep reaches it: on the sweep's start time a slow sweep
+ *  would take leases that have already expired and overwrite newer results. One that fails is logged and
+ *  doesn't stop the others. `projects` counts all of them, skipped and failed ones included. `rulesFor` is
+ *  for tests. */
 export async function runSecurityDetection(
   now: Date = new Date(),
+  rulesFor: (config: ResolvedSecurityConfig) => readonly Rule[] = runnableRules,
 ): Promise<{ projects: number; flagsRaised: number; rulesFailed: number }> {
+  const clock = clockFrom(now);
   const rows = await getDb().select({ id: projects.id }).from(projects);
   const totals = { projects: rows.length, flagsRaised: 0, rulesFailed: 0 };
   for (const { id } of rows) {
     try {
-      const result = await runWithDb(await resolveDbFor(id), () => detectProject(id, now));
+      const result = await runWithDb(await resolveDbFor(id), () => detectProject(id, clock(), rulesFor));
       totals.flagsRaised += result.flagsRaised;
       totals.rulesFailed += result.rulesFailed;
     } catch (err) {
@@ -55,13 +65,15 @@ export async function runSecurityDetection(
   return totals;
 }
 
-/** Checks one project, on the ambient DB handle. `rulesFor` is for tests. */
+/** Checks one project, on the ambient DB handle. Everything is judged and stamped at `now`, except the
+ *  finish time. `rulesFor` is for tests. */
 export async function detectProject(
   projectId: string,
   now: Date,
   rulesFor: (config: ResolvedSecurityConfig) => readonly Rule[] = runnableRules,
 ): Promise<ProjectDetection> {
   const result: ProjectDetection = { skipped: false, flagsRaised: 0, rulesRun: 0, rulesFailed: 0, rowsCapped: 0 };
+  const clock = clockFrom(now);
   const owner = randomUUID();
   if (!(await takeLease(projectId, owner, now))) return { ...result, skipped: true };
 
@@ -88,12 +100,13 @@ export async function detectProject(
       }
     }
     await expireFlags(projectId, now);
+    const finishedAt = clock();
     await releaseLease(projectId, owner, {
-      lastFinishedAt: now, lastError: failedRulesMessage(failed),
-      rulesRun: result.rulesRun, rulesFailed: result.rulesFailed, rowsCapped: result.rowsCapped, updatedAt: now,
+      lastFinishedAt: finishedAt, lastError: failedRulesMessage(failed),
+      rulesRun: result.rulesRun, rulesFailed: result.rulesFailed, rowsCapped: result.rowsCapped, updatedAt: finishedAt,
     });
   } catch (err) {
-    await releaseLease(projectId, owner, { lastError: "the run stopped before it finished", updatedAt: now })
+    await releaseLease(projectId, owner, { lastError: "the run stopped before it finished", updatedAt: clock() })
       .catch((releaseErr: unknown) => logger.debug({ err: releaseErr }, "releasing the detection lease failed"));
     throw err;
   }

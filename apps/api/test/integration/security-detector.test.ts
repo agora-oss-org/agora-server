@@ -24,6 +24,7 @@ const HOUR = 60 * MINUTE;
 const NOW = new Date("2026-12-10T12:00:00Z");
 const after = (ms: number) => new Date(NOW.getTime() + ms);
 const IP = "203.0.113.9";
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 const ruleNamed = (key: Rule["key"]) => RULES.find((r) => r.key === key)!;
 const failing = (key: Rule["key"], message = "secret-detail 203.0.113.9"): Rule =>
@@ -165,6 +166,20 @@ describe("security detector", () => {
     });
   });
 
+  describe("a dismissal", () => {
+    it.each([
+      ["in another project", () => ({ projectId: otherProjectId, rule: "signup_flood_ip" as const })],
+      ["under another rule", () => ({ projectId, rule: "login_guessing_source" as const })],
+    ])("of the same subject %s suppresses nothing", async (_where, elsewhere) => {
+      await getDb().insert(securityFlags).values({
+        ...elsewhere(), severity: "high", status: "dismissed", subjectType: "ip", subjectValue: IP,
+        count: 5, peakCount: 5, dismissedAt: NOW, suppressUntil: after(24 * HOUR),
+      });
+      await seedSignups(5);
+      expect(await detectProject(projectId, NOW)).toMatchObject({ flagsRaised: 1 });
+    });
+  });
+
   describe("expiry", () => {
     it("expires an open flag its rule has not matched for 24 hours", async () => {
       await seedSignups(5);
@@ -206,7 +221,7 @@ describe("security detector", () => {
       expect(result).toEqual({ skipped: false, flagsRaised: 1, rulesRun: 2, rulesFailed: 1, rowsCapped: 0 });
       expect((await flags()).map((f) => f.rule)).toEqual(["signup_flood_ip"]);
       expect(await runRow()).toMatchObject({
-        rulesRun: 2, rulesFailed: 1, lastError: "1 rule failed: token_replay", lastFinishedAt: NOW,
+        rulesRun: 2, rulesFailed: 1, lastError: "1 rule failed: token_replay", lastFinishedAt: expect.any(Date),
       });
       expect(logged(error)).toEqual([["security rule failed: token_replay"]]);
 
@@ -260,7 +275,7 @@ describe("security detector", () => {
     it("is cleared after a run, which records its health", async () => {
       await detectProject(projectId, NOW);
       expect(await runRow()).toMatchObject({
-        leaseOwner: null, leaseExpiresAt: null, lastStartedAt: NOW, lastFinishedAt: NOW, lastError: null,
+        leaseOwner: null, leaseExpiresAt: null, lastStartedAt: NOW, lastFinishedAt: expect.any(Date), lastError: null,
         rulesRun: RULES.length, rulesFailed: 0, rowsCapped: 0,
       });
     });
@@ -298,7 +313,36 @@ describe("security detector", () => {
       await seedSignups(5);
       await hold(NOW);
       expect(await detectProject(projectId, NOW)).toMatchObject({ skipped: false, flagsRaised: 1 });
-      expect(await runRow()).toMatchObject({ leaseOwner: null, lastFinishedAt: NOW });
+      expect(await runRow()).toMatchObject({ leaseOwner: null, lastFinishedAt: expect.any(Date) });
+    });
+
+    it.each(["free", "expired"])("goes to exactly one of two runs that start together (%s)", async (state) => {
+      if (state === "expired") await hold(NOW);
+      // The rule holds until the other run has been turned away or has, wrongly, got here too.
+      let entered = 0;
+      let release!: () => void;
+      const bothTried = new Promise<void>((resolve) => { release = resolve; });
+      const holding: Rule = {
+        key: "token_replay", source: "ledger",
+        run: async () => { if (++entered === 2) release(); await bothTried; return []; },
+      };
+      const run = async () => {
+        const result = await detectProject(projectId, NOW, () => [holding]);
+        release();
+        return result;
+      };
+      const results = await Promise.all([run(), run()]);
+      expect(results.map((r) => r.skipped).sort()).toEqual([false, true]);
+    });
+
+    it("records when the run really finished", async () => {
+      const slow: Rule = { key: "token_replay", source: "ledger", run: async () => { await sleep(100); return []; } };
+      await detectProject(projectId, NOW, () => [slow]);
+      const row = (await runRow())!;
+      expect(row.lastStartedAt).toEqual(NOW);
+      const took = row.lastFinishedAt!.getTime() - NOW.getTime();
+      expect(took).toBeGreaterThanOrEqual(95);
+      expect(took).toBeLessThan(10_000);
     });
 
     it("is not cleared by a run that has lost it", async () => {
@@ -353,22 +397,50 @@ describe("security detector", () => {
       try {
         for (const project of [projectId, otherProjectId, third]) await seedSignups(5, { project });
         const shared = getDb();
+        // The same database behind a handle of the project's own, to tell whether it was used.
+        const handles = new Map([projectId, third].map((id) => [id, Object.create(shared) as typeof shared]));
         setDbResolver(async (id) => {
           if (id === otherProjectId) throw new Error("secret-detail");
-          return shared;
+          return handles.get(id) ?? shared;
         });
+        const used = new Map<string, unknown>();
+        alerts.mockImplementation(async (id) => { used.set(id, getDb()); });
 
         const result = await runSecurityDetection(NOW);
 
         expect(result.projects).toBeGreaterThanOrEqual(3);
         expect(result.flagsRaised).toBeGreaterThanOrEqual(2);
         expect(result.rulesFailed).toBe(0);
+        for (const [id, handle] of handles) expect(used.get(id) === handle).toBe(true);
         expect(await flags()).toHaveLength(1);
         expect(await flags(third)).toHaveLength(1);
         expect(await flags(otherProjectId)).toEqual([]);
         expect(logged(error)).toEqual([["security detection failed for a project"]]);
       } finally {
         await deleteProject(third);
+      }
+    });
+
+    it("gives each project the time it is reached, not the time the sweep began", async () => {
+      const leases = new Map<string, Date>();
+      const slow: Rule = {
+        key: "token_replay", source: "ledger",
+        run: async (ctx) => {
+          leases.set(ctx.projectId, (await runRow(ctx.projectId))!.leaseExpiresAt!);
+          await sleep(200);
+          return [];
+        },
+      };
+      await runSecurityDetection(NOW, () => [slow]);
+
+      const rows = [(await runRow())!, (await runRow(otherProjectId))!]
+        .sort((a, b) => a.lastStartedAt!.getTime() - b.lastStartedAt!.getTime());
+      const [first, second] = rows as [typeof rows[0], typeof rows[0]];
+      expect(first.lastStartedAt!.getTime()).toBeGreaterThanOrEqual(NOW.getTime());
+      expect(second.lastStartedAt!.getTime()).toBeGreaterThanOrEqual(first.lastFinishedAt!.getTime());
+      expect(second.lastStartedAt!.getTime() - first.lastStartedAt!.getTime()).toBeGreaterThanOrEqual(195);
+      for (const row of rows) {
+        expect(leases.get(row.projectId)!.getTime()).toBe(row.lastStartedAt!.getTime() + 5 * MINUTE);
       }
     });
   });
