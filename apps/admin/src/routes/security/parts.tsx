@@ -5,6 +5,20 @@ import type { PaginationMeta } from "@agora-server/contract";
 import { Button } from "../../components/ui/Button";
 import { EmptyState } from "../../components/ui/EmptyState";
 
+/** A tab panel is focusable: show it when the keyboard lands there. */
+export const TAB_PANEL =
+  "mt-4 rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/60";
+
+/** Rows of the previous search stay up while the next one loads: dimmed and said so. */
+export function Results({ stale, children }: { stale: boolean; children: ReactNode }) {
+  return (
+    <div aria-busy={stale} className="space-y-2">
+      <p role="status" className="text-xs text-muted">{stale ? "Loading new results…" : ""}</p>
+      <div className={stale ? "opacity-50" : undefined}>{children}</div>
+    </div>
+  );
+}
+
 export function NotAvailable() {
   return (
     <EmptyState

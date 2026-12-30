@@ -1,6 +1,6 @@
 // Search over the signal ledger: individual sign-in and account events, or hourly request counts. The
 // filters live in the address bar so a flag can link straight to its rows.
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { useLocation, useSearchParams } from "react-router-dom";
 import { ScrollText } from "lucide-react";
 import {
@@ -8,7 +8,7 @@ import {
 } from "@agora-server/contract";
 import {
   EVENT_TYPE_LABEL, LEDGER_FILTER_LABEL, eventTypeLabel, fromLocalInput, isAccessDenied, ledgerAccepts,
-  ledgerErrorMessage, ledgerPath, ledgerStateFrom, toLocalInput, type LedgerFilters, type LedgerView as View,
+  filtersForView, ledgerErrorMessage, ledgerPath, ledgerStateFrom, toLocalInput, type LedgerFilters, type LedgerView as View,
 } from "../../lib/security";
 import { useLedgerActivity, useLedgerEvents } from "../../lib/security-api";
 import { Badge } from "../../components/ui/Badge";
@@ -18,7 +18,7 @@ import { Input } from "../../components/ui/Input";
 import { LoadingPanel } from "../../components/ui/Spinner";
 import { Table, TBody, THead, Th, Td, Tr } from "../../components/ui/Table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../../components/ui/Tabs";
-import { Field, NotAvailable, Pager, Select } from "./parts";
+import { Field, NotAvailable, Pager, Results, Select, TAB_PANEL } from "./parts";
 
 export function LedgerView() {
   const [params, setParams] = useSearchParams();
@@ -28,10 +28,13 @@ export function LedgerView() {
   const { view, filters, page } = state;
 
   // The flag's note about the search only applies to the search it came with, so only paging keeps it.
-  const go = (next: { view: View; filters: LedgerFilters }, nextPage = 1) =>
-    setParams(new URLSearchParams(ledgerPath(next, nextPage).split("?")[1]), {
-      state: next.filters === filters && next.view === view ? location.state : null,
-    });
+  const go = (nextView: View, next: LedgerFilters, nextPage = 1, keepNote = false) =>
+    setParams(
+      new URLSearchParams(
+        ledgerPath({ view: nextView, filters: filtersForView(nextView, next) }, nextPage).split("?")[1],
+      ),
+      { state: keepNote ? location.state : null },
+    );
 
   const events = useLedgerEvents(filters, page, view === "events");
   const activity = useLedgerActivity(filters, page, view === "activity");
@@ -42,30 +45,21 @@ export function LedgerView() {
   return (
     <Tabs
       value={view}
-      onValueChange={(v) => {
-        const next = v as View;
-        go({ view: next, filters: Object.fromEntries(Object.entries(filters).filter(([k]) => ledgerAccepts(next, k))) });
-      }}
+      onValueChange={(v) => go(v as View, filters)}
     >
       <TabsList aria-label="Ledger listing">
         <TabsTrigger value="events">Events</TabsTrigger>
         <TabsTrigger value="activity">Activity</TabsTrigger>
       </TabsList>
 
-      <TabsContent value={view} className="mt-4 space-y-3 focus:outline-none">
+      <TabsContent value={view} className={`${TAB_PANEL} space-y-3`}>
         {note ? <p className="text-sm text-warning">{note}</p> : null}
-        {/* Remounts when the address bar changes, so the fields show what is being searched. */}
-        <FilterForm
-          key={JSON.stringify([view, filters])}
-          view={view}
-          filters={filters}
-          onSearch={(next) => go({ view, filters: next })}
-        />
+        <FilterForm view={view} filters={filters} onSearch={(next) => go(view, next)} />
         {query.isError ? (
           <p role="alert" className="rounded-lg border border-danger/40 px-4 py-3 text-sm text-danger">
             {ledgerErrorMessage(query.error)}
           </p>
-        ) : query.isLoading ? (
+        ) : query.isLoading || (query.isPlaceholderData && !query.data?.data.length) ? (
           <LoadingPanel />
         ) : !query.data?.data.length ? (
           <EmptyState
@@ -75,12 +69,14 @@ export function LedgerView() {
               Object.keys(filters).length > 0 ? "Nothing matches these filters." : "There is nothing in the ledger yet."
             }
           />
-        ) : view === "events" ? (
-          <EventsTable rows={events.data?.data ?? []} />
         ) : (
-          <ActivityTable rows={activity.data?.data ?? []} />
+          <Results stale={query.isPlaceholderData}>
+            {view === "events"
+              ? <EventsTable rows={events.data?.data ?? []} />
+              : <ActivityTable rows={activity.data?.data ?? []} />}
+          </Results>
         )}
-        {query.isError ? null : <Pager meta={query.data?.pagination} onPage={(p) => go({ view, filters }, p)} />}
+        {query.isError ? null : <Pager meta={query.data?.pagination} onPage={(p) => go(view, filters, p, true)} />}
       </TabsContent>
     </Tabs>
   );
@@ -99,11 +95,15 @@ function FilterForm({ view, filters, onSearch }: {
   filters: LedgerFilters;
   onSearch: (filters: LedgerFilters) => void;
 }) {
-  const [draft, setDraft] = useState<LedgerFilters>(() => ({
-    ...filters,
-    since: toLocalInput(filters.since),
-    until: toLocalInput(filters.until),
-  }));
+  const fields = (from: LedgerFilters): LedgerFilters => ({
+    ...from,
+    since: toLocalInput(from.since),
+    until: toLocalInput(from.until),
+  });
+  const [draft, setDraft] = useState<LedgerFilters>(() => fields(filters));
+  // Refilled when the search in the address bar changes. Not remounted, which would drop the keyboard focus.
+  const searched = JSON.stringify([view, filters]);
+  useEffect(() => setDraft(fields(filters)), [searched]);
   const set = (key: string, value: string) => setDraft((d) => ({ ...d, [key]: value }));
 
   const submit = (e: FormEvent) => {
@@ -147,7 +147,8 @@ function FilterForm({ view, filters, onSearch }: {
       ))}
       <div className="flex gap-2">
         <Button type="submit">Search</Button>
-        <Button type="button" variant="ghost" onClick={() => onSearch({})}>Clear</Button>
+        {/* Empties the fields too: with no search applied yet, the address bar doesn't change. */}
+        <Button type="button" variant="ghost" onClick={() => { setDraft({}); onSearch({}); }}>Clear</Button>
       </div>
     </form>
   );

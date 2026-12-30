@@ -1,12 +1,12 @@
 // The list of flags: Open / Dismissed / All, filtered by severity and rule. A row opens FlagDetail.
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { BellRing, Flag } from "lucide-react";
 import {
   FLAG_SEVERITIES, RULE_TITLES, SECURITY_RULES,
   type FlagSeverity, type SecurityDetectorStatus, type SecurityRuleKey,
 } from "@agora-server/contract";
 import {
-  FLAG_STATUS_LABEL, SEVERITY_BADGE, SEVERITY_LABEL, SUBJECT_LABEL, flagFilters, flagIsActive, isAccessDenied,
+  FLAG_STATUS_LABEL, SEVERITY_BADGE, SEVERITY_LABEL, SUBJECT_LABEL, flagFilters, flagIsActive, isAccessDenied, pageToStepBackTo,
   type FlagTab,
 } from "../../lib/security";
 import { useSecurityFlags } from "../../lib/security-api";
@@ -18,7 +18,8 @@ import { LoadingPanel } from "../../components/ui/Spinner";
 import { Table, TBody, THead, Th, Td, Tr } from "../../components/ui/Table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../../components/ui/Tabs";
 import { FlagDetail } from "./FlagDetail";
-import { Field, NotAvailable, Pager, Select } from "./parts";
+import { Field, NotAvailable, Pager, Results, Select, TAB_PANEL } from "./parts";
+import { useNow } from "./useNow";
 
 const EMPTY: Record<FlagTab, string> = {
   open: "Nothing needs a look right now.",
@@ -33,6 +34,16 @@ export function FlagsView({ status }: { status: SecurityDetectorStatus | undefin
   const [page, setPage] = useState(1);
   const [openId, setOpenId] = useState<string | null>(null);
   const query = useSecurityFlags(flagFilters(tab, severity, rule, page));
+  const now = useNow();
+  // The button that opened the dialog, to hand the keyboard back to; the list if that row has gone.
+  const opener = useRef<HTMLElement | null>(null);
+  const list = useRef<HTMLDivElement>(null);
+  const returnFocus = () => (opener.current?.isConnected ? opener.current : list.current)?.focus();
+
+  const stepBack = query.isPlaceholderData ? null : pageToStepBackTo(query.data?.pagination);
+  useEffect(() => {
+    if (stepBack !== null) setPage(stepBack);
+  }, [stepBack]);
 
   const flags = query.data?.data ?? [];
   const filtered = severity !== "" || rule !== "";
@@ -40,7 +51,7 @@ export function FlagsView({ status }: { status: SecurityDetectorStatus | undefin
   let body;
   if (isAccessDenied(query.error)) body = <NotAvailable />;
   else if (query.isError) body = <EmptyState icon={Flag} title="Couldn't load flags" description={query.error.message} />;
-  else if (query.isLoading) body = <LoadingPanel />;
+  else if (query.isLoading || stepBack !== null || (query.isPlaceholderData && flags.length === 0)) body = <LoadingPanel />;
   else if (flags.length === 0) {
     body = (
       <EmptyState icon={Flag} title="No flags here" description={filtered ? "No flags match these filters." : EMPTY[tab]} />
@@ -79,7 +90,7 @@ export function FlagsView({ status }: { status: SecurityDetectorStatus | undefin
               </Td>
               <Td>
                 <div className="flex flex-wrap gap-1">
-                  {flagIsActive(f, status) ? <Badge variant="warning">Still active</Badge> : null}
+                  {flagIsActive(f, status, now) ? <Badge variant="warning">Still active</Badge> : null}
                   {f.status !== "open" ? <Badge variant="muted">{FLAG_STATUS_LABEL[f.status]}</Badge> : null}
                   {f.alerted ? <Badge variant="outline"><BellRing aria-hidden /> Alerted</Badge> : null}
                 </div>
@@ -89,7 +100,7 @@ export function FlagsView({ status }: { status: SecurityDetectorStatus | undefin
                   size="sm"
                   variant="outline"
                   aria-label={`Details of ${f.ruleTitle}, ${f.subjectValue}`}
-                  onClick={() => setOpenId(f.id)}
+                  onClick={(e) => { opener.current = e.currentTarget; setOpenId(f.id); }}
                 >
                   Details
                 </Button>
@@ -125,12 +136,12 @@ export function FlagsView({ status }: { status: SecurityDetectorStatus | undefin
         </div>
       </div>
 
-      <TabsContent value={tab} className="mt-4 space-y-3 focus:outline-none">
-        {body}
+      <TabsContent ref={list} value={tab} className={`${TAB_PANEL} space-y-3`}>
+        <Results stale={query.isPlaceholderData}>{body}</Results>
         <Pager meta={query.data?.pagination} onPage={setPage} />
       </TabsContent>
 
-      <FlagDetail id={openId} status={status} onClose={() => setOpenId(null)} />
+      <FlagDetail id={openId} status={status} onClose={() => setOpenId(null)} onReturnFocus={returnFocus} />
     </Tabs>
   );
 }

@@ -1,6 +1,6 @@
 // One flag: its evidence in plain words, the way into the ledger, a note, and Dismiss. This version only
 // informs: there is deliberately nothing here that acts against an address or an account.
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { Search } from "lucide-react";
 import { SECURITY_FLAG_NOTE_MAX, type SecurityDetectorStatus, type SecurityFlag } from "@agora-server/contract";
@@ -16,16 +16,22 @@ import { Dialog, DialogBody, DialogContent, DialogDescription, DialogHeader, Dia
 import { LoadingPanel } from "../../components/ui/Spinner";
 import { useToast } from "../../components/ui/Toast";
 import { NotAvailable } from "./parts";
+import { useNow } from "./useNow";
 
-export function FlagDetail({ id, status, onClose }: {
+export function FlagDetail({ id, status, onClose, onReturnFocus }: {
   id: string | null;
   status: SecurityDetectorStatus | undefined;
   onClose: () => void;
+  onReturnFocus: () => void;
 }) {
   const query = useSecurityFlag(id);
   return (
     <Dialog open={!!id} onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className="flex max-h-[88vh] flex-col sm:max-w-2xl">
+      {/* There is no Dialog trigger, so Radix has nowhere of its own to return focus to. */}
+      <DialogContent
+        className="flex max-h-[88vh] flex-col sm:max-w-2xl"
+        onCloseAutoFocus={(e) => { e.preventDefault(); onReturnFocus(); }}
+      >
         {query.data && !isAccessDenied(query.error) ? (
           <FlagBody key={query.data.id} flag={query.data} status={status} />
         ) : (
@@ -56,6 +62,21 @@ function FlagBody({ flag, status }: { flag: SecurityFlag; status: SecurityDetect
   const [confirming, setConfirming] = useState(false);
   const note = draft ?? flag.note ?? "";
   const busy = dismiss.isPending || saveNote.isPending;
+  const now = useNow();
+
+  // A button that is disabled or replaced loses the keyboard: say where it goes next.
+  const title = useRef<HTMLSpanElement>(null);
+  const noteBox = useRef<HTMLTextAreaElement>(null);
+  const dismissButton = useRef<HTMLButtonElement>(null);
+  const cancelButton = useRef<HTMLButtonElement>(null);
+  const focusNext = useRef<"note" | "dismiss" | "cancel" | null>(null);
+  useEffect(() => {
+    if (busy || !focusNext.current) return;
+    const target = { note: noteBox, dismiss: dismissButton, cancel: cancelButton }[focusNext.current].current;
+    // No Dismiss button once the flag isn't open: the title then, which names it.
+    (target ?? title.current)?.focus();
+    focusNext.current = null;
+  });
 
   const { facts, samples } = describeEvidence(flag);
   const link = ledgerLinkFor(flag);
@@ -75,10 +96,12 @@ function FlagBody({ flag, status }: { flag: SecurityFlag; status: SecurityDetect
     <>
       <DialogHeader className="shrink-0">
         <DialogTitle className="flex flex-wrap items-center gap-2 pr-6">
-          {flag.ruleTitle}
+          <span ref={title} tabIndex={-1} className="rounded focus-visible:ring-2 focus-visible:ring-primary/60">
+            {flag.ruleTitle}
+          </span>
           <Badge variant={SEVERITY_BADGE[flag.severity]}>{SEVERITY_LABEL[flag.severity]} severity</Badge>
           <Badge variant="muted">{FLAG_STATUS_LABEL[flag.status]}</Badge>
-          {flagIsActive(flag, status) ? <Badge variant="warning">Still active</Badge> : null}
+          {flagIsActive(flag, status, now) ? <Badge variant="warning">Still active</Badge> : null}
         </DialogTitle>
         <DialogDescription className="break-all">
           {SUBJECT_LABEL[flag.subjectType]}: <span className="font-mono">{flag.subjectValue}</span>
@@ -128,6 +151,7 @@ function FlagBody({ flag, status }: { flag: SecurityFlag; status: SecurityDetect
           <label className="block space-y-1 text-sm font-medium text-fg">
             Note
             <textarea
+              ref={noteBox}
               value={note}
               onChange={(e) => setDraft(e.target.value)}
               rows={3}
@@ -141,10 +165,10 @@ function FlagBody({ flag, status }: { flag: SecurityFlag; status: SecurityDetect
               size="sm"
               variant="secondary"
               disabled={busy || !canSaveNote(note, flag.note)}
-              onClick={() => saveNote.mutate(note.trim(), {
+              onClick={() => { focusNext.current = "note"; saveNote.mutate(note.trim(), {
                 onSuccess: () => { setDraft(null); toast({ title: "Note saved", variant: "success" }); },
                 onError: fail("Couldn't save the note"),
-              })}
+              }); }}
             >
               Save note
             </Button>
@@ -153,10 +177,10 @@ function FlagBody({ flag, status }: { flag: SecurityFlag; status: SecurityDetect
                 size="sm"
                 variant="ghost"
                 disabled={busy}
-                onClick={() => saveNote.mutate(null, {
+                onClick={() => { focusNext.current = "note"; saveNote.mutate(null, {
                   onSuccess: () => { setDraft(null); toast({ title: "Note cleared", variant: "success" }); },
                   onError: fail("Couldn't clear the note"),
-                })}
+                }); }}
               >
                 Clear note
               </Button>
@@ -176,24 +200,36 @@ function FlagBody({ flag, status }: { flag: SecurityFlag; status: SecurityDetect
                   <Button
                     size="sm"
                     disabled={busy}
-                    onClick={() => dismiss.mutate(note, {
+                    onClick={() => { focusNext.current = "dismiss"; dismiss.mutate(note, {
                       onSuccess: () => {
                         setDraft(null);
                         setConfirming(false);
                         toast({ title: "Flag dismissed", variant: "success" });
                       },
                       onError: fail("Couldn't dismiss the flag"),
-                    })}
+                    }); }}
                   >
                     Confirm dismiss
                   </Button>
-                  <Button size="sm" variant="ghost" disabled={busy} onClick={() => setConfirming(false)}>
+                  <Button
+                    ref={cancelButton}
+                    size="sm"
+                    variant="ghost"
+                    disabled={busy}
+                    onClick={() => { focusNext.current = "dismiss"; setConfirming(false); }}
+                  >
                     Cancel
                   </Button>
                 </div>
               </>
             ) : (
-              <Button size="sm" variant="outline" disabled={busy} onClick={() => setConfirming(true)}>
+              <Button
+                ref={dismissButton}
+                size="sm"
+                variant="outline"
+                disabled={busy}
+                onClick={() => { focusNext.current = "cancel"; setConfirming(true); }}
+              >
                 Dismiss
               </Button>
             )}

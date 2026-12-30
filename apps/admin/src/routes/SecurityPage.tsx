@@ -4,13 +4,13 @@ import { useSearchParams } from "react-router-dom";
 import { Flag, ScrollText } from "lucide-react";
 import { useAuth } from "../auth/AuthContext";
 import { canSeeSecurity, isAccessDenied } from "../lib/security";
-import { useSecurityStatus } from "../lib/security-api";
+import { useRefreshFlagsOnNewRun, useSecurityStatus } from "../lib/security-api";
 import { PageHeader } from "../components/ui/PageHeader";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../components/ui/Tabs";
 import { DetectorBanner } from "./security/DetectorBanner";
 import { FlagsView } from "./security/FlagsView";
 import { LedgerView } from "./security/LedgerView";
-import { NotAvailable } from "./security/parts";
+import { NotAvailable, TAB_PANEL } from "./security/parts";
 
 const DESCRIPTION = "Suspicious sign-in and request patterns, and the records behind them.";
 
@@ -20,6 +20,7 @@ export function SecurityPage() {
   const tab = params.get("tab") === "ledger" ? "ledger" : "flags";
   const allowed = canSeeSecurity(auth, auth.user);
   const status = useSecurityStatus(allowed);
+  useRefreshFlagsOnNewRun(status.data?.lastFinishedAt);
 
   if (!allowed || isAccessDenied(status.error)) {
     return (
@@ -45,10 +46,10 @@ export function SecurityPage() {
             <ScrollText className="size-4" /> Ledger
           </TabsTrigger>
         </TabsList>
-        <TabsContent value="flags" className="mt-4 focus:outline-none">
+        <TabsContent value="flags" className={TAB_PANEL}>
           <FlagsView status={status.data} />
         </TabsContent>
-        <TabsContent value="ledger" className="mt-4 focus:outline-none">
+        <TabsContent value="ledger" className={TAB_PANEL}>
           <LedgerView />
         </TabsContent>
       </Tabs>

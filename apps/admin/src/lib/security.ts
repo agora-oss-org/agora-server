@@ -69,6 +69,11 @@ export function flagIsActive(
   return reference - Date.parse(flag.lastSeenAt) <= ACTIVE_MS;
 }
 
+/** The page to go to when the one asked for is past the end (its last row was dismissed), else null. */
+export function pageToStepBackTo(meta: { page: number; totalPages: number } | undefined): number | null {
+  return meta && meta.page > meta.totalPages ? meta.totalPages : null;
+}
+
 // ── notes ────────────────────────────────────────────────────────────────────
 
 /** The API refuses a blank note; clearing one is a separate action that sends `null`. */
@@ -220,6 +225,17 @@ export function ledgerAccepts(view: LedgerView, key: string): boolean {
   return LEDGER_KEYS[view].includes(key);
 }
 
+const HOUR = 60 * MINUTE;
+
+/** The filters to search `view` with. Activity is counted by the hour and `since` compares with the hour's
+ *  start, so a later time would drop the hour it falls in. */
+export function filtersForView(view: LedgerView, filters: LedgerFilters): LedgerFilters {
+  const kept = Object.fromEntries(Object.entries(filters).filter(([key]) => ledgerAccepts(view, key)));
+  const since = Date.parse(kept.since ?? "");
+  if (view === "activity" && !Number.isNaN(since)) kept.since = new Date(Math.floor(since / HOUR) * HOUR).toISOString();
+  return kept;
+}
+
 const SUBJECT_FILTER: Record<Exclude<FlagSubjectType, "email_domain">, string> = {
   ip: "ip", ip_range: "ipRange", profile: "profileId", email: "identifier",
 };
@@ -321,8 +337,12 @@ export function fromLocalInput(value: string, previous: string | undefined): str
 // ── detector banner ──────────────────────────────────────────────────────────
 
 export interface DetectorBannerView {
-  state: "ok" | "stale" | "never";
+  state: "ok" | "stale" | "never" | "unknown";
+  /** On time and nothing to warn about. */
+  healthy: boolean;
   headline: string;
+  /** What a screen reader is told: changes with the state, not with the passing minutes. */
+  announcement: string;
   warnings: string[];
   inactiveRules: { title: string; reason: string }[];
 }
@@ -353,18 +373,34 @@ function failureWarning({ rulesFailed, lastError }: SecurityDetectorStatus): str
   return lastError ? `The last run reported a problem: ${lastError}` : null;
 }
 
-export function detectorBanner(status: SecurityDetectorStatus, now: Date = new Date()): DetectorBannerView {
-  const { lastFinishedAt, alerts, ledger } = status;
+const ANNOUNCEMENT: Record<DetectorBannerView["state"], string> = {
+  ok: "Detection is running.",
+  stale: "Detection has not run recently.",
+  never: "Detection has not finished a run yet.",
+  unknown: "Detection status is unknown.",
+};
+
+/** `checkFailed`: the last status request failed, so `status` is an earlier answer. */
+export function detectorBanner(
+  status: SecurityDetectorStatus, now: Date = new Date(), checkFailed = false,
+): DetectorBannerView {
+  const { lastStartedAt, lastFinishedAt, alerts, ledger } = status;
   const age = lastFinishedAt ? Math.max(0, now.getTime() - Date.parse(lastFinishedAt)) : null;
-  const state = age === null ? "never" : age > STALE_MS ? "stale" : "ok";
-  const headline = age === null
-    ? "Detection has not run yet — is the cron scheduled?"
-    : state === "stale"
-      ? `Detection has not run for ${duration(age)}.`
-      : `Detection last ran ${duration(age)} ago.`;
+  const state = checkFailed ? "unknown" : age === null ? "never" : age > STALE_MS ? "stale" : "ok";
+  const headline = state === "unknown"
+    ? "Detection status is unknown right now."
+    : age === null
+      ? lastStartedAt
+        ? "A detection run has started but has not finished yet."
+        : "Detection has not run yet — is the cron scheduled?"
+      : state === "stale"
+        ? `Detection has not run for ${duration(age)}.`
+        : `Detection last ran ${duration(age)} ago.`;
 
   const reason = alerts.lastDelivery?.lastError;
   const warnings = [
+    checkFailed
+      ? "Couldn't check detection status — anything else shown here is from the last successful check." : null,
     failureWarning(status),
     status.rowsCapped > 0
       ? "Some rules found more than one run can report, so there may be more than the flags listed." : null,
@@ -380,5 +416,8 @@ export function detectorBanner(status: SecurityDetectorStatus, now: Date = new D
     .filter((r) => r.state !== "on")
     .map((r) => ({ title: r.title, reason: r.reason ? INACTIVE_REASON[r.reason] : "not running" }));
 
-  return { state, headline, warnings, inactiveRules };
+  return {
+    state, healthy: state === "ok" && warnings.length === 0, headline, announcement: ANNOUNCEMENT[state],
+    warnings, inactiveRules,
+  };
 }

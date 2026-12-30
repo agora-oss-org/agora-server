@@ -1,5 +1,6 @@
 // Security tab data access: /admin/security/*. View logic is in security.ts. Nothing is kept after the
 // view closes (gcTime 0): these rows hold addresses and emails.
+import { useEffect, useRef } from "react";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type {
   PaginatedResponse, SecurityActivity, SecurityDetectorStatus, SecurityEvent, SecurityFlag,
@@ -26,6 +27,21 @@ export function useSecurityStatus(enabled = true) {
     enabled,
     ...shared,
   });
+}
+
+/** Reads the flags again when a run finishes. The status is polled and they are not, and a row from before
+ *  the newest run would read as no longer active (`flagIsActive`), with newly raised flags missing. */
+export function useRefreshFlagsOnNewRun(lastFinishedAt: string | null | undefined) {
+  const qc = useQueryClient();
+  const seen = useRef(lastFinishedAt);
+  useEffect(() => {
+    // Undefined is "no status yet", when the flags are being read for the first time anyway.
+    if (seen.current !== undefined && seen.current !== lastFinishedAt) {
+      void qc.invalidateQueries({ queryKey: [...ROOT, "flags"] });
+      void qc.invalidateQueries({ queryKey: [...ROOT, "flag"] });
+    }
+    seen.current = lastFinishedAt;
+  }, [lastFinishedAt, qc]);
 }
 
 export function useSecurityFlags(filters: FlagListFilters) {

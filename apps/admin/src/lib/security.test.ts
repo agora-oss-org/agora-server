@@ -4,7 +4,7 @@ import {
   type SecurityDetectorStatus, type SecurityFlag,
 } from "@agora-server/contract";
 import {
-  canSaveNote, canSeeSecurity, describeEvidence, detectorBanner, dismissBody, flagFilters, flagIsActive,
+  canSaveNote, canSeeSecurity, describeEvidence, detectorBanner, dismissBody, filtersForView, flagFilters, pageToStepBackTo, flagIsActive,
   fromLocalInput, isAccessDenied, ledgerErrorMessage, ledgerLinkFor, ledgerPath, ledgerStateFrom,
   toLocalInput,
 } from "./security";
@@ -68,6 +68,12 @@ describe("flagIsActive", () => {
     expect(flagIsActive(flag({ lastSeenAt: ago(4) }), never, NOW)).toBe(true);
     expect(flagIsActive(flag({ lastSeenAt: ago(5) }), never, NOW)).toBe(false);
     expect(flagIsActive(flag({ lastSeenAt: ago(5) }), undefined, NOW)).toBe(false);
+  });
+
+  it("reads an old row against a newer run as finished, so rows must be refetched when a run finishes", () => {
+    const row = flag({ lastSeenAt: ago(10) });
+    expect(flagIsActive(row, status({ lastFinishedAt: ago(9) }), NOW)).toBe(true);
+    expect(flagIsActive(row, status({ lastFinishedAt: ago(1) }), NOW)).toBe(false);
   });
 
   it("is never active once dismissed or expired", () => {
@@ -201,7 +207,8 @@ describe("describeEvidence", () => {
 describe("detectorBanner", () => {
   it("says when detection last ran", () => {
     expect(detectorBanner(status(), NOW)).toEqual({
-      state: "ok", headline: "Detection last ran 3 minutes ago.", warnings: [], inactiveRules: [],
+      state: "ok", healthy: true, headline: "Detection last ran 3 minutes ago.",
+      announcement: "Detection is running.", warnings: [], inactiveRules: [],
     });
     expect(detectorBanner(status({ lastFinishedAt: ago(0.2) }), NOW).headline)
       .toBe("Detection last ran less than a minute ago.");
@@ -219,6 +226,31 @@ describe("detectorBanner", () => {
   it("says when it never ran", () => {
     expect(detectorBanner(status({ lastStartedAt: null, lastFinishedAt: null }), NOW))
       .toMatchObject({ state: "never", headline: "Detection has not run yet — is the cron scheduled?" });
+  });
+
+  it("tells a run that never finished apart from no run at all", () => {
+    expect(detectorBanner(status({ lastStartedAt: ago(1), lastFinishedAt: null }), NOW)).toMatchObject({
+      state: "never", healthy: false, headline: "A detection run has started but has not finished yet.",
+    });
+  });
+
+  it("claims nothing about the last run when the status check failed", () => {
+    const b = detectorBanner(status({ lastFinishedAt: ago(25) }), NOW, true);
+    expect(b).toMatchObject({ state: "unknown", healthy: false, headline: "Detection status is unknown right now." });
+    expect(b.warnings).toEqual([
+      "Couldn't check detection status — anything else shown here is from the last successful check.",
+    ]);
+    expect(b.announcement).not.toMatch(/\d/);
+  });
+
+  it("is not healthy while there is a warning, though runs are on time", () => {
+    expect(detectorBanner(status({ rulesFailed: 1 }), NOW)).toMatchObject({ state: "ok", healthy: false });
+  });
+
+  it("keeps the ticking age out of what gets announced", () => {
+    for (const lastFinishedAt of [ago(3), ago(25), null]) {
+      expect(detectorBanner(status({ lastFinishedAt }), NOW).announcement).not.toMatch(/\d/);
+    }
   });
 
   it("names the rules that failed", () => {
@@ -297,6 +329,37 @@ describe("flagFilters", () => {
     expect(flagFilters("all", "", "", 2)).toEqual({ page: 2 });
     expect(flagFilters("open", "high", "token_replay", 1))
       .toEqual({ status: "open", severity: "high", rule: "token_replay", page: 1 });
+  });
+});
+
+describe("pageToStepBackTo", () => {
+  it("goes to the last page once the one shown no longer exists", () => {
+    expect(pageToStepBackTo({ page: 2, totalPages: 1 })).toBe(1);
+    expect(pageToStepBackTo({ page: 5, totalPages: 3 })).toBe(3);
+  });
+
+  it("stays put on a page that exists, or before there is an answer", () => {
+    expect(pageToStepBackTo({ page: 1, totalPages: 1 })).toBeNull();
+    expect(pageToStepBackTo({ page: 2, totalPages: 2 })).toBeNull();
+    expect(pageToStepBackTo(undefined)).toBeNull();
+  });
+});
+
+describe("filtersForView", () => {
+  const events = { type: "login", identifier: "a@b.test", ip: "203.0.113.9", since: "2026-12-30T09:20:00.000Z", until: "2026-12-30T10:20:00.000Z" };
+
+  it("drops what the listing doesn't accept and starts activity on the hour, keeping that hour", () => {
+    expect(filtersForView("activity", events)).toEqual({
+      ip: "203.0.113.9", since: "2026-12-30T09:00:00.000Z", until: "2026-12-30T10:20:00.000Z",
+    });
+  });
+
+  it("leaves event times exact", () => {
+    expect(filtersForView("events", events)).toEqual(events);
+  });
+
+  it("passes a time it can't read on for the server to refuse", () => {
+    expect(filtersForView("activity", { since: "nonsense" })).toEqual({ since: "nonsense" });
   });
 });
 
