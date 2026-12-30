@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Space member routes accept the membership id as well as the user id.** `:memberId` on
+  `DELETE /spaces/:id/members/:memberId` and `PATCH …/role|approve|decline|ban|unban` was always
+  read as the member's **user** id, while the SDK's upstream docs (and `membershipId` in the member
+  list) describe the **membership record's** id — an app following the docs got a 404. The value is
+  now resolved after the role check: a membership row of that space with that id wins, otherwise it
+  is taken as a user id, so existing callers are unaffected. A membership id from another space
+  never resolves, and a non-UUID is `404 spaces/member-not-found` instead of a `500`.
+
 ### Added
 - **`PATCH /spaces/:id/members/:memberId/ban`** — the route the SDK's `useBanMember` (v7.13.5) calls.
   Sets the member's row to `banned`, creating it if they had none (a pre-emptive ban), and resets

@@ -43,6 +43,12 @@ _Last updated: 2026-07-18_
   harness, tagged by contract impact (🟢 compat / 🟡 additive / 🔴 hard divergence). Several sections
   have since shipped (see its in-file status banners); the rest remain the contract-facing backlog.
 
+- **[Abuse defense & detection](docs/superpowers/specs/2026-12-29-abuse-defense-brainstorm.md)** —
+  BRAINSTORM only (no design, no plan): threat catalogue, signal ledger → detection → actions/appeals
+  → account linking. Inherits the deferred items from the superseded search-auth/abuse-defaults spec.
+  Project 1 has a DRAFT design awaiting approval (no plan yet):
+  [signal ledger](docs/superpowers/specs/2026-12-29-signal-ledger-design.md).
+
 ## 🔬 Research horizon
 
 - **[PRIVACY-ROADMAP.md](docs/PRIVACY-ROADMAP.md)** — the tier above
