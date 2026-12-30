@@ -59,6 +59,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   changing a role there is `400 chat/space-role`; change it in the space.
 - **Leaving or being removed from any conversation takes open devices out of its live room**, including
   mediation channels closed with `lock-leave`. They kept receiving events until they reconnected.
+- **An upper-case user id no longer gets past the ban rules.** `PATCH /spaces/:id/members/:memberId/ban`
+  compared the id as text, so the space's owner, or yourself, could be banned by writing it in capitals.
+- **Files can be attached only to your own chat message.** `POST /storage` and `/storage/images` took any
+  `chatMessageId`, so any account that knew a message's id (someone banned from the space, for one)
+  could add an image everyone in the chat then saw. The message must now be the caller's own, in a
+  conversation they still have access to: `403 storage/message-not-yours`. No SDK upload hook sends it.
 - **Realtime checks two things it did not.** Typing is relayed only from a socket that was let into the
   conversation, and a token minted for another project is refused at the handshake, as REST does.
 - **Nobody can plant a space's chat any more.** `POST /chat/conversations` accepted `type: "space"` with

@@ -1,14 +1,32 @@
 // /v7/:projectId/storage/*  — uploads land in Supabase Storage; rows in `files`.
 import { Hono } from "hono";
 import { randomUUID } from "node:crypto";
+import { and, eq } from "drizzle-orm";
 import type { Variables } from "../http/context.js";
 import { Errors } from "../http/errors.js";
 import { requireAuth } from "../middleware/auth.js";
 import { getDb } from "../db/index.js";
-import { files } from "../db/schema/index.js";
+import { chatMessages, files } from "../db/schema/index.js";
 import { uploadBytes, inferFileType, assertUploadSize } from "../lib/storage.js";
+import { findConversationAccess } from "../lib/conversation-access.js";
 import { shapeFile } from "../lib/shape.js";
 import { storeImageFromUpload } from "../lib/images.js";
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+// A file attached to a chat message is shown to everyone in the conversation, so only the message's
+// author may attach one, and only while they still have access. One answer for every refusal: it must not
+// say whether the message exists.
+async function assertCanAttachToMessage(c: any, messageId: string): Promise<void> {
+  const { projectId } = c.var;
+  const { userId } = c.var.auth;
+  const [msg] = UUID_RE.test(messageId)
+    ? await getDb().select({ conversationId: chatMessages.conversationId }).from(chatMessages)
+        .where(and(eq(chatMessages.projectId, projectId), eq(chatMessages.id, messageId), eq(chatMessages.userId, userId))).limit(1)
+    : [];
+  if (msg && (await findConversationAccess(projectId, msg.conversationId, userId))) return;
+  throw Errors.forbidden("storage/message-not-yours", "You can only attach files to your own message in a chat you are in");
+}
 
 // Pull the uploaded File + optional associations (+ the raw body for image options) out of multipart.
 async function readUpload(c: any) {
@@ -16,6 +34,7 @@ async function readUpload(c: any) {
   const file = body["file"];
   if (!file || typeof file === "string") throw Errors.badRequest("storage/no-file", "Expected a multipart 'file' field", "file");
   assertUploadSize(file as File);
+  if (body["chatMessageId"]) await assertCanAttachToMessage(c, String(body["chatMessageId"]));
   return {
     file: file as File,
     body,

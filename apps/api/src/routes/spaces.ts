@@ -24,7 +24,7 @@ import { resolveMemberListStatuses } from "../lib/space-member-list.js";
 import { MEMBER_TRANSITIONS, memberTransitionError, banRefusal, type MemberAction } from "../lib/space-member-transitions.js";
 import { discoverableSpacesSql, assertSpaceVisible, assertSpaceVisibleById, spaceVisibleToViewer } from "../lib/space-visibility.js";
 import { respondWithSpaceConversation } from "../lib/space-conversation.js";
-import { closeSpaceConversationRoom, endSpaceConversationAccess } from "../lib/conversation-membership.js";
+import { deleteSpaceAndCloseChat, endSpaceMembership } from "../lib/conversation-membership.js";
 
 type SpaceRow = typeof spaces.$inferSelect;
 type Membership = typeof spaceMembers.$inferSelect;
@@ -86,7 +86,9 @@ async function memberUserId(c: any, space: SpaceRow): Promise<string> {
   if (!UUID_RE.test(raw)) throw Errors.notFound("spaces/member-not-found", "Member not found");
   const [byRowId] = await getDb().select({ userId: spaceMembers.userId }).from(spaceMembers)
     .where(and(eq(spaceMembers.projectId, c.var.projectId), eq(spaceMembers.spaceId, space.id), eq(spaceMembers.id, raw))).limit(1);
-  return byRowId?.userId ?? raw;
+  // Lower-cased: Postgres matches a UUID in any case, but the callers compare this id as text (the
+  // "never ban the owner / yourself" checks) and send it in live events.
+  return byRowId?.userId ?? raw.toLowerCase();
 }
 
 // Apply a moderator action to a member's row ONLY while it is in the status that action acts on
@@ -323,8 +325,7 @@ export const spaceRoutes = new Hono<{ Variables: Variables }>()
   .delete("/:id", requireAuth, async (c) => {
     const space = await getSpace(c);
     if (space.userId !== c.var.auth!.userId) throw Errors.forbidden("spaces/not-owner", "Only the owner can delete");
-    await getDb().update(spaces).set({ deletedAt: new Date() }).where(eq(spaces.id, space.id));
-    await closeSpaceConversationRoom(c.var.projectId, space.id);
+    await deleteSpaceAndCloseChat(c.var.projectId, space.id);
     logger.info({ projectId: c.var.projectId, spaceId: space.id, userId: c.var.auth!.userId }, "space: deleted");
     return c.json({ success: true, deletedSpace: { id: space.id, name: space.name } });
   })
@@ -371,11 +372,11 @@ export const spaceRoutes = new Hono<{ Variables: Variables }>()
     // A ban is the moderators' record, not the member's to delete: leaving must not erase it, or a
     // banned person could leave and rejoin with a clean row. The banned row stays; the reply is the
     // same either way.
-    await getDb().delete(spaceMembers).where(and(
-      eq(spaceMembers.projectId, c.var.projectId), eq(spaceMembers.spaceId, c.req.param("id")), eq(spaceMembers.userId, c.var.auth!.userId),
+    const uid = c.var.auth!.userId;
+    await endSpaceMembership(c.var.projectId, c.req.param("id"), uid, (tx) => tx.delete(spaceMembers).where(and(
+      eq(spaceMembers.projectId, c.var.projectId), eq(spaceMembers.spaceId, c.req.param("id")), eq(spaceMembers.userId, uid),
       ne(spaceMembers.status, "banned"),
-    ));
-    await endSpaceConversationAccess(c.var.projectId, c.req.param("id"), c.var.auth!.userId);
+    )));
     return c.json({ message: "left" });
   })
   .get("/:id/membership/me", requireAuth, async (c) => {
@@ -451,15 +452,14 @@ export const spaceRoutes = new Hono<{ Variables: Variables }>()
     // deleting it would let them rejoin clean. Lifting a ban is its own action (…/unban). The status
     // guard is in the DELETE itself, so a ban landing mid-request is still kept.
     const targetId = await memberUserId(c, space);
-    const removed = await getDb().delete(spaceMembers).where(and(
+    const removed = await endSpaceMembership(c.var.projectId, space.id, targetId, (tx) => tx.delete(spaceMembers).where(and(
       eq(spaceMembers.projectId, c.var.projectId), eq(spaceMembers.spaceId, space.id),
       eq(spaceMembers.userId, targetId), ne(spaceMembers.status, "banned"),
-    )).returning({ id: spaceMembers.id });
+    )).returning({ id: spaceMembers.id }));
     if (removed.length === 0) {
       const current = await membershipOf(c.var.projectId, space.id, targetId);
       if (current?.status === "banned") throw Errors.conflict("spaces/member-banned", "Member is banned; unban them to lift the ban");
     }
-    await endSpaceConversationAccess(c.var.projectId, space.id, targetId);
     return c.json({ success: true });
   })
   .patch("/:id/members/:memberId/role", requireAuth, async (c) => {
@@ -504,11 +504,10 @@ export const spaceRoutes = new Hono<{ Variables: Variables }>()
     const [profile] = await getDb().select({ id: profiles.id }).from(profiles)
       .where(and(eq(profiles.projectId, c.var.projectId), eq(profiles.id, targetId))).limit(1);
     if (!profile) throw Errors.notFound("spaces/member-not-found", "Member not found");
-    const [m] = await getDb().insert(spaceMembers)
+    const [m] = await endSpaceMembership(c.var.projectId, space.id, targetId, (tx) => tx.insert(spaceMembers)
       .values({ projectId: c.var.projectId, spaceId: space.id, userId: targetId, role: "member", status: "banned" })
       .onConflictDoUpdate({ target: [spaceMembers.spaceId, spaceMembers.userId], set: { status: "banned", role: "member" } })
-      .returning();
-    await endSpaceConversationAccess(c.var.projectId, space.id, targetId);
+      .returning());
     logger.info("space member banned");
     logger.debug({ spaceId: space.id, targetId, actorId: uid }, "space member banned");
     return c.json({ message: "banned", membership: { id: m!.id, status: m!.status } });

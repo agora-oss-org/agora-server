@@ -468,7 +468,7 @@ enumerates more than `GET /events` lists.
 ### storage
 | Method | Path | Status |
 |---|---|---|
-| POST | `/storage` | ✅ |
+| POST | `/storage` (here and on `/storage/images`, a `chatMessageId` must be the caller's own message in a conversation they have access to: `403 storage/message-not-yours`) | ✅ |
 | POST | `/storage/images` (UploadImageOptions: mode exact-dimensions/aspect-ratio-width\|height/original-aspect/multi-aspect-ratio + format/quality/stripExif/fit/pathParts → `{ fileId, original, variants, metadata }`) | ✅ |
 
 ### utils

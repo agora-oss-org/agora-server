@@ -12,6 +12,7 @@ import { getDb } from "../../src/db/index.js";
 import {
   chatMessages, contentEmbeddings, conversations, conversationMembers, profiles, projectIntegrations, pushDevices, spaceMembers, spaces, stewardCases,
 } from "../../src/db/schema/index.js";
+import { conversationRecipientIds, findConversationAccess } from "../../src/lib/conversation-access.js";
 import { closeMediationForCase, openCaucusChannels } from "../../src/lib/mediation.js";
 import { api, createProject, createUser, deleteProject, base, signToken } from "./helpers.js";
 
@@ -157,6 +158,12 @@ describe.each(EXITS)("%s the space", (_label, exit, comeBack) => {
   });
 });
 
+it("an upper-case id does not get past the rule that an owner cannot be banned", async () => {
+  const spaceId = await newSpace();
+  const r = await api("PATCH", `${B}/spaces/${spaceId}/members/${owner.id.toUpperCase()}/ban`, { token: await signToken((await createUser(projectId)).id, "visitor", true) });
+  expect([r.status, r.body.code]).toEqual([403, "spaces/cannot-ban-owner"]);
+});
+
 describe("a chat member row that outlived the space membership", () => {
   it.each(["none", "pending", "banned", "rejected"] as const)("grants nothing with a space membership of: %s", async (status) => {
     const { spaceId, convo, member, messageId } = await spaceChat();
@@ -205,7 +212,7 @@ describe("a chat member row that outlived the space membership", () => {
   });
 
   it("finds nothing through semantic search or the RLS self-access policies", async () => {
-    const { spaceId, convo, member, messageId } = await spaceChat();
+    const { spaceId, member, messageId } = await spaceChat();
     const authUserId = crypto.randomUUID();
     await getDb().update(profiles).set({ authUserId }).where(eq(profiles.id, member.id));
     const embedding = [1, ...new Array(1023).fill(0)];
@@ -215,13 +222,110 @@ describe("a chat member row that outlived the space membership", () => {
       .map((r) => r.source_id);
     const rls = () => getDb().transaction(async (tx) => {
       await tx.execute(sql`select set_config('request.jwt.claims', ${JSON.stringify({ sub: authUserId })}, true), set_config('request.jwt.claim.sub', ${authUserId}, true)`);
-      return ((await tx.execute(sql`select private.current_conversation_ids() as id`)) as any[]).map((r) => r.id);
+      await tx.execute(sql`set local role authenticated`); // the table owner bypasses RLS; this role does not
+      return ((await tx.execute(sql`select id from chat_messages`)) as any[]).map((r) => r.id);
     });
     expect(await search()).toContain(messageId);
-    expect(await rls()).toEqual([convo]);
+    expect(await rls()).toEqual([messageId]);
     await getDb().delete(spaceMembers).where(and(eq(spaceMembers.spaceId, spaceId), eq(spaceMembers.userId, member.id)));
     expect(await search()).not.toContain(messageId);
     expect(await rls()).toEqual([]);
+  });
+});
+
+// The rule is written twice: lib/conversation-access.ts for the app, space_chat_open_to() (migration 0068)
+// for search and RLS. Every case goes through both.
+describe("the TypeScript and SQL access rules agree", () => {
+  type Case = { type?: "group"; row?: "inactive" | "absent"; owns?: true; status?: "active" | "pending" | "banned" | "rejected"; deleted?: true; detached?: true; open: boolean };
+  const CASES: [string, Case][] = [
+    ["owner without a member row", { owns: true, open: true }],
+    ["active member", { status: "active", open: true }],
+    ["active member who left the chat", { status: "active", row: "inactive", open: false }],
+    ["active member who never opened the chat", { status: "active", row: "absent", open: false }],
+    ["pending", { status: "pending", open: false }],
+    ["banned", { status: "banned", open: false }],
+    ["rejected", { status: "rejected", open: false }],
+    ["left the space", { row: "inactive", open: false }],
+    ["never in the space, with a chat row", { open: false }],
+    ["never in either", { row: "absent", open: false }],
+    ["owner of a deleted space", { owns: true, deleted: true, open: false }],
+    ["active member of a deleted space", { status: "active", deleted: true, open: false }],
+    ["chat with no space", { owns: true, status: "active", detached: true, open: false }],
+    ["group", { type: "group", open: true }],
+    ["group they left", { type: "group", row: "inactive", open: false }],
+    ["group tied to a space they are banned from", { type: "group", status: "banned", open: true }],
+  ];
+  it.each(CASES)("%s", async (_label, k) => {
+    const u = await createUser(projectId);
+    const [space] = await getDb().insert(spaces).values({
+      projectId, name: "S", shortId: crypto.randomUUID().slice(0, 12), userId: k.owns ? u.id : owner.id, deletedAt: k.deleted ? new Date() : null,
+    }).returning();
+    if (k.status) await getDb().insert(spaceMembers).values({ projectId, spaceId: space!.id, userId: u.id, role: "member", status: k.status });
+    const [convo] = await getDb().insert(conversations).values({ projectId, type: k.type ?? "space", spaceId: k.detached ? null : space!.id }).returning();
+    if (k.row !== "absent") await getDb().insert(conversationMembers).values({ projectId, conversationId: convo!.id, userId: u.id, isActive: k.row !== "inactive" });
+
+    const [inSql] = (await getDb().execute(sql`select exists (
+      select 1 from conversation_members cm where cm.conversation_id = ${convo!.id}::uuid and cm.user_id = ${u.id}::uuid
+        and cm.is_active and space_chat_open_to(cm.conversation_id, cm.user_id)) as open`)) as any[];
+    expect({
+      app: !!(await findConversationAccess(projectId, convo!.id, u.id)),
+      recipients: (await conversationRecipientIds(convo!.id)).includes(u.id),
+      sql: inSql.open,
+    }).toEqual({ app: k.open, recipients: k.open, sql: k.open });
+  });
+});
+
+describe("a database failure while access is ending", () => {
+  const membershipId = async (spaceId: string, u: TestUser) =>
+    (await getDb().select().from(spaceMembers).where(and(eq(spaceMembers.spaceId, spaceId), eq(spaceMembers.userId, u.id))))[0]!.id;
+  // Each call is built before anything ends, so a retry sends the very same request.
+  const ENDINGS: [string, (spaceId: string, u: TestUser) => Promise<[string, string, string]>][] = [
+    ["leave", async (s, u) => ["DELETE", `${B}/spaces/${s}/leave`, u.token]],
+    ["remove by membership id", async (s, u) => ["DELETE", `${B}/spaces/${s}/members/${await membershipId(s, u)}`, owner.token]],
+    ["ban by membership id", async (s, u) => ["PATCH", `${B}/spaces/${s}/members/${await membershipId(s, u)}/ban`, owner.token]],
+    ["delete the space", async (s) => ["DELETE", `${B}/spaces/${s}`, owner.token]],
+  ];
+  const boom = () => { throw new Error("forced failure"); };
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it.each(ENDINGS)("%s: a failure after the write undoes it, and a retry finishes the job", async (_label, build) => {
+    const { spaceId, convo, member } = await spaceChat();
+    const [method, path, token] = await build(spaceId, member);
+    const sock = await connect(member.token);
+    await joinRoom(sock, convo);
+    const db = getDb();
+    const real = db.transaction.bind(db);
+    // Every read inside the transaction comes after the membership write.
+    vi.spyOn(db, "transaction").mockImplementationOnce(((fn: any) => real((tx) =>
+      fn(new Proxy(tx, { get: (t, p) => (p === "select" ? boom : Reflect.get(t, p, t)) })))) as any);
+
+    expect((await api(method, path, { token })).status).toBe(500);
+    expect((await send(member, convo, "still in")).status).toBe(201); // nothing was committed
+
+    expect((await api(method, path, { token })).status).toBe(200);
+    expect(await inRoom(convo, member.id)).toBe(false);
+    expect((await send(member, convo)).status).toBe(403);
+  });
+
+  it.each(ENDINGS)("%s: nothing after the commit can keep the socket in the room", async (_label, build) => {
+    const { spaceId, convo, member } = await spaceChat();
+    const [method, path, token] = await build(spaceId, member);
+    const sock = await connect(member.token);
+    await joinRoom(sock, convo);
+    const db = getDb();
+    const real = db.transaction.bind(db);
+    let committed = false;
+    vi.spyOn(db, "transaction").mockImplementationOnce((async (fn: any) => {
+      const result = await real(fn);
+      committed = true;
+      for (const m of ["select", "update", "insert", "delete", "execute"] as const) vi.spyOn(db, m).mockImplementation(boom as any);
+      return result;
+    }) as any);
+
+    await api(method, path, { token });
+    vi.restoreAllMocks();
+    expect(committed).toBe(true);
+    expect(await inRoom(convo, member.id)).toBe(false);
   });
 });
 
@@ -243,12 +347,20 @@ describe("a space chat nobody can be in", () => {
   });
 
   it("deleting the space closes its chat to everyone, owner included, and empties the room", async () => {
-    const { spaceId, convo, member } = await spaceChat();
+    const { spaceId, convo, member, messageId } = await spaceChat();
+    // The owner is in every test's chats: start their unread count at zero, then add one from this chat.
+    await getDb().update(conversationMembers).set({ lastReadAt: new Date() }).where(eq(conversationMembers.userId, owner.id));
+    await send(member, convo, "unread for the owner");
     const sock = await connect(member.token);
     await joinRoom(sock, convo);
     expect((await api("DELETE", `${B}/spaces/${spaceId}`, { token: owner.token })).status).toBe(200);
     expect(await io.in(`conversation:${convo}`).fetchSockets()).toHaveLength(0);
-    for (const u of [owner, member]) expect((await send(u, convo)).status).toBe(403);
+    for (const u of [owner, member]) {
+      await expectShutOut(u, convo, messageId);
+      const again = await connect(u.token);
+      await joinRoom(again, convo);
+      expect(await inRoom(convo, u.id)).toBe(false);
+    }
     const [row] = await getDb().select().from(spaces).where(eq(spaces.id, spaceId));
     expect(row!.deletedAt).not.toBeNull();
   });
