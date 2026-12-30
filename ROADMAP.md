@@ -48,8 +48,11 @@ _Last updated: 2026-12-30_
   items from the superseded search-auth/abuse-defaults spec. Project 1 —
   [signal ledger](docs/superpowers/specs/2026-12-29-signal-ledger-design.md) — shipped in 0.24.0. Project 2 — detection
   and awareness ([spec](docs/superpowers/specs/2026-12-30-security-detection-design.md),
-  [plan](docs/superpowers/plans/2026-12-30-security-detection.md)) — is implemented and unreleased (see `CHANGELOG.md`).
-  Projects 3 (actions/appeals) and 4 (account linking) are still BRAINSTORM only: no design, no plan.
+  [plan](docs/superpowers/plans/2026-12-30-security-detection.md)) — shipped in 0.26.0. Project 3 (actions/appeals) is split into three slices; the first — manual actions,
+  visible restrictions and appeals, and suspension corrected to the SDK's contract — is DESIGNED, not built
+  ([spec](docs/superpowers/specs/2026-12-30-security-actions-design.md),
+  [SDK hand-off](docs/SDK-RESTRICTIONS-HANDOFF.md)); slices 2 (automation) and 3 (wider responses) and
+  project 4 (account linking) are still BRAINSTORM only: no design, no plan.
   - **Signal ledger follow-ups** (deferred by its final review; none designed):
     flush the in-memory activity counters at shutdown (needs the wonder-logger signal handling replaced
     in both entrypoints; covers `lib/metrics.ts` too) · batch the retention purge and purge external
