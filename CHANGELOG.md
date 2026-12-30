@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.25.0] - 2026-12-30
+
 ### Upgrading: standard chat
 Standard chat now follows the SDK (audit: `docs/superpowers/specs/2026-12-29-chat-sdk-contract-audit.md`, which also
 lists what is not fixed). What an operator or a client's author has to know before updating; each point is
@@ -2905,7 +2907,8 @@ cloud Supabase — no stubbed endpoints remain.
   (`@agora/*`), a repointed fork of `@replyke/core`.
 - Backlog: rate limiting, refresh-token cleanup sweep, RLS write policies, turnkey deploy guide.
 
-[Unreleased]: https://github.com/jenova-marie/agora/compare/v0.24.2...HEAD
+[Unreleased]: https://github.com/jenova-marie/agora/compare/v0.25.0...HEAD
+[0.25.0]: https://github.com/jenova-marie/agora/compare/v0.24.2...v0.25.0
 [0.24.2]: https://github.com/jenova-marie/agora/compare/v0.24.1...v0.24.2
 [0.24.1]: https://github.com/jenova-marie/agora/compare/v0.24.0...v0.24.1
 [0.24.0]: https://github.com/jenova-marie/agora/compare/v0.23.0...v0.24.0
