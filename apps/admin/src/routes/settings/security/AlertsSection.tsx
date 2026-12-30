@@ -57,7 +57,11 @@ export function AlertsSection({
               />
             )}
           </Field>
-          <Field label="Format" help={FORMAT[draft.format].expects} error={errors["alert.format"]}>
+          <Field
+            label="Format"
+            help={`${FORMAT[draft.format].expects} Switching format removes the stored secret or token the new format doesn't use.`}
+            error={errors["alert.format"]}
+          >
             {(control) => (
               <select
                 {...control}
@@ -82,7 +86,7 @@ export function AlertsSection({
         <Credential
           label="Alert address"
           status={alert.host !== null ? `Set — host: ${alert.host}` : "Not set"}
-          help="Typing a new address replaces the stored one, and any secret or token it needs must be entered again. Private and internal addresses are refused unless the server's operator allows them."
+          help="Typing a new address replaces the stored one, and a stored secret or token is removed unless you enter it again. Private and internal addresses are refused unless the server's operator allows them."
           error={errors["alert.url"]}
           type="url"
           autoComplete="off"
@@ -98,6 +102,7 @@ export function AlertsSection({
           <Credential
             label="Signing secret"
             status={alert.secretSet ? "Set" : "Not set"}
+            required={needs.secret}
             help={needs.secret
               ? "Required: enter the secret for this address."
               : "Leave blank to keep the current one."}
@@ -136,9 +141,11 @@ export function AlertsSection({
   );
 }
 
-/** A write-only value: whether it is set, a box for a new one, and a way to clear it. */
+/** A write-only value: whether it is set, a box for a new one, and a way to clear it. The secret and token
+ *  use autoComplete="new-password", which keeps saved logins from being filled in where "off" does not. */
 function Credential({
   label, status, help, error, type, autoComplete, value, onValue, removable, removed, removeLabel, onRemoved,
+  required = false,
 }: {
   label: string;
   status: string;
@@ -152,12 +159,19 @@ function Credential({
   removed: boolean;
   removeLabel: string;
   onRemoved: (removed: boolean) => void;
+  /** Removing it isn't enough: the box stays open for a replacement. */
+  required?: boolean;
 }) {
+  const closed = removed && !required;
   return (
     <Field
       label={label}
       error={error}
-      help={<><strong className="font-medium text-muted">{status}.</strong> {removed ? "Will be removed when you save." : help}</>}
+      help={<><strong className="font-medium text-muted">{status}.</strong> {!removed
+        ? help
+        : required
+          ? "A generic webhook needs a secret: enter a replacement, or remove the address."
+          : "Will be removed when you save."}</>}
     >
       {(control) => (
         <div className="flex flex-wrap items-center gap-2">
@@ -167,7 +181,7 @@ function Credential({
               type={type}
               autoComplete={autoComplete}
               spellCheck={false}
-              disabled={removed}
+              disabled={closed}
               value={value}
               onChange={(e) => onValue(e.target.value)}
             />

@@ -28,7 +28,7 @@ const QUERY_KEY = ["settings", "security"];
 export function SecurityPanel() {
   const auth = useAuth();
   // Read afresh each time the panel opens: the form holds its own copy while it is open.
-  const { data, isLoading, isError, error } = useQuery({
+  const { data, isLoading, error } = useQuery({
     queryKey: QUERY_KEY,
     queryFn: ({ signal }) => getSecurityConfig(signal),
     gcTime: 0,
@@ -36,7 +36,8 @@ export function SecurityPanel() {
   });
 
   if (isLoading) return <LoadingPanel label="Loading security settings…" />;
-  if (isError || !data) {
+  // A failed re-read keeps the form: only having nothing to show replaces it.
+  if (!data) {
     return (
       <Card className="p-5">
         <p className="text-sm text-danger">
@@ -58,6 +59,9 @@ function SecurityForm({ initial, canEdit }: { initial: SecurityConfigView; canEd
   const [draft, setDraft] = useState(() => draftFrom(initial));
   const [failure, setFailure] = useState<SaveFailure | null>(null);
   const [blockedSaves, setBlockedSaves] = useState(0);
+  const [domainChecked, setDomainChecked] = useState(false);
+  // Set when something was refused; the effect below moves focus once the fields are enabled again.
+  const focusInvalid = useRef(false);
 
   const test = useMutation({ mutationFn: testSecurityAlert, gcTime: 0 });
 
@@ -69,11 +73,23 @@ function SecurityForm({ initial, canEdit }: { initial: SecurityConfigView; canEd
       track("admin-settings-save", { panel: "security" });
       setLoaded(view);
       setDraft(draftFrom(view));
+      setBlockedSaves(0);
+      // Drops the finished mutation, whose closure holds the draft that was sent.
+      save.reset();
       qc.setQueryData(QUERY_KEY, view);
       void qc.invalidateQueries({ queryKey: ["security", "status"] });
       toast({ title: "Security settings saved", variant: "success" });
     },
-    onError: (e) => setFailure(saveFailure(e)),
+    onError: (e) => {
+      const refused = saveFailure(e);
+      setFailure(refused);
+      if (refused.field) focusInvalid.current = true;
+      if (refused.denied) {
+        // The form locks: show what is stored, and keep nothing that was typed.
+        setDraft(draftFrom(loaded));
+        save.reset();
+      }
+    },
   });
 
   const editable = canEdit && !failure?.denied;
@@ -89,13 +105,19 @@ function SecurityForm({ initial, canEdit }: { initial: SecurityConfigView; canEd
   };
 
   useEffect(() => {
-    if (blockedSaves > 0) form.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
-  }, [blockedSaves]);
+    if (!focusInvalid.current || save.isPending) return;
+    focusInvalid.current = false;
+    form.current?.querySelector<HTMLElement>('[aria-invalid="true"]:not(:disabled)')?.focus();
+  });
 
   function onSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!dirty || save.isPending) return;
-    if (problems) return setBlockedSaves((n) => n + 1);
+    if (problems) {
+      focusInvalid.current = true;
+      setDomainChecked(true);
+      return setBlockedSaves((n) => n + 1);
+    }
     setFailure(null);
     test.reset();
     save.mutate();
@@ -114,7 +136,13 @@ function SecurityForm({ initial, canEdit }: { initial: SecurityConfigView; canEd
       )}
       <fieldset disabled={!editable || save.isPending} className="min-w-0 space-y-5">
         <RulesSection draft={draft} errors={errors} onChange={change} />
-        <SignupsSection draft={draft} errors={errors} onChange={change} />
+        <SignupsSection
+          draft={draft}
+          errors={errors}
+          domainChecked={domainChecked}
+          onDomainChecked={setDomainChecked}
+          onChange={change}
+        />
         <AlertsSection loaded={loaded} draft={draft} errors={errors} onChange={change} />
       </fieldset>
 

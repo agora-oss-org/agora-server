@@ -6,7 +6,7 @@ import {
 } from "@agora-server/contract";
 import { ApiError } from "./api";
 import {
-  RULE_DESCRIPTIONS, addMailDomain, alertNeeds, buildPatch, canEditSecurity, draftFrom, hasUnsavedChanges,
+  RULE_DESCRIPTIONS, addMailDomain, alertNeeds, buildPatch, canEditSecurity, draftFrom, fieldWarning, hasUnsavedChanges,
   resetRule, ruleFields, saveFailure, testResultMessage, validateDraft, withFormat,
   type SecurityDraft,
 } from "./security-settings";
@@ -153,6 +153,77 @@ describe("buildPatch", () => {
   it("forgets typed credentials when the format changes", () => {
     const draft = withFormat(edit(ntfy(), (d) => { d.token = "t"; d.secret = "s"; d.removeToken = true; }), "slack");
     expect(draft).toMatchObject({ format: "slack", secret: "", token: "", removeSecret: false, removeToken: false });
+  });
+});
+
+describe("stored credentials the help text says are dropped", () => {
+  it("clears a stored ntfy token for a new address on the same server when the box is blank", () => {
+    const loaded = ntfy();
+    const draft = edit(loaded, (d) => { d.url = "https://ntfy.example.com/another-topic"; });
+    expect(patchOf(loaded, draft)).toEqual({
+      alert: { url: "https://ntfy.example.com/another-topic", token: null },
+    });
+    expect(patchOf(loaded, { ...draft, token: "tk" }).alert).toMatchObject({ token: "tk" });
+  });
+
+  it("clears a stored credential that a new slack address won't be re-sent with", () => {
+    const loaded = view({ format: "slack", configured: true, host: "hooks.slack.com", secretSet: true, tokenSet: true });
+    const draft = edit(loaded, (d) => { d.url = "https://hooks.slack.com/services/new"; });
+    expect(patchOf(loaded, draft).alert).toMatchObject({ secret: null, token: null });
+  });
+
+  it("clears the credential the new format does not use", () => {
+    expect(patchOf(generic(), withFormat(draftFrom(generic()), "slack")))
+      .toEqual({ alert: { format: "slack", secret: null } });
+    expect(patchOf(generic(), withFormat(draftFrom(generic()), "ntfy")))
+      .toEqual({ alert: { format: "ntfy", secret: null } });
+    expect(patchOf(ntfy(), withFormat(draftFrom(ntfy()), "slack")))
+      .toEqual({ alert: { format: "slack", token: null } });
+    expect(patchOf(ntfy(), { ...withFormat(draftFrom(ntfy()), "generic"), secret: "s" }))
+      .toEqual({ alert: { format: "generic", secret: "s", token: null } });
+  });
+
+  it("still demands a secret on the way back from slack to generic", () => {
+    const slack = view({ format: "slack", configured: true, host: "hooks.slack.com" });
+    expect(validateDraft(slack, withFormat(draftFrom(slack), "generic"))["alert.secret"]).toBeTruthy();
+  });
+
+  it("leaves stored credentials alone when neither the format nor the address changes", () => {
+    const loaded = view({ format: "slack", configured: true, host: "hooks.slack.com", secretSet: true });
+    expect(patchOf(loaded, edit(loaded, (d) => { d.countExternalSignups = false; })))
+      .toEqual({ countExternalSignups: false });
+  });
+});
+
+describe("a stored write ratio of 0", () => {
+  const stored = () => {
+    const loaded = view();
+    loaded.rules.scraper_reads.maxWriteRatio = 0;
+    return loaded;
+  };
+
+  it("opens clean, with a warning rather than an error", () => {
+    const loaded = stored();
+    const draft = draftFrom(loaded);
+    expect(validateDraft(loaded, draft)).toEqual({});
+    expect(hasUnsavedChanges(loaded, draft)).toBe(false);
+    expect(fieldWarning("maxWriteRatio", draft.rules.scraper_reads.values.maxWriteRatio!)).toMatch(/never/);
+    expect(fieldWarning("maxWriteRatio", "1")).toBeUndefined();
+    expect(fieldWarning("reads", "0")).toBeUndefined();
+  });
+
+  it("does not block saving other fields", () => {
+    const loaded = stored();
+    const draft = edit(loaded, (d) => { d.rules.scraper_reads.values.reads = "500"; });
+    expect(validateDraft(loaded, draft)).toEqual({});
+    expect(patchOf(loaded, draft)).toEqual({ rules: { scraper_reads: { reads: 500 } } });
+  });
+});
+
+describe("a generic secret marked for removal", () => {
+  it("says what to do about it", () => {
+    const draft = edit(generic(), (d) => { d.removeSecret = true; });
+    expect(validateDraft(generic(), draft)["alert.secret"]).toMatch(/needs a secret.*remove the address/i);
   });
 });
 

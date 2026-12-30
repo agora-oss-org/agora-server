@@ -7,13 +7,20 @@ import { addMailDomain, type SecurityDraft } from "../../../lib/security-setting
 import { Checkbox, ErrorText, Field } from "./fields";
 
 export function SignupsSection({
-  draft, errors, onChange,
+  draft, errors, domainChecked, onDomainChecked, onChange,
 }: {
   draft: SecurityDraft;
   errors: Record<string, string>;
+  /** Whether to say what's wrong with the typed domain yet: not while it is being typed. */
+  domainChecked: boolean;
+  onDomainChecked: (checked: boolean) => void;
   onChange: (next: SecurityDraft) => void;
 }) {
-  const add = () => onChange(addMailDomain(draft));
+  const add = () => {
+    const next = addMailDomain(draft);
+    onDomainChecked(next === draft);
+    if (next !== draft) onChange(next);
+  };
   return (
     <Card>
       <CardHeader>
@@ -22,15 +29,15 @@ export function SignupsSection({
       </CardHeader>
       <CardContent className="grid gap-4">
         <Checkbox
-          label="Count sign-ins through an external identity as sign-ups"
-          help="Turn this off if your own backend signs everyone in from one address, or that address will look like a flood."
+          label="Count new accounts created through an external sign-in as sign-ups"
+          help="Turn this off if your own backend signs everyone in from one address: the accounts it creates would all count against that address."
           checked={draft.countExternalSignups}
           onChange={(countExternalSignups) => onChange({ ...draft, countExternalSignups })}
         />
         <Field
           label="Mail domains to ignore"
           help="Your own additions to the list. The big public providers, such as gmail.com and outlook.com, are already ignored."
-          error={errors.newDomain ?? errors.publicMailDomains}
+          error={(domainChecked ? errors.newDomain : undefined) ?? errors.publicMailDomains}
         >
           {(control) => (
             <div className="flex items-center gap-2">
@@ -40,7 +47,11 @@ export function SignupsSection({
                 autoComplete="off"
                 placeholder="example.com"
                 value={draft.newDomain}
-                onChange={(e) => onChange({ ...draft, newDomain: e.target.value })}
+                onChange={(e) => {
+                  onDomainChecked(false);
+                  onChange({ ...draft, newDomain: e.target.value });
+                }}
+                onBlur={() => onDomainChecked(draft.newDomain.trim() !== "")}
                 onKeyDown={(e) => {
                   if (e.key === "Enter") {
                     e.preventDefault();

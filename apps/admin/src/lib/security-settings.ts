@@ -187,6 +187,17 @@ function alertPatch(loaded: SecurityConfigView, draft: SecurityDraft): NonNullab
       if (sendable("token", token)) alert.token = token;
     } else if (draft.removeToken) alert.token = null;
   }
+  // A stored credential that isn't re-sent goes with a new address (the server does that only for a new
+  // origin), and one the new format doesn't use goes with the format: the form promises both.
+  const moved = typeof alert.url === "string";
+  const reformatted = alert.format !== undefined;
+  const { secretSet, tokenSet } = loaded.alert;
+  if (secretSet && alert.secret === undefined && (moved || (reformatted && draft.format !== "generic"))) {
+    alert.secret = null;
+  }
+  if (tokenSet && alert.token === undefined && (moved || (reformatted && draft.format !== "ntfy"))) {
+    alert.token = null;
+  }
   return alert;
 }
 
@@ -226,6 +237,11 @@ export function buildPatch(loaded: SecurityConfigView, draft: SecurityDraft): Se
 
 // ── validation ───────────────────────────────────────────────────────────────
 
+/** Said next to a value that is saved as it stands but does nothing useful. */
+export function fieldWarning(key: SecurityNumericSetting, text: string): string | undefined {
+  return isRatio(key) && numberFrom(key, text) === 0 ? "At 0% the rule can never fire." : undefined;
+}
+
 /** What the alert settings still need. The API returns only the stored address's host, so any newly typed
  *  address counts as a different one, for which the server drops the stored secret and token. */
 export function alertNeeds(loaded: SecurityConfigView, draft: SecurityDraft) {
@@ -264,8 +280,12 @@ export function validateDraft(loaded: SecurityConfigView, draft: SecurityDraft):
   };
 
   for (const key of SECURITY_RULES) {
+    const stored = ruleDraft(key, loaded.rules[key]).values;
     for (const { key: field } of ruleFields(key)) {
-      set(`rules.${key}.${field}`, numberError(field, draft.rules[key].values[field] ?? ""));
+      const text = draft.rules[key].values[field] ?? "";
+      // A 0% the server already holds is warned about, not blocked: the rest of the form must stay usable.
+      if (fieldWarning(field, text) && fieldWarning(field, stored[field]!)) continue;
+      set(`rules.${key}.${field}`, numberError(field, text));
     }
   }
   set("alertCooldownMinutes", numberError("alertCooldownMinutes", draft.alertCooldownMinutes));
@@ -290,7 +310,9 @@ export function validateDraft(loaded: SecurityConfigView, draft: SecurityDraft):
     if (draft.secret.trim() && !sendable("secret", draft.secret)) {
       set("alert.secret", "Use up to 512 characters, without tabs or other control characters.");
     } else if (alertNeeds(loaded, draft).secret && !draft.secret.trim()) {
-      set("alert.secret", "Enter the signing secret. The generic format needs one, and a new address needs it again.");
+      set("alert.secret", draft.removeSecret
+        ? "A generic webhook needs a secret. Enter a replacement, keep the current one, or remove the address."
+        : "Enter the signing secret. The generic format needs one, and a new address needs it again.");
     }
   }
   if (draft.format === "ntfy" && draft.token.trim() && !sendable("token", draft.token.trim())) {

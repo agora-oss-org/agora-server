@@ -1,11 +1,11 @@
 // The ten detection rules: on/off, severity and thresholds, each with its own reset.
-import { RotateCcw } from "lucide-react";
+import { RotateCcw, TriangleAlert } from "lucide-react";
 import { FLAG_SEVERITIES, RULE_TITLES, SECURITY_RULES, type FlagSeverity } from "@agora-server/contract";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../../../components/ui/Card";
 import { Button } from "../../../components/ui/Button";
 import { Input } from "../../../components/ui/Input";
 import { SEVERITY_LABEL } from "../../../lib/security";
-import { RULE_DESCRIPTIONS, resetRule, ruleFields, type RuleDraft, type SecurityDraft } from "../../../lib/security-settings";
+import { RULE_DESCRIPTIONS, fieldWarning, resetRule, ruleFields, type RuleDraft, type SecurityDraft } from "../../../lib/security-settings";
 import { Checkbox, Field, selectClass } from "./fields";
 
 export function RulesSection({
@@ -58,22 +58,32 @@ export function RulesSection({
                     </select>
                   )}
                 </Field>
-                {ruleFields(key).map((field) => (
-                  <Field key={field.key} label={field.label} help={field.help} error={errors[`rules.${key}.${field.key}`]}>
-                    {(control) => (
-                      <Input
-                        {...control}
-                        type="number"
-                        inputMode="decimal"
-                        min={field.unit === "%" ? undefined : field.min}
-                        max={field.max}
-                        step={field.unit === "%" ? "any" : 1}
-                        value={rule.values[field.key] ?? ""}
-                        onChange={(e) => set({ values: { ...rule.values, [field.key]: e.target.value } })}
-                      />
-                    )}
-                  </Field>
-                ))}
+                {ruleFields(key).map((field) => {
+                  const error = errors[`rules.${key}.${field.key}`];
+                  const warning = error ? undefined : fieldWarning(field.key, rule.values[field.key] ?? "");
+                  const help = warning ? (
+                    <span className="flex items-start gap-1.5 text-warning">
+                      <TriangleAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+                      {warning}
+                    </span>
+                  ) : field.help;
+                  return (
+                    <Field key={field.key} label={field.label} help={help} error={error}>
+                      {(control) => (
+                        <Input
+                          {...control}
+                          type="number"
+                          inputMode="decimal"
+                          min={field.unit === "%" ? undefined : field.min}
+                          max={field.max}
+                          step={field.unit === "%" ? "any" : 1}
+                          value={rule.values[field.key] ?? ""}
+                          onChange={(e) => set({ values: { ...rule.values, [field.key]: e.target.value } })}
+                        />
+                      )}
+                    </Field>
+                  );
+                })}
               </div>
             </fieldset>
           );
