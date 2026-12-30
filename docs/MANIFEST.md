@@ -562,6 +562,8 @@ and infra-gated (`NEO4J_URI` set; `503 social/graph-unavailable`).
 | GET | `/social/transparency` (active tier + enabled flags; readable by members) | ✅ |
 | GET | `/settings/social` (project-admin; resolved `social_config`) | ✅ |
 | PATCH | `/settings/social` (project-admin; deep-merge `social_config`; cache-invalidated) | ✅ |
+| GET | `/settings/security` (project admin and not settings-read-only, else `403 security/ledger-denied`; Agora extension: effective security-detection config `{ rules, publicMailDomains, countExternalSignups, alertCooldownMinutes, alert: { format, configured, host, secretSet, tokenSet } }`. The alert URL, secret and token are write-only) | ✅ |
+| PATCH | `/settings/security` (project **owner**, not settings-read-only; deep-partial merge into `security_config`, unknown keys refused; `alert.url`/`secret`/`token` = `null` clears; `generic` with a URL needs a secret. `400 security/invalid-config` with `field`, `400 security/alert-target-refused` for a non-http(s), credential-bearing, unresolvable or private address (private allowed only by `SECURITY_ALERT_ALLOW_PRIVATE_TARGETS`); returns the same view as `GET`) | ✅ |
 | POST | `/admin/social/constellation/recompute` (**project-admin**; forces a synchronous GDS Louvain re-materialization on demand — the config-companion to `PATCH /settings/social`, so whoever can set the k-floor can recompute. Config gate `400 social/constellation-disabled`, infra gate `503 social/graph-unavailable`; → `{ recomputed, constellation }`) | ✅ |
 
 ### webhooks (project-admin; server-side admin surface, not an SDK hook)
