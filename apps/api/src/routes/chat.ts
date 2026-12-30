@@ -1,16 +1,21 @@
 // /v7/:projectId/chat/*  — conversations, members, messages.
 // REST writes fan out durable socket.io events (realtime/socket.ts) after the DB commit.
 import { Hono } from "hono";
-import { and, eq, desc, asc, count, inArray, gt, ne, sql } from "drizzle-orm";
-import { muteConversationSchema, gifSchema, safeGif } from "@agora-server/contract";
+import { and, eq, desc, asc, count, inArray, gt, isNull, ne, sql } from "drizzle-orm";
+import type { z } from "zod";
+import { muteConversationSchema, sendMessageFieldsSchema, safeGif } from "@agora-server/contract";
 import type { Variables } from "../http/context.js";
 import { Errors } from "../http/errors.js";
 import { requireAuth } from "../middleware/auth.js";
 import { getDb } from "../db/index.js";
 import {
-  conversations, conversationMembers, chatMessages, chatMessageReactions, reports, profiles,
+  conversations, conversationMembers, chatMessages, reports, profiles,
 } from "../db/schema/index.js";
-import { shapeConversation, shapeConversationMember, shapeChatMessage, shapeFile, shapeUser, loadMessageFiles, shapeConversationPreview, pickOtherMembers } from "../lib/shape.js";
+import { shapeConversation, shapeConversationMember, shapeUser, shapeConversationPreview, pickOtherMembers } from "../lib/shape.js";
+import {
+  findMessage, forEveryone, hydrateMessages, isSingleGrapheme, messageCursors, toggleMessageReaction,
+  type MessageViewer, type ShapedMessage,
+} from "../lib/chat-messages.js";
 import { storeUpload } from "../lib/images.js";
 import { env } from "../lib/env.js";
 import { collectFileRows, removeMediaAsync } from "../lib/storage-cleanup.js";
@@ -21,7 +26,7 @@ import {
   addConversationMemberSchema, convMemberRoleSchema,
 } from "../lib/validation.js";
 import { emitToConversation, emitToUser, emitMessageCreated } from "../realtime/socket.js";
-import { removedPolicy, excludeRemovedSql } from "../lib/moderation-visibility.js";
+import { removedPolicy, excludeRemovedSql, shouldHide, type RemovedPolicy } from "../lib/moderation-visibility.js";
 import { logger } from "../lib/logger.js";
 import { indexContentAsync } from "../lib/embeddings.js";
 import * as webhooks from "../lib/webhooks.js";
@@ -52,22 +57,36 @@ async function requireMember(c: any, conversationId: string): Promise<MemberRow>
   return m;
 }
 
-// Emojis the user has reacted with, grouped per message (batched).
-async function userReactionsByMessage(messageIds: string[], userId: string | undefined): Promise<Map<string, string[]>> {
-  const map = new Map<string, string[]>();
-  if (!userId || messageIds.length === 0) return map;
-  const rows = await getDb().select({ messageId: chatMessageReactions.messageId, emoji: chatMessageReactions.emoji })
-    .from(chatMessageReactions)
-    .where(and(eq(chatMessageReactions.userId, userId), inArray(chatMessageReactions.messageId, messageIds)));
-  for (const r of rows) map.set(r.messageId, [...(map.get(r.messageId) ?? []), r.emoji]);
-  return map;
+const viewerOf = async (c: any): Promise<MessageViewer> => ({ userId: c.var.auth.userId, policy: await removedPolicy(c) });
+
+/** The message named in the path. 404 unless it belongs to the conversation, which the caller is in. */
+async function getMessage(c: any, conversationId: string): Promise<MessageRow> {
+  const msg = await findMessage(c.var.projectId, conversationId, c.req.param("messageId"));
+  if (!msg) throw Errors.notFound("chat/message-not-found", "Message not found");
+  return msg;
+}
+
+/** A parent or quote must be a message of this conversation that the sender can see. */
+async function assertLinkable(c: any, conversationId: string, messageId: string | null | undefined, policy: RemovedPolicy, kind: "parent" | "quote") {
+  if (!messageId) return;
+  const msg = await findMessage(c.var.projectId, conversationId, messageId);
+  if (msg && !shouldHide(policy, msg.moderationStatus)) return;
+  if (kind === "parent") throw Errors.badRequest("chat/invalid-parent", "Parent message not found in this conversation", "parentMessageId");
+  throw Errors.badRequest("chat/invalid-quote", "Quoted message not found in this conversation", "quotedMessageId");
+}
+
+/** Each conversation's newest message the viewer may see, hydrated in one batch, by conversation id. */
+async function loadLastMessages(c: any, conversationIds: string[]): Promise<Map<string, ShapedMessage>> {
+  const viewer = await viewerOf(c);
+  const rows = (await Promise.all(conversationIds.map((id) => getDb().select().from(chatMessages)
+    .where(and(eq(chatMessages.conversationId, id), excludeRemovedSql(viewer.policy, chatMessages)))
+    .orderBy(desc(chatMessages.createdAt)).limit(1)))).flat();
+  return new Map((await hydrateMessages(c.var.projectId, rows, viewer)).map((m) => [m.conversationId as string, m]));
 }
 
 // Build the inbox ConversationPreview for one (conversation, viewing member): latest message,
 // unread count vs the member's lastReadAt, and ≤5 other active members (empty for space chats).
-async function buildConversationPreview(c: any, convo: ConversationRow, member: MemberRow) {
-  const [last] = await getDb().select().from(chatMessages)
-    .where(eq(chatMessages.conversationId, convo.id)).orderBy(desc(chatMessages.createdAt)).limit(1);
+async function buildConversationPreview(convo: ConversationRow, member: MemberRow, lastMessage: ShapedMessage | null) {
   const [{ u } = { u: 0 }] = await getDb().select({ u: count() }).from(chatMessages)
     .where(and(eq(chatMessages.conversationId, convo.id), member.lastReadAt ? gt(chatMessages.createdAt, member.lastReadAt) : sql`true`));
   let otherMembers: ReturnType<typeof pickOtherMembers> = [];
@@ -84,7 +103,7 @@ async function buildConversationPreview(c: any, convo: ConversationRow, member: 
   }
   return shapeConversationPreview(convo, {
     unreadCount: u,
-    lastMessage: last ? (shapeChatMessage(last) as Record<string, unknown>) : null,
+    lastMessage,
     otherMembers,
     currentMember: shapeConversationMember(member),
   });
@@ -148,7 +167,9 @@ export const chatRoutes = new Hono<{ Variables: Variables }>()
       .limit(limit + 1);
 
     const hasMore = rows.length > limit;
-    const data = await Promise.all(rows.slice(0, limit).map(({ convo, member, role }) => buildConversationPreview(c, convo, { ...member, role })));
+    const page = rows.slice(0, limit);
+    const last = await loadLastMessages(c, page.map((r) => r.convo.id));
+    const data = await Promise.all(page.map(({ convo, member, role }) => buildConversationPreview(convo, { ...member, role }, last.get(convo.id) ?? null)));
     return c.json(await enrichSpaceReputation(c, { conversations: data, hasMore }));
   })
   .post("/conversations", requireAuth, async (c) => {
@@ -214,7 +235,8 @@ export const chatRoutes = new Hono<{ Variables: Variables }>()
   .get("/conversations/:id/preview", requireAuth, async (c) => {
     const convo = await getConversation(c);
     const member = await requireMember(c, convo.id);
-    return c.json(await enrichSpaceReputation(c, await buildConversationPreview(c, convo, member)));
+    const last = await loadLastMessages(c, [convo.id]);
+    return c.json(await enrichSpaceReputation(c, await buildConversationPreview(convo, member, last.get(convo.id) ?? null)));
   })
   .get("/conversations/:id", requireAuth, async (c) => {
     const convo = await getConversation(c);
@@ -325,7 +347,8 @@ export const chatRoutes = new Hono<{ Variables: Variables }>()
   })
   // ── messages ───────────────────────────────────────────────────────────────
   .get("/conversations/:id/messages", requireAuth, async (c) => {
-    // SDK contract (useChatMessages): cursor pagination, response `{ messages, hasMore }`.
+    // SDK contract (useFetchManyChatMessages): cursor pagination, response
+    // `{ messages, hasMore, oldestCreatedAt, newestCreatedAt }`.
     // Params: `limit`, `sort` (desc main stream / asc thread), `before` (ISO timestamp — fetch
     // messages created strictly before it), `parentId` (thread replies; absent ⇒ top-level stream).
     const convo = await getConversation(c);
@@ -348,7 +371,8 @@ export const chatRoutes = new Hono<{ Variables: Variables }>()
     // a cursor of '...123Z' (ms) would include the cursor message (db: ...123456µs > ...123000µs).
     if (after !== undefined) conds.push(sql`date_trunc('milliseconds', ${chatMessages.createdAt}) > ${after}::timestamptz`);
     // Hide moderation-removed messages from members (operators bypass for review) — mirrors entities/comments.
-    const removedFilter = excludeRemovedSql(await removedPolicy(c), chatMessages);
+    const viewer = await viewerOf(c);
+    const removedFilter = excludeRemovedSql(viewer.policy, chatMessages);
     if (removedFilter) conds.push(removedFilter);
 
     const rows = await getDb().select().from(chatMessages)
@@ -357,14 +381,8 @@ export const chatRoutes = new Hono<{ Variables: Variables }>()
       .limit(limit + 1);
 
     const hasMore = rows.length > limit;
-    const pageRows = rows.slice(0, limit);
-    const reactionMap = await userReactionsByMessage(pageRows.map((r) => r.id), c.var.auth!.userId);
-    const fileMap = await loadMessageFiles(c.var.projectId, pageRows.map((r) => r.id));
-    const messages = pageRows.map((r) => shapeChatMessage(r, {
-      userReactions: reactionMap.get(r.id) ?? [],
-      ...(fileMap.has(r.id) ? { files: fileMap.get(r.id) } : {}),
-    }));
-    return c.json(await enrichSpaceReputation(c, { messages, hasMore }));
+    const messages = await hydrateMessages(c.var.projectId, rows.slice(0, limit), viewer);
+    return c.json(await enrichSpaceReputation(c, { messages, hasMore, ...messageCursors(messages) }));
   })
   .post("/conversations/:id/messages", requireAuth, async (c) => {
     const convo = await getConversation(c);
@@ -373,54 +391,55 @@ export const chatRoutes = new Hono<{ Variables: Variables }>()
       throw Errors.forbidden("chat/posting-restricted", "Only admins can post in this conversation");
     }
     // The SDK's useSendMessage sends multipart/form-data when files are attached, JSON otherwise.
-    let body: any;
+    let body: z.infer<typeof sendMessageFieldsSchema>;
     let attachedFiles: File[] = [];
     if ((c.req.header("content-type") ?? "").includes("multipart/form-data")) {
       const form = await c.req.parseBody({ all: true });
       const str = (k: string): string | undefined => {
         const v = form[k]; return typeof v === "string" ? v : Array.isArray(v) && typeof v[0] === "string" ? v[0] : undefined;
       };
-      const json = (k: string): unknown => { const s = str(k); if (s === undefined) return undefined; try { return JSON.parse(s); } catch { return undefined; } };
-      body = {
+      const json = (k: string): unknown => { const s = str(k); if (!s) return undefined; try { return JSON.parse(s); } catch { throw Errors.badRequest("chat/invalid-body", `Invalid JSON in '${k}'`, k); } };
+      // Same fields and limits as a JSON send; only the "content or gif" rule differs (files count too).
+      body = parseBody(sendMessageFieldsSchema, {
         content: str("content"), gif: json("gif"), mentions: json("mentions"), metadata: json("metadata"),
         parentMessageId: str("parentMessageId"), quotedMessageId: str("quotedMessageId"), localId: str("localId"),
-      };
+      }, "chat");
       const f = form["files"];
       attachedFiles = (Array.isArray(f) ? f : f ? [f] : []).filter((x): x is File => typeof x !== "string");
-      // File-only messages are valid; otherwise require content or a gif (mirrors sendMessageSchema).
-      // Multipart bypasses sendMessageSchema, so the gif gets the same GIPHY-only check here — an
-      // unchecked address would be fetched by every reader's device.
-      if (body.gif !== undefined && body.gif !== null) body.gif = parseBody(gifSchema, body.gif, "chat");
       if (!body.content && !body.gif && attachedFiles.length === 0) {
         throw Errors.badRequest("chat/empty-message", "Message needs content, a gif, or a file");
       }
     } else {
       body = parseBody(sendMessageSchema, await c.req.json().catch(() => ({})), "chat");
     }
+    const viewer = await viewerOf(c);
+    await assertLinkable(c, convo.id, body.parentMessageId, viewer.policy, "parent");
+    await assertLinkable(c, convo.id, body.quotedMessageId, viewer.policy, "quote");
     const check = await webhooks.validate(c.var.projectId, "message.created", { ...body, conversationId: convo.id, userId: c.var.auth!.userId });
     if (!check.valid) throw Errors.forbidden("chat/rejected", check.message ?? "Message rejected by validation webhook");
     // Trigger (0002) bumps conversation.last_message_at + parent thread_reply_count.
     const [row] = await getDb().insert(chatMessages).values({
       projectId: c.var.projectId, conversationId: convo.id, userId: c.var.auth!.userId,
-      content: body.content, gif: body.gif, mentions: await sanitizeMentions(c.var.projectId, body.mentions), metadata: body.metadata,
+      content: body.content, gif: body.gif, mentions: await sanitizeMentions(c.var.projectId, body.mentions), metadata: body.metadata ?? undefined,
       parentMessageId: body.parentMessageId, quotedMessageId: body.quotedMessageId,
     }).returning();
     // Upload any attached files (images → variants, others as-is), linked to this message.
-    const fileRows = [];
     for (const file of attachedFiles) {
-      const { fileRow } = await storeUpload({ projectId: c.var.projectId, userId: c.var.auth!.userId, file, assoc: { chatMessageId: row!.id } });
-      fileRows.push(fileRow);
+      await storeUpload({ projectId: c.var.projectId, userId: c.var.auth!.userId, file, assoc: { chatMessageId: row!.id } });
     }
-    const shaped = shapeChatMessage(row!, { localId: body.localId, ...(fileRows.length ? { files: fileRows.map(shapeFile) } : {}) });
+    const [hydrated] = await hydrateMessages(c.var.projectId, [row!], viewer);
+    // localId lets the SDK replace its optimistic message; echoed, never stored.
+    const shaped: ShapedMessage = { ...hydrated!, ...(body.localId !== undefined ? { localId: body.localId } : {}) };
+    const broadcast = forEveryone(shaped);
     indexContentAsync(c.var.projectId, "message", row!.id, row!.content);
-    logger.debug({ projectId: c.var.projectId, conversationId: convo.id, messageId: row!.id, userId: c.var.auth!.userId, parentMessageId: row!.parentMessageId ?? null, files: fileRows.length }, "chat: message created");
+    logger.debug({ projectId: c.var.projectId, conversationId: convo.id, messageId: row!.id, userId: c.var.auth!.userId, parentMessageId: row!.parentMessageId ?? null, files: attachedFiles.length }, "chat: message created");
     const recipients = await conversationRecipientIds(convo.id);
-    emitMessageCreated(convo.id, c.var.projectId, recipients, shaped);
+    emitMessageCreated(convo.id, c.var.projectId, recipients, broadcast);
     // Fan out background push to every OTHER member with access (fire-and-forget; honors mute + opt-out).
     for (const userId of recipients) {
       if (userId !== c.var.auth!.userId) dispatchChatMessagePush(c.var.projectId, userId, convo.id);
     }
-    webhooks.broadcast(c.var.projectId, "message.created.complete", shaped);
+    webhooks.broadcast(c.var.projectId, "message.created.complete", broadcast);
     if (row!.parentMessageId) {
       const [parent] = await getDb().select({ n: chatMessages.threadReplyCount }).from(chatMessages).where(eq(chatMessages.id, row!.parentMessageId)).limit(1);
       emitToConversation(convo.id, "thread:reply_count", { messageId: row!.parentMessageId, conversationId: convo.id, threadReplyCount: parent?.n ?? 0 });
@@ -430,30 +449,31 @@ export const chatRoutes = new Hono<{ Variables: Variables }>()
   .patch("/conversations/:id/messages/:messageId", requireAuth, async (c) => {
     const convo = await getConversation(c);
     await requireMember(c, convo.id);
-    const [msg] = await getDb().select().from(chatMessages)
-      .where(and(eq(chatMessages.conversationId, convo.id), eq(chatMessages.id, c.req.param("messageId")))).limit(1);
-    if (!msg) throw Errors.notFound("chat/message-not-found", "Message not found");
+    const msg = await getMessage(c, convo.id);
     if (msg.userId !== c.var.auth!.userId) throw Errors.forbidden("chat/not-author", "Not the message author");
+    // The edit would be broadcast, so it would put words back on a message nobody is shown any more.
+    if (msg.userDeletedAt) throw Errors.badRequest("chat/message-deleted", "Deleted messages cannot be edited");
+    if (msg.moderationStatus === "removed") throw Errors.badRequest("chat/message-removed", "Removed messages cannot be edited");
     const body = parseBody(editMessageSchema, await c.req.json().catch(() => ({})), "chat");
     const [row] = await getDb().update(chatMessages).set({
       ...(body.content !== undefined ? { content: body.content } : {}),
       ...(body.gif !== undefined ? { gif: body.gif } : {}),
       ...(body.mentions !== undefined ? { mentions: await sanitizeMentions(c.var.projectId, body.mentions) } : {}),
-      ...(body.metadata !== undefined ? { metadata: body.metadata } : {}),
+      ...(body.metadata !== undefined ? { metadata: body.metadata ?? {} } : {}),
       editedAt: new Date(),
-    }).where(eq(chatMessages.id, msg.id)).returning();
+    }).where(and(eq(chatMessages.id, msg.id), isNull(chatMessages.userDeletedAt), excludeRemovedSql({ privileged: false }, chatMessages))).returning();
+    if (!row) throw Errors.badRequest("chat/message-deleted", "Deleted messages cannot be edited"); // deleted or removed meanwhile
     emitToConversation(convo.id, "message:updated", {
       messageId: row!.id, conversationId: convo.id, content: row!.content, gif: safeGif(row!.gif),
       mentions: row!.mentions as any, metadata: row!.metadata as any, editedAt: row!.editedAt,
     });
-    return c.json(await enrichSpaceReputation(c, shapeChatMessage(row!)));
+    const [shaped] = await hydrateMessages(c.var.projectId, [row], await viewerOf(c));
+    return c.json(await enrichSpaceReputation(c, shaped));
   })
   .delete("/conversations/:id/messages/:messageId", requireAuth, async (c) => {
     const convo = await getConversation(c);
     await requireMember(c, convo.id);
-    const [msg] = await getDb().select().from(chatMessages)
-      .where(and(eq(chatMessages.conversationId, convo.id), eq(chatMessages.id, c.req.param("messageId")))).limit(1);
-    if (!msg) throw Errors.notFound("chat/message-not-found", "Message not found");
+    const msg = await getMessage(c, convo.id);
     if (msg.userId !== c.var.auth!.userId) throw Errors.forbidden("chat/not-author", "Not the message author");
     const now = new Date();
     if (env.CONTENT_DELETE_MODE === "hard") {
@@ -471,24 +491,15 @@ export const chatRoutes = new Hono<{ Variables: Variables }>()
   .post("/conversations/:id/messages/:messageId/reactions", requireAuth, async (c) => {
     const convo = await getConversation(c);
     await requireMember(c, convo.id);
-    const messageId = c.req.param("messageId");
     const { emoji } = parseBody(messageReactionSchema, await c.req.json().catch(() => ({})), "chat");
-    const uid = c.var.auth!.userId;
-    const [existing] = await getDb().select({ id: chatMessageReactions.id }).from(chatMessageReactions)
-      .where(and(eq(chatMessageReactions.messageId, messageId), eq(chatMessageReactions.userId, uid), eq(chatMessageReactions.emoji, emoji))).limit(1);
-    const delta = existing ? -1 : 1;
-    if (existing) await getDb().delete(chatMessageReactions).where(eq(chatMessageReactions.id, existing.id));
-    else await getDb().insert(chatMessageReactions).values({ projectId: c.var.projectId, messageId, userId: uid, emoji });
-    // Maintain the denormalized emoji->count map; drop the key when it hits 0.
-    const [row] = await getDb().execute(sql`
-      update chat_messages set reaction_counts =
-        case when greatest(0, coalesce((reaction_counts->>${emoji})::int,0) + ${delta}) = 0
-          then reaction_counts - ${emoji}
-          else jsonb_set(reaction_counts, ${sql.raw(`'{${emoji.replace(/'/g, "''")}}'`)}, to_jsonb(greatest(0, coalesce((reaction_counts->>${emoji})::int,0) + ${delta}))) end
-      where id = ${messageId}::uuid returning reaction_counts`) as any;
-    const reactionCounts = (row?.reaction_counts as Record<string, number>) ?? {};
-    emitToConversation(convo.id, "message:reaction", { messageId, conversationId: convo.id, emoji, userId: uid, delta, reactionCounts });
-    return c.json({ reactionCounts });
+    if (!isSingleGrapheme(emoji)) throw Errors.badRequest("chat/invalid-emoji", "Emoji must be exactly one character", "emoji");
+    const viewer = await viewerOf(c);
+    const messageId = c.req.param("messageId").toLowerCase(); // as every client has it: the event is matched on it
+    const toggled = await toggleMessageReaction(c.var.projectId, convo.id, messageId, emoji, viewer);
+    if (!toggled) throw Errors.notFound("chat/message-not-found", "Message not found");
+    const { delta, reactionCounts } = toggled;
+    emitToConversation(convo.id, "message:reaction", { messageId, conversationId: convo.id, emoji, userId: viewer.userId, delta, reactionCounts });
+    return c.json(toggled);
   })
   .post("/conversations/:id/messages/:messageId/report", requireAuth, async (c) => {
     const convo = await getConversation(c);

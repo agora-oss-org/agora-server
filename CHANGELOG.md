@@ -27,6 +27,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   never resolves, and a non-UUID is `404 spaces/member-not-found` instead of a `500`.
 
 ### Added
+- **Chat messages carry `user`, `quotedMessage` and `parentMessage`** in the list, send and edit responses, the
+  `message:created` event and the inbox's `lastMessage`, as the SDK's `ChatMessage` requires. Until now no
+  message had an author's name or avatar, and your own lost its name once the server confirmed it.
+- **`oldestCreatedAt` / `newestCreatedAt` on the message list**, the cursors the SDK's
+  `useFetchManyChatMessagesWrapper` pages with; its `loadMore` did nothing without them.
 - **`member:joined` when someone opens a space's chat** for the first time or after leaving, so open rosters
   update. It carries `user` and never the person's mute state (nor does it when a member is added).
 - **`GET /spaces/:id/conversation`** — the path the SDK's `useFetchSpaceConversation` calls; without it a
@@ -44,6 +49,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `404 spaces/member-not-found`. Idempotent. Returns `{ message, membership: { id, status } }`.
 
 ### Security
+- **A chat message id works only inside its own conversation.** The reaction toggle, `parentMessageId` and
+  `quotedMessageId` took any message's id, so from a group of their own someone banned from a space could
+  react to its messages, read their reaction counts back and raise their reply counts. A reaction is now
+  `404 chat/message-not-found`, a parent or quote `400 chat/invalid-parent` / `chat/invalid-quote`; a
+  moderator-removed message is refused the same way, and links stored earlier are not followed.
+- **A moderator-removed message no longer shows as the inbox's `lastMessage`.**
+- **A deleted or removed chat message can't be edited** (`400 chat/message-deleted` / `chat/message-removed`).
+  The edit was broadcast, which put words back on it for everyone in the room.
 - **A space's chat is open only to the people in the space.** Leaving, being removed or being banned never
   touched the chat: the person kept reading, posting and receiving live messages and pushes. All three
   now end it at once (their chat row goes inactive, `member:left` goes to the room and to them, and their
@@ -110,6 +123,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rejected, and `altText`/`aspectRatio` must match the SDK's `GifData` (`aspectRatio` a decimal string).
 
 ### Fixed
+- **Reacting to a chat message no longer drops your own highlight.** The toggle answered only
+  `reactionCounts`; it now also answers `userReactions` and `delta`, which the SDK reads. Two toggles at
+  once no longer fail or leave the counts wrong. **Client impact:** `emoji` must be exactly one visible
+  character (`400 chat/invalid-emoji`).
+- **Editing a chat message keeps its files, author and your reactions** in the response, which the SDK stores
+  as the whole message.
+- **Sending a chat message with `parentMessageId: null` or `quotedMessageId: null` works**; it was a `400`.
+- **A multipart chat send follows the same rules as a JSON one** (content length, id format, mentions and
+  metadata shape). Broken JSON in a field is a `400` instead of being dropped, a malformed id a `400`
+  instead of a `500`.
 - **The compose `demo` service passed only 7 of the demo image's 11 runtime knobs.** Three of the four
   it dropped default to values that are wrong for any self-hosted deployment:
   `AGORA_DEMO_BASE_PATH` (image default `/`, but the front door serves the demo under `/demo/` via

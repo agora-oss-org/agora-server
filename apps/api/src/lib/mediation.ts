@@ -124,7 +124,7 @@ async function postSystemMessage(projectId: string, conversationId: string, cont
   const [msg] = await getDb().insert(chatMessages).values({
     projectId, conversationId, userId: null, content, metadata: { system: true },
   }).returning();
-  if (msg) emitToConversation(conversationId, "message:created", shapeChatMessage(msg));
+  if (msg) emitToConversation(conversationId, "message:created", shapeChatMessage(msg, { user: null, quotedMessage: null, parentMessage: null }));
 }
 
 /**

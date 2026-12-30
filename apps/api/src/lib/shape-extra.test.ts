@@ -121,6 +121,14 @@ describe("shapeChatMessage", () => {
     expect(m.userReactions).toEqual(["🔥"]);
   });
 
+  it("carries user, quotedMessage and parentMessage when passed, null included, and omits them otherwise", () => {
+    const quotedMessage = shapeChatMessage(base, { user: null });
+    const m = shapeChatMessage(base, { user: { id: "u1" } as any, quotedMessage, parentMessage: null });
+    expect(m).toMatchObject({ user: { id: "u1" }, quotedMessage: { id: "msg1", user: null }, parentMessage: null });
+    for (const k of ["user", "quotedMessage", "parentMessage"]) expect(shapeChatMessage(base)).not.toHaveProperty(k);
+    expect(quotedMessage).not.toHaveProperty("quotedMessage"); // one level deep
+  });
+
   it("blanks content/gif when user-deleted", () => {
     const m = shapeChatMessage({ ...base, userDeletedAt: D });
     expect(m.content).toBeNull();

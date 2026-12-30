@@ -577,7 +577,14 @@ export function shapeConversationMember(row: ConversationMemberRow, user?: User 
   return m;
 }
 
-export function shapeChatMessage(row: ChatMessageRow, opts: { userReactions?: string[]; user?: User | null; localId?: string; files?: unknown[] } = {}) {
+/** `quotedMessage` / `parentMessage` arrive already shaped by this same function (lib/chat-messages.ts). */
+export function shapeChatMessage(
+  row: ChatMessageRow,
+  opts: {
+    userReactions?: string[]; user?: User | null; localId?: string; files?: unknown[];
+    quotedMessage?: Record<string, unknown> | null; parentMessage?: Record<string, unknown> | null;
+  } = {},
+) {
   const deleted = !!row.userDeletedAt;
   const msg: Record<string, unknown> = {
     id: row.id,
@@ -605,6 +612,8 @@ export function shapeChatMessage(row: ChatMessageRow, opts: { userReactions?: st
   };
   if (opts.user !== undefined) msg.user = opts.user;
   if (opts.files !== undefined) msg.files = opts.files;
+  if (opts.quotedMessage !== undefined) msg.quotedMessage = opts.quotedMessage;
+  if (opts.parentMessage !== undefined) msg.parentMessage = opts.parentMessage;
   // Echo the client's optimistic-message token so the SDK can reconcile (replace) its
   // optimistic placeholder by localId instead of rendering a duplicate. Transient — not persisted.
   if (opts.localId !== undefined) msg.localId = opts.localId;

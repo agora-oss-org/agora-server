@@ -475,12 +475,14 @@ const messageBody = {
   mentions,
   metadata,
 };
-export const sendMessageSchema = z.object({
+// The fields alone: a multipart send is checked against these, since a message with only files is valid.
+export const sendMessageFieldsSchema = z.object({
   ...messageBody,
-  parentMessageId: z.string().uuid().optional(),
-  quotedMessageId: z.string().uuid().optional(),
+  parentMessageId: z.string().uuid().nullish(), // the SDK sends an explicit null for "not a reply"
+  quotedMessageId: z.string().uuid().nullish(),
   localId: z.string().optional(), // client optimistic-reconciliation token, echoed back, not persisted
-}).refine((v) => v.content || v.gif, { message: "Message needs content or a gif" });
+});
+export const sendMessageSchema = sendMessageFieldsSchema.refine((v) => v.content || v.gif, { message: "Message needs content or a gif" });
 
 export const editMessageSchema = z
   .object(messageBody)

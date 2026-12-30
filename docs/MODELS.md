@@ -103,7 +103,13 @@ persists the state — it does not yet suppress any push (there is no message-pu
 `id, localId?, projectId, conversationId, userId?, content?, gif?, mentions[], files?[], metadata(jsonb),
 parentMessageId?, quotedMessageId?, threadReplyCount, reactionCounts(Record<string,number>),
 userReactions[], editedAt?, userDeletedAt?, moderationStatus, moderatedAt?, moderatedById?,
-moderatedByType?, moderationReason?, createdAt, updatedAt, user?, quotedMessage?, parentMessage?, sendFailed?`
+moderatedByType?, moderationReason?, createdAt, updatedAt, user, quotedMessage?, parentMessage?, sendFailed?`
+`user` is the public User, null when the author's account is gone. `quotedMessage` and `parentMessage` are
+ChatMessages one level deep (they carry `user` and `files`, not a quote or parent of their own), null when
+there is none and when the message list would not show it to this viewer: a moderator-removed message is
+null for everyone but project admins, and a deleted one has the same blanked shape as in the list.
+`userReactions` is the viewer's own, and `[]` in socket events and webhooks. Built by
+`hydrateMessages` (`apps/api/src/lib/chat-messages.ts`) for the list, send, edit and `lastMessage`.
 
 ## Follow
 `id, projectId, followerId, followedId, createdAt`

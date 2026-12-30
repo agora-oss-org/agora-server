@@ -104,6 +104,11 @@ describe("sendMessageSchema — refine requires content or gif", () => {
     };
     expect(sendMessageSchema.safeParse({ gif }).success).toBe(true);
   });
+  it("accepts an explicit null parent and quote (the SDK sends it), and still refuses a malformed id", () => {
+    expect(sendMessageSchema.safeParse({ content: "hi", parentMessageId: null, quotedMessageId: null }).success).toBe(true);
+    expect(sendMessageSchema.safeParse({ content: "hi", parentMessageId: "nope" }).success).toBe(false);
+    expect(sendMessageSchema.safeParse({ content: "hi", quotedMessageId: "" }).success).toBe(false);
+  });
   it("rejects an empty message (neither content nor gif)", () => {
     expect(sendMessageSchema.safeParse({}).success).toBe(false);
     expect(sendMessageSchema.safeParse({ mentions: [] }).success).toBe(false);

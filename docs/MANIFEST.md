@@ -346,11 +346,11 @@ lock). Removing the last host is rejected (`400 events/last-host`); a hidden gue
 | POST | `/chat/conversations/:id/members` (in a space's chat the person must already be in the space: `403 chat/space-not-member`; `role` is ignored there) | ✅ |
 | DELETE | `/chat/conversations/:id/members/:id` | ✅ |
 | PATCH | `/chat/conversations/:id/members/:id/role` (`400 chat/space-role` in a space's chat: roles there are the space's) | ✅ |
-| GET | `/chat/conversations/:id/messages` (query: `limit`, `sort`, `parentId`, `before` ISO cursor, **`after` ISO cursor** — reconnect catch-up: `created_at > after` ms-truncated, ascending; `400 chat/invalid-after` on a malformed timestamp) | ✅ |
-| POST | `/chat/conversations/:id/messages` (JSON, or `multipart/form-data` with `files` → uploaded files returned in `message.files`) | ✅ |
-| PATCH | `/chat/conversations/:id/messages/:id` | ✅ |
+| GET | `/chat/conversations/:id/messages` (query: `limit`, `sort`, `parentId`, `before` ISO cursor, **`after` ISO cursor** — reconnect catch-up: `created_at > after` ms-truncated, ascending; `400 chat/invalid-after` on a malformed timestamp) → `{ messages, hasMore, oldestCreatedAt, newestCreatedAt }`, both cursors null on an empty page | ✅ |
+| POST | `/chat/conversations/:id/messages` (JSON, or `multipart/form-data` with `files` → uploaded files returned in `message.files`; both held to the same field rules. `parentMessageId` / `quotedMessageId` may be null, otherwise must name a message of this conversation the caller can see: `400 chat/invalid-parent` / `chat/invalid-quote`) → the full `ChatMessage` | ✅ |
+| PATCH | `/chat/conversations/:id/messages/:id` (author only → the full `ChatMessage`; `400 chat/message-deleted` / `chat/message-removed`) | ✅ |
 | DELETE | `/chat/conversations/:id/messages/:id` | ✅ |
-| POST | `/chat/conversations/:id/messages/:id/reactions` | ✅ |
+| POST | `/chat/conversations/:id/messages/:id/reactions` (toggle; body `{ emoji }`, exactly one visible character: `400 chat/invalid-emoji`. → `{ reactionCounts, userReactions, delta: 1\|-1 }`, `userReactions` being the caller's full set after it. `404 chat/message-not-found` unless the message is in this conversation) | ✅ |
 | POST | `/chat/conversations/:id/messages/:id/report` | ✅ |
 | GET | `/chat/spaces/:id/conversation` (older clients; the same handler as `GET /spaces/:id/conversation`, which the SDK calls) | 🔶 |
 
@@ -587,7 +587,7 @@ io(socketUrl, { auth: { token: accessToken }, query: { projectId }, autoConnect:
 **Server → Client events** (`types/socket.ts` — `ServerToClientEvents`):
 | Event | Payload |
 |---|---|
-| `message:created` | `ChatMessage` |
+| `message:created` | `ChatMessage` with `user`, `quotedMessage`, `parentMessage`; `userReactions` is always `[]` in it, nested ones too (it goes to everyone) |
 | `message:updated` | `{ messageId, conversationId, content, gif, mentions, metadata, editedAt }` |
 | `message:deleted` | `{ messageId, conversationId, userDeletedAt }` |
 | `message:removed` | `{ messageId, conversationId }` (moderation) |

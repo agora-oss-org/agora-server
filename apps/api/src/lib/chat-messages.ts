@@ -1,0 +1,156 @@
+// Chat messages as the SDK's ChatMessage model expects them, and the lookups that tie a message id to
+// its conversation.
+//
+// A message id from a request is only ever resolved INSIDE the conversation the caller was let into
+// (findMessage, toggleMessageReaction). Membership of one conversation must say nothing about another.
+import { and, asc, eq, inArray, sql } from "drizzle-orm";
+import { getDb } from "../db/index.js";
+import { chatMessages, chatMessageReactions } from "../db/schema/index.js";
+import { excludeRemovedSql, shouldHide, type RemovedPolicy } from "./moderation-visibility.js";
+import { loadMessageFiles, loadUsers, shapeChatMessage } from "./shape.js";
+
+export type ChatMessageRow = typeof chatMessages.$inferSelect;
+export type ShapedMessage = Record<string, unknown>;
+
+/** Who the messages are shaped for: `userReactions` and removed-content visibility depend on it. */
+export interface MessageViewer {
+  userId: string;
+  policy: RemovedPolicy;
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const inConversation = (projectId: string, conversationId: string, messageId: string) => and(
+  eq(chatMessages.projectId, projectId),
+  eq(chatMessages.conversationId, conversationId),
+  eq(chatMessages.id, messageId),
+);
+
+/** The message, if it belongs to this conversation. A malformed id is simply not found. */
+export async function findMessage(projectId: string, conversationId: string, messageId: string): Promise<ChatMessageRow | null> {
+  if (!UUID_RE.test(messageId)) return null;
+  const [row] = await getDb().select().from(chatMessages).where(inConversation(projectId, conversationId, messageId)).limit(1);
+  return row ?? null;
+}
+
+/** Emojis the user has reacted with, grouped per message. */
+async function loadUserReactions(messageIds: string[], userId: string): Promise<Map<string, string[]>> {
+  const map = new Map<string, string[]>();
+  if (messageIds.length === 0) return map;
+  const rows = await getDb().select({ messageId: chatMessageReactions.messageId, emoji: chatMessageReactions.emoji })
+    .from(chatMessageReactions)
+    .where(and(eq(chatMessageReactions.userId, userId), inArray(chatMessageReactions.messageId, messageIds)))
+    .orderBy(asc(chatMessageReactions.createdAt));
+  for (const r of rows) map.set(r.messageId, [...(map.get(r.messageId) ?? []), r.emoji]);
+  return map;
+}
+
+/**
+ * Shape rows with `user`, `files`, `userReactions` and, one level deep, `quotedMessage` / `parentMessage`.
+ * At most four queries however many rows there are. The rows may span conversations (the inbox).
+ *
+ * A quoted or parent message goes through the same shaper as any other, and is null when the list would
+ * not show it to this viewer: removed by a moderator, gone, or (an id stored before ids were checked)
+ * from another conversation.
+ */
+export async function hydrateMessages(projectId: string, rows: ChatMessageRow[], viewer: MessageViewer): Promise<ShapedMessage[]> {
+  if (rows.length === 0) return [];
+  const linkedIds = [...new Set(rows.flatMap((r) => [r.quotedMessageId, r.parentMessageId]).filter((id): id is string => !!id))];
+  const linked = linkedIds.length === 0 ? [] : await getDb().select().from(chatMessages).where(and(
+    eq(chatMessages.projectId, projectId),
+    inArray(chatMessages.id, linkedIds),
+    inArray(chatMessages.conversationId, [...new Set(rows.map((r) => r.conversationId))]),
+    excludeRemovedSql(viewer.policy, chatMessages),
+  ));
+  const linkedById = new Map(linked.map((r) => [r.id, r]));
+
+  const all = [...rows, ...linked];
+  const ids = [...new Set(all.map((r) => r.id))];
+  const [users, files, reactions] = await Promise.all([
+    loadUsers(projectId, all.map((r) => r.userId)),
+    loadMessageFiles(projectId, ids),
+    loadUserReactions(ids, viewer.userId),
+  ]);
+
+  const shape = (r: ChatMessageRow, links: { quotedMessage?: ShapedMessage | null; parentMessage?: ShapedMessage | null } = {}) =>
+    shapeChatMessage(r, {
+      user: (r.userId && users.get(r.userId)) || null,
+      userReactions: reactions.get(r.id) ?? [],
+      ...(files.has(r.id) ? { files: files.get(r.id) } : {}),
+      ...links,
+    });
+  const link = (r: ChatMessageRow, id: string | null): ShapedMessage | null => {
+    const target = id ? linkedById.get(id) : undefined;
+    return target && target.conversationId === r.conversationId ? shape(target) : null;
+  };
+  return rows.map((r) => shape(r, { quotedMessage: link(r, r.quotedMessageId), parentMessage: link(r, r.parentMessageId) }));
+}
+
+/** The copy of a hydrated message that may go to everyone in the room and to webhooks: nobody's
+ *  `userReactions`, and no moderator-removed quote or parent (a project admin's own copy has them). A deep
+ *  copy, because the response is stamped with the caller's space reputation afterwards. Pure. */
+export function forEveryone(message: ShapedMessage): ShapedMessage {
+  const copy = structuredClone(message);
+  copy.userReactions = [];
+  for (const key of ["quotedMessage", "parentMessage"] as const) {
+    const linked = copy[key] as ShapedMessage | null | undefined;
+    if (!linked) continue;
+    if (linked.moderationStatus === "removed") copy[key] = null;
+    else linked.userReactions = [];
+  }
+  return copy;
+}
+
+/** The page's cursors, null on an empty page. `messages` is sorted by createdAt, either way. Pure. */
+export function messageCursors(messages: ShapedMessage[]): { oldestCreatedAt: string | null; newestCreatedAt: string | null } {
+  if (messages.length === 0) return { oldestCreatedAt: null, newestCreatedAt: null };
+  const [oldest, newest] = [messages[0]!.createdAt as string, messages[messages.length - 1]!.createdAt as string].sort();
+  return { oldestCreatedAt: oldest!, newestCreatedAt: newest! };
+}
+
+const graphemes = new Intl.Segmenter("en", { granularity: "grapheme" });
+/** Exactly one visible character, multi-codepoint emoji included. NUL can't be stored in Postgres. Pure. */
+export function isSingleGrapheme(s: string): boolean {
+  return [...graphemes.segment(s)].length === 1 && /[^\p{Cc}\p{Cf}\p{Cs}\p{Z}\p{M}]/u.test(s);
+}
+
+export interface ReactionToggle {
+  reactionCounts: Record<string, number>;
+  userReactions: string[];
+  delta: 1 | -1;
+}
+
+/**
+ * Add the user's reaction, or take it back. Null when the message is not in this conversation, or is
+ * removed and the viewer may not see it.
+ *
+ * The message row is locked first, so two toggles at once run one after the other: the reaction rows and
+ * the denormalized counts can't disagree, and the second never hits the unique constraint.
+ */
+export async function toggleMessageReaction(
+  projectId: string, conversationId: string, messageId: string, emoji: string, viewer: MessageViewer,
+): Promise<ReactionToggle | null> {
+  if (!UUID_RE.test(messageId)) return null;
+  return getDb().transaction(async (tx) => {
+    const [msg] = await tx.select({ id: chatMessages.id, moderationStatus: chatMessages.moderationStatus }).from(chatMessages)
+      .where(inConversation(projectId, conversationId, messageId)).limit(1).for("no key update");
+    if (!msg || shouldHide(viewer.policy, msg.moderationStatus)) return null;
+
+    const mine = and(eq(chatMessageReactions.messageId, msg.id), eq(chatMessageReactions.userId, viewer.userId));
+    const takenBack = await tx.delete(chatMessageReactions).where(and(mine, eq(chatMessageReactions.emoji, emoji)))
+      .returning({ id: chatMessageReactions.id });
+    const delta = takenBack.length > 0 ? -1 : 1;
+    if (delta === 1) await tx.insert(chatMessageReactions).values({ projectId, messageId: msg.id, userId: viewer.userId, emoji });
+
+    // Maintain the denormalized emoji->count map; drop the key when it hits 0.
+    const next = sql`greatest(0, coalesce((${chatMessages.reactionCounts}->>${emoji}::text)::int, 0) + ${delta}::int)`;
+    const [row] = await tx.update(chatMessages).set({
+      reactionCounts: sql`case when ${next} = 0
+        then ${chatMessages.reactionCounts} - ${emoji}::text
+        else jsonb_set(${chatMessages.reactionCounts}, array[${emoji}]::text[], to_jsonb(${next})) end`,
+    }).where(eq(chatMessages.id, msg.id)).returning({ reactionCounts: chatMessages.reactionCounts });
+    const reactions = await tx.select({ emoji: chatMessageReactions.emoji }).from(chatMessageReactions)
+      .where(mine).orderBy(asc(chatMessageReactions.createdAt));
+    return { reactionCounts: (row?.reactionCounts as Record<string, number>) ?? {}, userReactions: reactions.map((r) => r.emoji), delta };
+  });
+}
