@@ -278,7 +278,7 @@ describe("detectorBanner", () => {
       "Some rules found more than one run can report, so there may be more than the flags listed.",
       "No alert address is set — nobody will be told. Flags still appear here.",
       "The last alert could not be sent (http 5xx).",
-      "Some recent requests were recorded without a real client address — the proxy chain may be mis-set. Rules that need an address can't judge those requests and stay silent about them, the account-takeover rules included.",
+      "Some recent requests were recorded without a real client address — the proxy chain may be mis-set. Rules that need an address can't judge those requests and will miss things, the account-takeover rules included.",
     ]);
   });
 

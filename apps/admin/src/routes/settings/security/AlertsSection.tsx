@@ -107,7 +107,9 @@ export function AlertsSection({
               ? "The address is being removed, so a secret typed here is not saved."
               : needs.secret
               ? "Required: enter the secret for this address."
-              : "Leave blank to keep the current one."}
+              : alert.secretSet
+              ? "Leave blank to keep the current one."
+              : "Needed once you enter an address."}
             error={errors["alert.secret"]}
             type="password"
             autoComplete="new-password"
@@ -128,7 +130,9 @@ export function AlertsSection({
               ? "The address is being removed, so a token typed here is not saved."
               : needs.tokenDropped
               ? "The stored token is dropped when the address changes. Enter it again if the topic is protected."
-              : "Only for a protected topic. Leave blank to keep the current one."}
+              : alert.tokenSet
+              ? "Only for a protected topic. Leave blank to keep the current one."
+              : "Only for a protected topic."}
             error={errors["alert.token"]}
             type="password"
             autoComplete="new-password"

@@ -198,7 +198,8 @@ What the reviewer's check against the recorded data changed:
 - **`takeover_hint` covers the password-change half only**; `reset_new_network` covers the reset half,
   where the attacker holds the mailbox and never signs in first. "Sign-in" means `login`,
   `oauth_login` or `external_login`. "New to the account" = no earlier event row for that account from
-  that IP; both rules skip an account with no earlier IP-bearing event at all.
+  that IP; both rules skip an account with no earlier event from a public address, and never treat a
+  private address as a new network.
 - **`scraper_reads`:** a read is a `GET`/`HEAD`, **plus any request in route class `search`** (search
   is `POST`). `denied` and `rate_limited` are subtracted first, so a client looping on 401s is not a
   scraper. A site that renders `/public/*` server-side reaches the API from one IP and can trip this

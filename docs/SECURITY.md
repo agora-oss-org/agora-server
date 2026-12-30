@@ -595,6 +595,8 @@ trust every project owner that far.
   `login_guessing_target`, `login_guessing_pair`, `takeover_hint`, `reset_new_network`, and `scraper_reads` for
   visitors who aren't signed in. They can't judge such requests, so they stay silent rather than raise false flags: to
   `takeover_hint` and `reset_new_network` a private address is never a new network, nor a history to compare with.
+  `login_guessing_target` is the one exception: it still counts those failed sign-ins, but sees them all as coming
+  from one address or none, so it seldom reaches its "several addresses" threshold.
   These keep working: `signup_flood_domain`, `token_replay`, `dormant_burst`, and `scraper_reads` for signed-in
   accounts. The Security tab warns when any events of the last 24 hours have no address or a private one.
 - **Rules see only what the ledger records**, with [its gaps](#known-limits): nothing about sockets, most refused
