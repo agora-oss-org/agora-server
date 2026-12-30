@@ -96,8 +96,10 @@ A few deploy-significant knobs beyond the data plane:
   set how long rows are kept, applied by
   a daily job in the bundled `cron` service — which needs `CRON_SECRET`, or nothing expires. Reflect this
   in your privacy notice. See [[Security]].
-- **Security alert targets** — `SECURITY_ALERT_ALLOW_PRIVATE_TARGETS` (default `false`) will let security
-  detection's alert webhooks (still being built) reach private addresses, for every project on the deployment.
+- **Security detection** — the bundled `cron` service runs the detection rules every 2 minutes; it needs `CRON_SECRET`.
+  Flags appear in the admin app's Security tab. Set an alert address in Settings → Security, or nobody is told.
+  `SECURITY_ALERT_ALLOW_PRIVATE_TARGETS` (default `false`) lets alerts reach private addresses, for every project on the
+  deployment. See [[Security]].
 
 ## The front door (Caddy)
 

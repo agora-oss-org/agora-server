@@ -223,3 +223,6 @@ the subject limit), running(bool), rules[{rule, title, state(on|off|unavailable)
 reason?(disabled|ledger-too-young|retention-too-short)}], alerts{configured(bool), lastDelivery?{rule,
 status(pending|sent|failed), attempts, lastError?, createdAt, sentAt?}}, ledger{recentRowsWithoutIp,
 recentRowsWithPrivateIp}`. Only `reason` is left out when it doesn't apply; the others are `null`.
+Settings (`GET` / `PATCH /settings/security`): `rules{<rule>: {enabled, severity, …the rule's numbers}},
+publicMailDomains[](the project's additions), countExternalSignups(bool), alertCooldownMinutes,
+alert{format(generic|slack|ntfy), configured(bool), host?, secretSet(bool), tokenSet(bool)}`.

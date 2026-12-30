@@ -583,7 +583,8 @@ Settings saves (`PATCH /settings/feed|moderator|steward|social`, `PATCH /webhook
 `PATCH /admin/social/read-receipts/spaces/:spaceId`) and role changes (`POST /roles`,
 `DELETE /roles/:userId/:role`, `POST /steward/stewards`, `DELETE /steward/stewards/:userId`) return
 `403 settings/read-only` for a settings-read-only principal (`OPERATOR_RO_EMAILS`). Reads remain available
-except the security ledger (`403 security/ledger-denied`, see *admin/security* below), as do
+except the security ledger, detection flags and `/settings/security`, read or saved (`403 security/ledger-denied`, see
+*admin/security* below), as do
 `POST /webhooks/test` and `POST /admin/social/constellation/recompute`.
 
 ### roles (per-project role grants; server-side admin surface, not an SDK hook)
@@ -610,8 +611,9 @@ operator JWT; `400 social/read-receipts-disabled` if the project's `readReceipts
 | PATCH | `/admin/social/read-receipts/spaces/:spaceId` (operator; `{ enabled: boolean }` → `{ spaceId, readReceiptsEnabled }`) | ✅ |
 
 ### admin/security — signal ledger, detection flags and alerts (Agora extension; project-admin, not an SDK hook)
-Read-only access to the security events and hourly request counters Agora records (what is stored, for how
-long, and its limits: [`SECURITY.md`](SECURITY.md#-what-agora-records-about-requests)). Responses carry IP
+Reads of the security events and hourly request counters Agora records (what is stored, for how
+long, and its limits: [`SECURITY.md`](SECURITY.md#-what-agora-records-about-requests)), and the flags the
+[detection rules](SECURITY.md#-security-detection-and-alerts) raise from them, which can be dismissed and annotated. Responses carry IP
 addresses and attempted sign-in emails: never relay them to a member-facing surface. `userAgent` and
 `identifier` are client-supplied text, so escape them when rendering.
 | Method | Path | Status |

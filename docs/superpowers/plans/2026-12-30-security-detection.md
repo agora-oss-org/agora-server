@@ -18,7 +18,7 @@
 - Parameterised SQL with explicit casts (`::uuid`, `::inet`, `::cidr`, `::timestamptz`). zod at the boundary; unknown keys and unknown query names rejected.
 - `DATABASE_URL` is a transaction pooler: no session advisory locks, no session `statement_timeout`. Use `SET LOCAL` inside a transaction.
 - `getDb()` per call site; outside a request work inside `runWithDb(await resolveDbFor(projectId))`.
-- Migration `0068`, hand-authored, idempotent, its own RLS deny-all on each new table, journal `when` > `1798596924201`. Apply with `pnpm db:migrate:run`, never `db:migrate`. Never touch the dev or prod database from a task; integration tests use `TEST_DATABASE_URL`.
+- Migration `0078` (`0068`–`0077` were taken by the chat work), hand-authored, idempotent, its own RLS deny-all on each new table, journal `when` > `1798605785000`. Apply with `pnpm db:migrate:run`, never `db:migrate`. Never touch the dev or prod database from a task; integration tests use `TEST_DATABASE_URL`.
 - Staff = a `project_roles` grant or `isOperator()`, and **not** settings-read-only.
 - Error code for a bad filter or parameter: `400 security/invalid-filter` with `field`. Gate refusal: `403 security/ledger-denied`.
 - Slack and ntfy request shapes are taken from their current documentation when built, not from memory.
@@ -54,7 +54,7 @@
 ### Task 2: Schema
 
 **Files:**
-- Create: `apps/api/drizzle/0068_security_detection.sql`; Modify: `apps/api/drizzle/meta/_journal.json`
+- Create: `apps/api/drizzle/0078_security_detection.sql`; Modify: `apps/api/drizzle/meta/_journal.json`
 - Create: `packages/core/src/db/schema/security-detection.ts`; Modify: `packages/core/src/db/schema/index.ts`, `packages/core/src/db/schema/projects.ts`, `packages/core/src/lib/env.ts`
 - Test: `apps/api/test/integration/security-detection-schema.test.ts`, `packages/core/src/lib/env.test.ts`
 

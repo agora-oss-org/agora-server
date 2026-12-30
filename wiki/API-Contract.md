@@ -65,8 +65,9 @@ and `/v7/:projectId/...` shape (contract in `docs/MANIFEST.md`):
 - **Signal ledger** (`§admin/security`) — project-admin reads over recorded security evidence:
   `GET /admin/security/events` (sign-in and account events) and `GET /admin/security/activity` (hourly
   request counts), filterable by account, IP and time; `GET /admin/security/flags` (what the detection rules
-  raised; dismiss and annotate) and `GET /admin/security/status`. Refused to settings-read-only logins. See
-  [[Security]].
+  raised; dismiss and annotate) and `GET /admin/security/status`. `GET` / `PATCH /settings/security` tunes the rules
+  and the alert address, and `POST /admin/security/alerts/test` sends a sample; changing and testing need a project
+  owner. All refused to settings-read-only logins. See [[Security]].
 
 New contract-affecting behavior is announced in-band: legacy sort aliases (e.g. `sortBy=new`) now emit
 an **RFC 8594 `Deprecation`** response header rather than breaking, so SDK consumers get a migration

@@ -53,6 +53,18 @@ It never holds passwords, tokens or message content. Deployers should reflect it
 exact fields, retention and known limits:
 [`docs/SECURITY.md`](https://github.com/agora-oss-org/agora-server/blob/root/docs/SECURITY.md#-what-agora-records-about-requests).
 
+## Security detection
+
+Every 2 minutes, ten rules read the signal ledger for sign-up floods, password guessing, replayed session tokens,
+scraping, dormant accounts that suddenly get busy, and possible account takeovers. What they find appears as
+**flags** in the admin app's Security tab, under the same access rule as the ledger. Flags inform; they never block
+or suspend anyone.
+
+New high and medium flags can also go to a signed webhook, Slack or ntfy. Until a project owner sets an address,
+nobody is told. **Alerts contain IP addresses and emails**, so Slack or a public ntfy server receives personal data.
+The rules, what an alert contains and what detection misses:
+[`docs/SECURITY.md`](https://github.com/agora-oss-org/agora-server/blob/root/docs/SECURITY.md#-security-detection-and-alerts).
+
 ## Principles enforced in every change
 
 - Validate **and authorize** on the server for every request; fail **closed**.

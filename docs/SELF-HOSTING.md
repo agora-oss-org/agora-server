@@ -648,6 +648,11 @@ a wrong or empty IP is recorded; with a proxy in front of the bundled Caddy, set
 ([how](../deploy/proxy/README.md#plain-http--behind-an-external-tls-terminator)). Your privacy notice should cover this: see
 [What Agora records about requests](SECURITY.md#-what-agora-records-about-requests).
 
-`SECURITY_ALERT_ALLOW_PRIVATE_TARGETS` (default `false`) belongs to security detection, which is still being
-built: it will let alert webhooks reach private addresses, such as an ntfy server on your own network. It
-applies to every project on the deployment.
+**Your instance looks for abuse in those records, and tells nobody until you give it an address.** The bundled
+`cron` service runs the detection rules every 2 minutes (with `CRON_SECRET` set); without that service, schedule
+`POST /internal/cron/security-detect`, or `apps/api/scripts/security-detect.mjs` from a source checkout. Flags
+appear in the admin app's **Security** tab, which also says when detection is not running. To be alerted, set an
+address (your own signed webhook, Slack or ntfy) in **Settings → Security** and send a test alert. Alerts contain IP
+addresses and emails, so with Slack or a public ntfy server they go to a third party.
+`SECURITY_ALERT_ALLOW_PRIVATE_TARGETS` (default `false`) allows private addresses, such as an ntfy server on your
+own network, for every project on the deployment. What the rules catch and miss: [Security detection and alerts](SECURITY.md#-security-detection-and-alerts).

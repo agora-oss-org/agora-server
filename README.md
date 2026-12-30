@@ -396,8 +396,12 @@ every read/write rule in the handlers, with RLS underneath as a verified backsto
   and operators. Kept for `SECURITY_EVENT_RETENTION_DAYS` (180) / `SECURITY_ACTIVITY_RETENTION_DAYS` (90),
   provided the purge cron runs. Reflect it in your privacy notice:
   [what Agora records about requests](docs/SECURITY.md#-what-agora-records-about-requests).
-- **Security alert targets** — alert webhooks (security detection, in development) are meant to be refused for
-  private addresses; `SECURITY_ALERT_ALLOW_PRIVATE_TARGETS=true` allows them for the whole deployment.
+- **Security detection** — ten rules read the ledger every 2 minutes and flag sign-up floods, password guessing, replayed
+  session tokens, scraping and possible account takeovers in the admin's **Security** tab. New high and medium flags can
+  go to a signed webhook, Slack or ntfy; until an address is set in Settings → Security, nobody is told. It only informs: nothing is
+  blocked. Alerts contain IP addresses and emails. Private alert addresses are refused unless
+  `SECURITY_ALERT_ALLOW_PRIVATE_TARGETS=true`, which applies to the whole deployment:
+  [security detection and alerts](docs/SECURITY.md#-security-detection-and-alerts).
 
 Full detail (including the OAuth callback setup) lives in
 [apps/api/README.md](apps/api/README.md#configuration-env).
@@ -549,7 +553,7 @@ pass a `projectId` + a signed user token to the provider; the SDK's typed hooks 
 - ✅ **Supabase-optional** — provider seams run the same server on **native** email/password auth
   (`DEFAULT_AUTH_PROVIDER=native`) + **S3-compatible** storage (`STORAGE_PROVIDER=s3`) + a local
   Postgres, fully self-contained; DB layer validated end-to-end ([`docs/SELF-HOSTING.md`](docs/SELF-HOSTING.md)).
-- ✅ Idempotent Drizzle migrations `0000`–`0077`; unit + integration test suites green.
+- ✅ Idempotent Drizzle migrations `0000`–`0078`; unit + integration test suites green.
 - ✅ Client SDK published + repointed — validated 1:1 by the
   [`agora-demo`](https://github.com/jenova-marie/agora-demo) compatibility harness.
 - ⬜ Ops backlog: deployment guides, and RLS write policies (only needed if the Supabase Data API is

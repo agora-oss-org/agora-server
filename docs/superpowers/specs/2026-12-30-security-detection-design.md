@@ -1,8 +1,67 @@
 # Security Detection & Awareness — Design
 
-> **Status:** DRAFT — builder-checked, awaiting Jenova's approval. Project 2 of 4 from
+> **Status:** IMPLEMENTED (2026-12-30, branch `worktree-security-detection`) — plan:
+> [`2026-12-30-security-detection.md`](../plans/2026-12-30-security-detection.md). Project 2 of 4 from
 > [`2026-12-29-abuse-defense-brainstorm.md`](2026-12-29-abuse-defense-brainstorm.md). Builds on the
 > [signal ledger](2026-12-29-signal-ledger-design.md) (project 1, shipped in 0.24.0).
+
+## Deviations from this design
+
+What was built differently, or decided while building. As-built behaviour is in
+[`docs/SECURITY.md`](../../SECURITY.md#-security-detection-and-alerts) and [`docs/MANIFEST.md`](../../MANIFEST.md) →
+*admin/security*.
+
+**Rules**
+- **"New network" and "distinct IPs" use the same grouping as subjects.** The design grouped only the subject by
+  /64. `takeover_hint`, `reset_new_network` and the distinct-IP count of `login_guessing_target` do too; otherwise a
+  phone rotating inside its own /64 would look new, and one /64 would count as three networks.
+- **`takeover_hint` ignores linking a provider.** That is also an `oauth_login` row (`flow: "link"`), but it is made
+  by a session already signed in. The password change must fall in the run's window, and the sign-in may precede the
+  change by up to the same number of minutes.
+- **`token_replay` sees the first replay of a session's tokens.** Reuse ends them all, and `revoked` is checked
+  before `rotated`, so repeats are recorded as `revoked`. One is enough to raise the flag; its count can be low.
+- **Never-a-subject addresses also include** `100.64.0.0/10`, `0.0.0.0/8` and the whole of `::/64` (no public
+  address is in it).
+
+**The checker**
+- **Each project is judged at the time the sweep reaches it**, not at the sweep's start, and `last_finished_at` is
+  the real finish. With one shared time, a slow sweep took leases that had already expired and could overwrite newer
+  results.
+- **`GET /status` gets rule availability from the rules themselves** (`ruleAvailability`). Only `dormant_burst` can
+  be unavailable.
+
+**Alerts**
+- **Two attempts at one alert are at least 60 seconds apart**, and after 5 it is `failed` for good. Its flags stay
+  marked as alerted. At one run every 2 minutes, a target that is down for about 10 minutes misses the alert.
+- **One project's sends stop after 20 seconds per run**, so a slow target can't hold up the others. The rest waits
+  for the next run.
+- **Flags are claimed under a transaction-level advisory lock.** Alerts are sent after the lease is released, so two
+  runs can overlap there. The pooler rules out session locks only.
+- **The alert URL is kept out of traces**, because a Slack URL is a credential.
+- **A new destination drops the old credentials.** The server drops the stored secret and token when the URL's
+  origin changes. The settings panel clears them for any newly typed address, and on a format change clears the one
+  the new format doesn't use.
+- **An address with a username or password in it is refused.** A host that doesn't resolve is reported as `target
+  refused`.
+- **One test alert per project every 10 seconds**, counted per API process.
+
+**API, configuration and admin**
+- **Dismissing a flag that isn't open is `409 security/flag-not-open`.** Blank notes are refused; `null` clears one.
+- **The alert settings are nested**: `alert.{format, url, secret, token}` instead of `alertFormat`, `alertUrl` and
+  so on.
+- **The lists of rules, severities, statuses, subject types and formats live in `packages/contract`**, and the
+  database schema in `@agora/core` imports them.
+- **`maxWriteRatio: 0` is accepted by the API** although `scraper_reads` can then never fire. The settings panel
+  refuses it.
+- **The admin app has no component tests.** It has no setup for them, so the view logic is in pure functions with
+  unit tests and the components are thin. Rendering is not covered by any test.
+
+**Migration:** `0078`. The first draft said `0068`, but `0068`–`0077` were taken by the chat work.
+
+Unchanged, but easy to misremember: alerts go out by webhook only, with no web push, and `reset_new_network` is
+medium.
+
+---
 
 Markers: **[Decided]** = Jenova said so. **[Call]** = a choice made while writing this, for her to
 check. Unmarked text follows from those.
@@ -72,8 +131,8 @@ project 3, and they will consume the flags this project produces.
   - Rows written before 0.24.1 on a mis-set proxy chain may carry a proxy's private address.
 - Single-tenant repo. The checker reaches each project's database through `resolveDbFor(projectId)`;
   it never assumes one shared handle.
-- New tables ship their own RLS deny-all. Migration is hand-authored, idempotent, next number `0068`,
-  journal `when` greater than `1798596924201`.
+- New tables ship their own RLS deny-all. Migration is hand-authored, idempotent, number `0078`,
+  journal `when` greater than `1798605785000`.
 - Settings-read-only principals (`OPERATOR_RO_EMAILS`) are refused everything in this project, reads
   included, as they are for the ledger. They are also **not staff** for this project's purposes: never
   exempt from a rule (the shared demo login has a published password).

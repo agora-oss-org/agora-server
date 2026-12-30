@@ -10,7 +10,7 @@ this file holds **no content of its own**, only pointers + status, so it can't d
 > per-task commits when authorized). When something ships it moves to `CHANGELOG.md` and drops off
 > this page. Update this file whenever a spec/plan lands or ships.
 
-_Last updated: 2026-12-29_
+_Last updated: 2026-12-30_
 
 ## 🔨 Ready to execute (spec + plan approved)
 
@@ -46,22 +46,43 @@ _Last updated: 2026-12-29_
 - **[Abuse defense & detection](docs/superpowers/specs/2026-12-29-abuse-defense-brainstorm.md)** —
   threat catalogue, signal ledger → detection → actions/appeals → account linking. Inherits the deferred
   items from the superseded search-auth/abuse-defaults spec. Project 1 —
-  [signal ledger](docs/superpowers/specs/2026-12-29-signal-ledger-design.md) — is implemented on branch
-  `worktree-signal-ledger`, merge pending (see `CHANGELOG.md`). Projects 2–4 (detection, actions/appeals,
-  account linking) are still BRAINSTORM only: no design, no plan.
+  [signal ledger](docs/superpowers/specs/2026-12-29-signal-ledger-design.md) — shipped in 0.24.0. Project 2 — detection
+  and awareness ([spec](docs/superpowers/specs/2026-12-30-security-detection-design.md),
+  [plan](docs/superpowers/plans/2026-12-30-security-detection.md)) — is implemented and unreleased (see `CHANGELOG.md`).
+  Projects 3 (actions/appeals) and 4 (account linking) are still BRAINSTORM only: no design, no plan.
   - **Signal ledger follow-ups** (deferred by its final review; none designed):
     flush the in-memory activity counters at shutdown (needs the wonder-logger signal handling replaced
-    in both entrypoints; covers `lib/metrics.ts` too) · reject unknown filter names on
-    `/admin/security/*` (do before the detection UI) · batch the retention purge and purge external
+    in both entrypoints; covers `lib/metrics.ts` too) · batch the retention purge and purge external
     per-tenant databases · name the account on `email_verify` rows · count suspended requests on the
     root-mounted connection routes · log the event-insert/project-delete race at `debug` like the
-    activity path.
-  - **Found on the way, not ledger work** (pre-existing; each needs its own decision): the rate limiter
+    activity path · deploy a secure-chat image that has the ledger to production: it runs a pre-ledger one, so
+    its requests are not recorded there.
+  - **Security detection follow-ups** (deferred by its reviews; none designed):
+    - *Flags and alerts:* a dismissal that lands at the same moment as a match can leave a new open flag (both need one lock
+      per subject) · a longer retry window for alerts, which are lost after about 10 minutes · tell someone when detection
+      itself stops · a project whose own run takes over 5 minutes can lose its lease · the 10 s timeout is per statement, not
+      per rule, and writing flags has none.
+    - *API:* `GET /admin/security/status` counts ledger rows without a timeout · an IPv6 filter ending in a dotted quad with
+      leading zeros passes validation and may `500` · two `PATCH /settings/security` at once can lose one change, as on the
+      other settings routes · settings are cached for 30 s per process, so a replica can use the old alert address that long ·
+      `maxWriteRatio: 0` is accepted though the rule can then never fire.
+    - *Outbound requests:* `isPrivateIp` misses local-use NAT64 (`64:ff9b:1::/48`) and SIIT (`::ffff:0:a.b.c.d`) · the alert host's
+      DNS lookup is still traced, and the HTTP client's metrics may name the host.
+    - *Admin app:* component tests need a setup first; rendering is untested · removing the secret, typing a new one and then
+      removing the address still saves the typed secret, though the form says it will be removed · the flag list is replaced by an
+      error when a background refresh fails.
+    - *Check on a live system:* Slack honours `mrkdwn: false` · the deployed Umami honours `data-exclude-search`.
+    - *Tests:* some older cases in `packages/core/src/lib/env.test.ts` print the whole environment when they fail, secrets
+      included · the alert budget test (60 ms) may be flaky on a slow database.
+  - **Found on the way, not ledger or detection work** (pre-existing; each needs its own decision): the rate limiter
     trusts `X-Real-IP` when the forwarded chain is short · secure-chat never checks a token's project
     against the URL's · `/oauth/authorize` stores an unvalidated provider name · `readPagination` accepts
-    fractional/huge values · `purge-tokens` is not in `apps/api/crontab` · `/auth/verify-external-user`
+    fractional/huge values (`limit=1.5`, `page=1e30`), which probably `500` · `purge-tokens` is not in `apps/api/crontab` · `/auth/verify-external-user`
     500s for a returning user with nothing to update · `/auth/sign-out` skips the token-project check ·
-    the `--profile demo` template pre-fills the full-operator `agora-admin` login.
+    the `--profile demo` template pre-fills the full-operator `agora-admin` login · a
+    `DrizzleQueryError` keeps the driver's code on its `cause`, so a lost database connection may answer 500 instead of 503,
+    and `app.onError` logs the failed query's parameters at `debug` (read in the code, not tested) · link previews
+    (`safeFetchText`) are traced with their full URLs.
 
 ## 🔬 Research horizon
 

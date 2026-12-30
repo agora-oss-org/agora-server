@@ -1,6 +1,6 @@
 # 🔐 Security
 
-This document covers four things:
+This document covers five things:
 
 1. **[Reporting a vulnerability](#-reporting-a-vulnerability)** — how to disclose a hole responsibly.
 2. **[Deploying Agora securely](#-deploying-agora-securely)** — the operator hardening checklist (TLS,
@@ -9,6 +9,8 @@ This document covers four things:
    what the server enforces by design, and the honest list of what to harden next.
 4. **[What Agora records about requests](#-what-agora-records-about-requests)** — the IP addresses, emails and
    activity counts it stores, for how long, and who can read them. Read it before writing a privacy notice.
+5. **[Security detection and alerts](#-security-detection-and-alerts)** — what the detection rules look for, what an
+   alert sends and where, and what they miss.
 
 > Agora is **pre-1.0** software. The model below is sound, but the surface is still evolving — read the
 > known-limitations section before running it on untrusted, high-stakes traffic.
@@ -324,7 +326,8 @@ How Agora is *designed* to be secure — useful context for both operators and r
 - **Injection-resistant data access.** All SQL goes through Drizzle's parameterized `sql` template —
   including the raw RPC/search/rollup queries; no user input is concatenated into SQL. Email-enumeration is
   avoided on auth flows (uniform 200s), and the link-preview fetch is **SSRF-guarded** (scheme allowlist,
-  private-IP/loopback/metadata blocking, timeout, response-size cap).
+  private-IP/loopback/metadata blocking, timeout, response-size cap), as are
+  [security alerts](#-security-detection-and-alerts).
 - **Secrets don't leak.** The operator config endpoint reports secrets as booleans and strips credentials
   from `DATABASE_URL`; request logging records method/path/status/duration only — no bodies, tokens, or
   headers. IP addresses and user agents are not in those log lines, but they are stored in the database and,
@@ -336,7 +339,8 @@ How Agora is *designed* to be secure — useful context for both operators and r
 
 Agora keeps a **signal ledger**: two Postgres tables that let a community investigate abuse after the
 fact. It records IP addresses, user agents and attempted sign-in emails. It is **always on; there is no
-off switch**. If you run Agora, **your privacy notice should reflect this section.**
+off switch**. [Detection rules](#-security-detection-and-alerts) read it and store what they find as flags, which hold IP
+addresses and emails too. If you run Agora, **your privacy notice should reflect both sections.**
 
 ### What is stored
 
@@ -383,8 +387,8 @@ backups keep their own copies.
 ### Who can read it
 
 - **Project owners and admins, and platform operators**, for one project at a time, through
-  `GET /v7/:projectId/admin/security/events` and `…/activity`, and `…/flags` for detection flags ([MANIFEST](MANIFEST.md), *admin/security*). The admin app shows all
-  three in its **Security** tab.
+  `GET /v7/:projectId/admin/security/events` and `…/activity`, and `…/flags` for detection flags ([MANIFEST](MANIFEST.md),
+  *admin/security*). The admin app shows all three in its **Security** tab.
 - **Never settings-read-only logins** (`OPERATOR_RO_EMAILS`), even when they own the project
   (`403 security/ledger-denied`).
 - ⚠️ **Anyone who can open an exposed demo with its default login.** The `demo` compose profile pre-fills its
@@ -394,6 +398,8 @@ backups keep their own copies.
   expose the demo profile publicly with that default. Change that account's password and point the demo at a
   settings-read-only account ([how](SELF-HOSTING.md#try-the-demo-app-the-demo-profile)).
 - **No member-facing API returns ledger data**, not even to the person it describes.
+- **Whoever receives a project's security alerts** sees the IP addresses, emails and account ids in them, without passing any check
+  here ([alerts](#alerts-send-personal-data-out)). None are sent until a project owner sets an address.
 - Anyone with direct access to the database or its backups can also read it.
 
 ### How far to trust the IP addresses
@@ -444,15 +450,15 @@ A recorded IP is only as trustworthy as the proxy that sets `X-Forwarded-For`
 - **Tracing keeps a second copy, outside the ledger's retention.** Compose and the env templates leave it off
   (`OTEL_SDK_DISABLED=true`). When it is on, the trace of **every** HTTP request to the API and secure-chat
   carries the client IP (the left-most `X-Forwarded-For` entry), the user agent and the full URL: the ids in
-  the path, secure-chat conversation ids included, and query values such as `?ip=` and `?identifier=` on the
-  read API. Traces follow the trace store's own retention (48 hours in the bundled Tempo config); the
+  the path, secure-chat conversation ids included, and query values such as `?ip=`, `?identifier=` and `?subjectValue=` on
+  the read API. Traces follow the trace store's own retention (48 hours in the bundled Tempo config); the
   retention settings and purge above do not touch them. In the bundled observability stack Grafana is reachable
   through the front door at `/grafana/` — with no login and admin rights in `docker-compose.yml`, behind a login
   whose default password you must change in `docker-compose.prod.yml` — so with tracing on, whoever can open it
   can see client IPs and searched filter values. Proxy access logs, if you enable them, are likewise
   separate.
 - **The purge covers the shared database only.** External per-project databases registered through the DB
-  resolver are not purged.
+  resolver are not purged, of ledger rows, flags or alert records.
 
 ### Upgrading: audit role grants made by a shared read-only login
 
@@ -462,6 +468,122 @@ not removed**, and an admin granted that way can read the ledger. If you ever sh
 `project_roles` for rows whose `granted_by_id` is that account, then for grants made by those grantees, and
 revoke what you don't recognise. `granted_by_id` becomes empty when the granting account is deleted, so
 review rows with no grantor too.
+
+---
+
+## 🚨 Security detection and alerts
+
+Every 2 minutes a scheduled checker runs ten rules over the signal ledger, separately for each project. A rule that
+matches raises a **flag**, shown in the admin app's **Security** tab. New high and medium flags are also sent to an
+alert address, if the project has set one.
+
+**A flag is evidence, not a verdict. Nothing acts on one:** no account, address or request is blocked, slowed or
+suspended because of it. A person has to look and decide.
+
+### What is detected
+
+These are the defaults. A project owner can switch each rule off and change its numbers and severity in **Settings →
+Security**.
+
+| Rule | Raises a flag when | About | Severity |
+|---|---|---|---|
+| `signup_flood_ip` | one address makes 5 or more sign-up attempts in 60 minutes. New accounts from OAuth and external sign-ins count too; a setting leaves out the external ones | address | high |
+| `signup_flood_domain` | 20 or more email sign-up attempts in 60 minutes use the same email domain. Large public mail providers are ignored, and a project can add more | email domain | high |
+| `login_guessing_source` | one address fails to sign in to 10 or more different emails in 60 minutes | address | high |
+| `login_guessing_target` | one email has 10 or more failed sign-ins from 3 or more networks in 60 minutes | email | medium |
+| `login_guessing_pair` | one address fails 20 or more times on the same email in 60 minutes | address | medium |
+| `token_replay` | a refresh token that was already exchanged is used again, more than 30 seconds later | account | high |
+| `scraper_reads` | an account, or an address that isn't signed in, makes 2,000 or more successful reads in one clock hour and writes are under 1% of its successful requests. Searches count as reads | account or address | medium |
+| `dormant_burst` | an account older than 30 days that was silent for 30 days makes 200 or more requests in one clock hour. The day before the burst is not looked at, so a slow start doesn't hide it | account | low |
+| `takeover_hint` | an account is signed in to from a network it never used, and its password is changed within 60 minutes | account | high |
+| `reset_new_network` | a password reset is completed from a network the account never used | account | medium |
+
+- **IPv6 addresses are treated as their /64 network**, both in what a flag names and in deciding whether a network
+  is new. An IPv4 address is judged by itself.
+- **Private, loopback, link-local and carrier-shared (`100.64.0.0/10`) addresses are never what a flag is about.**
+  They mean the proxy settings are wrong; the Security tab warns about that instead.
+- **Staff are left out of `scraper_reads` and `dormant_burst` only**: accounts holding a project role, and
+  operators. The other rules cover them, because a compromised admin matters most. Settings-read-only logins never
+  count as staff.
+
+### What a flag holds, and who can read it
+
+A flag names an IP address, an IPv6 network, an account, an email or an email domain. It also holds the counts and
+times that triggered it, up to 20 sample emails, addresses or account ids of each kind, and any note an admin adds.
+It never holds user agents, tokens or passwords.
+
+Flags follow the ledger's rule, [who can read it](#who-can-read-it): project owners and admins and platform
+operators, never settings-read-only logins, never a member-facing response. The detection settings can be read by
+the same people and changed only by a project owner or an operator. Retention is in [the table
+above](#how-long-it-is-kept).
+
+A flag stays open while its rule keeps matching and expires after 24 hours without a match. **Dismissing one
+silences that rule for that subject for 24 hours**; after that a match raises a new flag.
+
+### Alerts send personal data out
+
+The alert address is **the one way ledger data leaves Agora without passing the check above.** Nothing is sent until
+a project owner sets an address.
+
+- **An alert contains** the rule, its severity, the number of flags and, for up to 20 of them, the subject (IP
+  address or network, email, email domain or account id), its count and when it was first and last seen. The generic
+  format adds the project's id and the flags' ids. Evidence samples and notes are not sent.
+- **Slack and a public ntfy server are third parties.** With either as the target you are giving them your members'
+  IP addresses and emails. Say so in your privacy notice, or use your own endpoint or ntfy server.
+- **The generic format is signed** (HMAC-SHA256 with a secret you choose, the same scheme as the project webhook).
+  Slack messages are not: whoever has a Slack webhook address can post to it.
+- **The address, secret and token are write-only.** No API returns them, only whether they are set and the address's
+  host. They are stored unencrypted in the database, like the project webhook secret. Pointing the address at
+  another origin (scheme, host or port) drops the stored secret and token unless they are sent again.
+
+**Where alerts may go.** Only `http` and `https` addresses on public hosts. The host is resolved and checked when
+the address is saved and again before every send. Redirects are not followed, a request is given up after 5 seconds,
+and the answer is discarded. The request is left out of traces, because a Slack address is itself a credential. The
+host name alone can still appear there, from the DNS lookup.
+
+`SECURITY_ALERT_ALLOW_PRIVATE_TARGETS=true` also allows private addresses, for example an ntfy server on your own
+network. It applies to **every project on the deployment**: any project owner can then make the server send requests
+into your internal network and learn from a test alert whether something answers there. Leave it off if you don't
+trust every project owner that far.
+
+### Known limits of detection
+
+- **It only informs.** Blocking, throttling and suspending are up to you.
+- **It needs the schedule.** The bundled `cron` service calls `POST /internal/cron/security-detect` and needs
+  `CRON_SECRET`; otherwise schedule that endpoint yourself, or `apps/api/scripts/security-detect.mjs` (it needs a
+  source checkout, as the published image has no `tsx`). While it isn't running there are no new flags and no
+  alerts. The Security tab says so once the last run is more than 10 minutes old, but **nobody is alerted about
+  it**.
+- **Nobody is told until an alert address is set.** Flags appear in the admin app only. There are no push or email
+  alerts.
+- **An alert is lost if its target is down for about 10 minutes.** It is tried 5 times, once per run, then given up.
+  Its flags count as alerted and are not sent again unless their severity rises. They stay in the Security tab,
+  which also shows that the last alert failed.
+- **Alerts are grouped.** Each rule sends at most one per run and then waits 30 minutes (a setting) before the next,
+  which counts the flags raised in between. A flag that merely grows is not reported again. Low severity never
+  alerts. The same alert can arrive twice if the server stops right after sending it.
+- **`takeover_hint` and `reset_new_network` stay silent if the account has any earlier record from the attacker's
+  network**, a session renewal included, and if the account has no earlier record with an address at all. They also
+  match a real member who changes or resets a password while travelling.
+- **`dormant_burst` needs history.** Until the ledger covers its 30 days plus one, the Security tab lists it as "not
+  enough history recorded yet". It can never run if `SECURITY_ACTIVITY_RETENTION_DAYS` is shorter than that. At
+  exactly that length it can switch off for an hour or two after each purge.
+- **Rules that go by address can't see requests recorded without a real one.** If the proxy settings are wrong, that
+  can be all of them. The Security tab warns when any events of the last 24 hours have no address or a private one.
+- **Rules see only what the ledger records**, with [its gaps](#known-limits): nothing about sockets, most refused
+  sign-ups or lost counts. Events recorded before `token_reuse_detected` had a reason are ignored by `token_replay`.
+- **A repeated token replay may count once.** The first one ends that session's tokens, and later uses are recorded
+  as `revoked`, which the rule ignores. `token_replay` can also fire for a harmless client that retries late.
+- **Someone who spreads out is not caught**: many addresses, each under the limits, with many email domains.
+- **`signup_flood_domain` sees email sign-ups only.** OAuth and external sign-ins record no email.
+- **The limits are fixed numbers**, not learned from your traffic. A site that renders pages on its own server
+  reaches the API from one address and can trip `scraper_reads`; so can many people behind one shared address, for
+  any rule that goes by address. Raise the number, switch the rule off or dismiss the flag.
+- **An IPv6 flag names a /64**, which can be a household or a whole site.
+- **One rule flags at most 200 subjects per run.** The Security tab says when a rule reached that.
+- **The admin app's ledger links put an IP address or email in the page's URL**, so it stays in the browser's
+  history and in proxy access logs, if you keep them. If you use Umami, the admin app asks it to leave query strings
+  out (`data-exclude-search`); this has not been checked against a running Umami, so look at your own.
 
 ---
 

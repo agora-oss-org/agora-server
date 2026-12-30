@@ -69,7 +69,22 @@ For client authors:
   can answer `404 secure-chat/recipient-not-found`; and a token of another project is `401 auth/unauthorized`, at the
   `/secure` handshake `unauthorized`.
 
+### Upgrading: security detection
+- **Run migration `0078`** with the others before starting the new API. It adds `security_flags`, `security_detector_runs`,
+  `security_alert_deliveries` and `projects.security_config`. The API's role must own the new tables: if you migrate as
+  another role, change their owner afterwards.
+- **Schedule the check.** The bundled `cron` service calls `POST /internal/cron/security-detect` every 2 minutes and needs
+  `CRON_SECRET`. Without that service, schedule the endpoint yourself, or `scripts/security-detect.mjs` from a source
+  checkout, or nothing is detected.
+- **Set an alert address in the admin app's Settings → Security, or nobody is told.** All ten rules are on from the
+  start, but flags then appear only in the Security tab.
+- **Update your privacy notice**: flags hold IP addresses and emails for `SECURITY_EVENT_RETENTION_DAYS` after they were
+  last seen, and alerts send them to the address you set.
+
 ### Changed
+- **The security ledger purge also deletes flags and alert records** older than `SECURITY_EVENT_RETENTION_DAYS`, flags
+  of every status by when they were last seen. `POST /internal/cron/purge-security-ledger` answers `flags` and
+  `deliveries` counts as well.
 - **The signal ledger reads reject unknown query parameters** with `400 security/invalid-filter`; they were
   ignored before, so a misspelt filter returned unfiltered rows.
 - **A space member's `joinedAt` is when they became a member**: approving a join request and lifting a ban now
@@ -144,38 +159,29 @@ For client authors:
   the same `404` instead of a `500`.
 
 ### Added
-- **Admin app: Settings → Security** for project admins (hidden from settings-read-only logins): each detection
-  rule's switch, severity and thresholds with a reset, the sign-up settings, the alert target and a test alert.
-  Project owners change them; other admins read only. The alert address, secret and token are write-only there too.
+- **Security detection.** Ten rules read the signal ledger every 2 minutes and raise a flag for sign-up floods, password
+  guessing, replayed session tokens, possible scraping, dormant accounts that suddenly get busy, sign-ins from a new
+  network followed by a password change, and password resets from a new network. A flag is updated while its rule
+  keeps matching and expires after 24 hours without a match. **It only informs**: nothing is blocked or suspended.
+  What each rule catches and misses: `docs/SECURITY.md`, *Security detection and alerts*.
 - **Admin app: a Security tab** for project admins and operators (hidden from settings-read-only logins): the
-  flags with their evidence in plain words, dismiss and note, a search over the sign-in events and hourly activity,
-  and a banner saying whether detection is running. It offers no action against an address or account. Admin
-  pageviews sent to Umami no longer include the query string.
-- **Security detection, the database side** (migration `0078`): tables `security_flags`, `security_detector_runs`
-  and `security_alert_deliveries`, and the `projects.security_config` column. The API's role must own the new tables: if you migrate as another role, change their owner afterwards.
-- **Security detection, the checker**: `POST /internal/cron/security-detect` (and `scripts/security-detect.mjs`)
-  runs each project's detection rules over the signal ledger and writes `security_flags`. A flag is updated while
-  its rule keeps matching, expires after 24 hours without a match, and is not raised again for a dismissed subject
-  until the dismissal ends. The bundled `cron` service calls it every 2 minutes and needs `CRON_SECRET`; without that
-  service, schedule one of the two yourself. New counters:
-  `agora_security_flags_raised_total` and `agora_security_rule_failures_total`.
-- **Security flags API** (project admins, not settings-read-only logins): `GET /admin/security/flags` (filterable,
-  paginated) and `/flags/:id`, `POST /flags/:id/dismiss` (raises nothing for that rule and subject for 24 hours),
-  `PATCH /flags/:id` (note), and `GET /admin/security/status` (last run, which rules can run, last alert, and recent
-  events without a usable IP address).
-- **The security ledger purge also deletes flags and alert records** older than `SECURITY_EVENT_RETENTION_DAYS`, flags
-  of every status by when they were last seen. `POST /internal/cron/purge-security-ledger` answers `flags` and
-  `deliveries` counts as well.
-- **`GET` / `PATCH /settings/security`**: per-project security-detection settings (each rule's switch, severity and
-  thresholds, public mail domains, alert cooldown and alert target). Reading needs a ledger reader, saving a project
-  owner who is not settings-read-only. The alert URL, secret and token are never returned, and pointing the URL at
-  another origin drops the stored secret and token.
-- **Security alerts**: new medium and high flags are sent to the project's alert target as signed JSON, a Slack
-  message or an ntfy notification, at most one per rule per cooldown (30 minutes by default). A failed alert is
-  retried on later runs, up to 5 attempts. Nothing is sent until a target is configured. **Alerts carry IP addresses
-  and emails to that target**, which may be a third party. `POST /admin/security/alerts/test` (project owner) sends a
-  sample. Formats and payload: `docs/MANIFEST.md`, *admin/security*.
-- `SECURITY_ALERT_ALLOW_PRIVATE_TARGETS` (default `false`): lets security alerts reach private addresses. Anything other than `true`, `false` or empty stops the server at boot.
+  flags with their evidence in plain words, dismiss (silences that rule for that subject for 24 hours) and note, a
+  search over the sign-in events and hourly activity, and a banner saying whether detection is running. The
+  admin app now asks Umami to leave query strings out of pageviews, as they can hold an IP address or email here.
+- **Admin app: Settings → Security**: each rule's switch, severity and thresholds with a reset, the sign-up settings,
+  the alert address and a test alert. Project owners change them; other project admins read only.
+- **Security alerts**: new medium and high flags go to the project's alert address as signed JSON, a Slack message or
+  an ntfy notification, at most one per rule per cooldown (30 minutes by default). A failed alert is tried again on
+  later runs, 5 times in all. **Alerts carry IP addresses and emails to that address**, which may be a third party.
+- **The API behind them** (project admins, not settings-read-only logins): `GET /admin/security/flags` and `/flags/:id`,
+  `POST /flags/:id/dismiss`, `PATCH /flags/:id` (note), `GET /admin/security/status`, `GET` / `PATCH /settings/security`,
+  and `POST /admin/security/alerts/test`. Saving the settings and sending a test need a project owner. The alert address,
+  secret and token are never returned, and pointing the address at another origin drops the stored secret and token.
+  Details: `docs/MANIFEST.md`, *admin/security*.
+- **`POST /internal/cron/security-detect`** and `scripts/security-detect.mjs`, either of which runs the rules, and two
+  counters, `agora_security_flags_raised_total` and `agora_security_rule_failures_total`.
+- `SECURITY_ALERT_ALLOW_PRIVATE_TARGETS` (default `false`): lets security alerts reach private addresses, for every
+  project on the deployment. Anything other than `true`, `false` or empty stops the server at boot.
 - **Signal ledger reads take `ipRange`** (CIDR, IPv4 or IPv6) on `GET /admin/security/events` and `/activity`.
 - **`token_reuse_detected` records why:** `detail.reason` is `rotated` or `revoked`.
 - **The auth user carries `settingsReadonly`** (sign-in, sign-up and token refresh responses).
