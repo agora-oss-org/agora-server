@@ -692,7 +692,7 @@ so to people who have it open, unless the row says otherwise:
 | Event | Payload |
 |---|---|
 | `message:created` | `ChatMessage` with `user`, `quotedMessage`, `parentMessage`; `userReactions` is always `[]` in it, nested ones too (it goes to everyone). To the room and to the own room of everyone with access. A deleted parent or quote is blanked, a removed one null. The line posted when a mediation channel closes has `user: null` and goes to the room only |
-| `message:updated` | `{ messageId, conversationId, content, gif, mentions, metadata, editedAt }` (an edit; nothing when the message was deleted or removed meanwhile). To the same rooms as `message:deleted` |
+| `message:updated` | `{ messageId, conversationId, content, gif, mentions, metadata, editedAt }` (an edit, with what the message says when it is sent. One deleted or removed meanwhile is normally not announced, but the window is narrowed, not closed: ignore an update for a message you know is hidden, and one with an older `editedAt` than you have). To the same rooms as `message:deleted` |
 | `message:deleted` | `{ messageId, conversationId, userDeletedAt }` (once; a repeated delete emits nothing). To the room and, for one of the newest messages (an inbox row may show it as `lastMessage`; see **Live inbox**), also to the own room of everyone with access |
 | `message:removed` | `{ messageId, conversationId }` (a space moderator, a project admin or a steward's escalation; once, removing it again emits nothing; no event restores one). To the same rooms as `message:deleted` |
 | `message:reaction` | `{ messageId, conversationId, emoji, userId, delta: 1\|-1, reactionCounts }` |

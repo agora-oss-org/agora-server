@@ -425,7 +425,10 @@ API drops it afterwards, so a project admin's search can return fewer results th
   database's answer, between commit and eviction; Redis `socketsLeave` is not awaited. New requests are refused all the
   same, and a reconnect clears the room. Fan-out across replicas is not tested.
 - **The send and delete race is narrowed, not closed.** A delete, of the message or of the whole chat, that lands while a send is being shaped can still be
-  followed by the words: `message:created` then arrives after the delete event, in inboxes too. The complete fix: hydrate first, then in a short transaction select the row `for share`, emit
+  followed by the words: `message:created` then arrives after the delete event, in inboxes too.
+  An edit has the same race (`message:updated` after the delete or removal), narrowed in the same way: the message is read again
+  just before. Two edits close together can also arrive in the wrong order, the older last; a client can ignore an older
+  `editedAt`. The complete fix, for both: hydrate first, then in a short transaction select the row `for share`, emit
   and commit; if it turns out deleted, hydrate again and send it blank. Don't hydrate inside the transaction, which
   would take a second pool connection.
 - **Server and SDK together: an open inbox row whose message QUOTES a deleted one keeps the quoted words** until a

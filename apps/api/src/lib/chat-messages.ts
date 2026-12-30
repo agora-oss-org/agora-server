@@ -92,37 +92,44 @@ async function mayBeShownInInbox(msg: AnnouncedMessage): Promise<boolean> {
   return newer.length < INBOX_NEWER_LIMIT;
 }
 
-function logInboxLookupFailure(err: unknown): void {
-  logger.error("chat: finding the inboxes that show a changed message failed");
+function logAnnounceFailure(what: string, err: unknown): void {
+  logger.error(what);
   // Not the error itself: a failed query names its parameters.
-  logger.debug({ name: (err as Error | undefined)?.name }, "chat: finding the inboxes that show a changed message failed");
+  logger.debug({ name: (err as Error | undefined)?.name }, what);
+}
+
+/** Whose inboxes to tell of a change to this message: everyone with access when a row may show it, otherwise nobody.
+ *  Nobody either when it can't be found out. Never throws. */
+async function inboxesShowing(msg: AnnouncedMessage): Promise<string[]> {
+  try {
+    return (await mayBeShownInInbox(msg)) ? await conversationRecipientIds(msg.conversationId) : [];
+  } catch (err) {
+    logAnnounceFailure("chat: finding the inboxes that show a changed message failed", err);
+    return [];
+  }
 }
 
 /**
  * Tell people a message was edited, with its new words. Call it after the commit. It goes where announceMessageHidden
  * sends a hidden one: the conversation's room, and for one of the newest messages the own room of everyone with access.
  *
- * The lookups take time in which the message can be edited again, or hidden. So it is read again with the recipients, as
- * late as possible: what goes out is what it says now, and nothing does when it is hidden, because its words must not
- * follow the event that hid it. This narrows that race; it does not close it.
+ * Meanwhile the message can be edited again, or hidden, and its words must not follow the event that hid it. So it is
+ * read again last, and what goes out is what it says then. Nothing goes out when it is hidden by then, nor when it can't
+ * be read: a missed edit is repaired by a refetch, words sent after a delete are not. This narrows that race; it does
+ * not close it.
  *
- * Never throws: the edit is stored either way. When a lookup fails, the conversation's room is still told.
+ * Never throws: the edit is stored either way. When only the inboxes can't be found, the conversation's room is told.
  */
-export async function announceMessageEdited(edited: ChatMessageRow): Promise<void> {
-  let msg = edited;
-  let inboxes: string[] = [];
+export async function announceMessageEdited(edited: AnnouncedMessage): Promise<void> {
+  const inboxes = await inboxesShowing(edited);
+  let msg: ChatMessageRow | null;
   try {
-    const recent = await mayBeShownInInbox(edited);
-    const [now, recipients] = await Promise.all([
-      findMessage(edited.projectId, edited.conversationId, edited.id),
-      recent ? conversationRecipientIds(edited.conversationId) : [],
-    ]);
-    if (!now || now.userDeletedAt || now.moderationStatus === "removed") return;
-    msg = now;
-    inboxes = recipients;
+    msg = await findMessage(edited.projectId, edited.conversationId, edited.id);
   } catch (err) {
-    logInboxLookupFailure(err);
+    logAnnounceFailure("chat: reading an edited message again failed, so the edit is not announced", err);
+    return;
   }
+  if (!msg || msg.userDeletedAt || msg.moderationStatus === "removed") return;
   emitMessageChanged(msg.conversationId, msg.projectId, inboxes, "message:updated", {
     messageId: msg.id, conversationId: msg.conversationId, content: msg.content, gif: safeGif(msg.gif),
     mentions: msg.mentions, metadata: msg.metadata as Record<string, unknown>, editedAt: msg.editedAt,
@@ -140,12 +147,7 @@ export async function announceMessageEdited(edited: ChatMessageRow): Promise<voi
  * Never throws: the message is hidden either way. When the lookup fails, the conversation's room is still told.
  */
 export async function announceMessageHidden(msg: AnnouncedMessage, userDeletedAt?: Date): Promise<void> {
-  let inboxes: string[] = [];
-  try {
-    if (await mayBeShownInInbox(msg)) inboxes = await conversationRecipientIds(msg.conversationId);
-  } catch (err) {
-    logInboxLookupFailure(err);
-  }
+  const inboxes = await inboxesShowing(msg);
   const ids = { messageId: msg.id, conversationId: msg.conversationId };
   if (userDeletedAt) emitMessageChanged(msg.conversationId, msg.projectId, inboxes, "message:deleted", { ...ids, userDeletedAt });
   else emitMessageChanged(msg.conversationId, msg.projectId, inboxes, "message:removed", ids);

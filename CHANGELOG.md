@@ -160,7 +160,8 @@ For client authors:
   shows; match `messageId`.
 - **`message:updated` reaches the inbox when a recent message is edited**, by the same rule and with the payload the open
   chat gets, new words included; only people with access get it. Until now everyone else's inbox kept the old words until a
-  refresh. An edit whose message is deleted or removed before it is announced is not announced.
+  refresh. The message is read again just before, so an edit overtaken by a delete or removal is
+  normally not announced; the window is narrowed, not closed.
 - **Reporting a chat message through `POST /reports`** (`targetType: "message"`), which the SDK's
   `useCreateReport` sends and the server refused. The report carries the space of the space's chat it came
   from, so its moderators get it. Reporting the same message again returns the open report.

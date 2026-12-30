@@ -546,11 +546,14 @@ describe("editing the message an inbox shows", () => {
   it("tells everyone with access once, with the payload the open chat gets, and nobody else", async () => {
     const s = await scene();
     const outsiders = await withoutAccess(s.spaceId);
+    // Their role lets them read more elsewhere, and is no membership.
+    const [admin, steward] = [await createUser(projectId), await createUser(projectId)];
+    const staff = [{ ...admin, token: await signToken(admin.id, "visitor", true) }, { ...steward, token: await signToken(steward.id, "visitor", false, true) }];
     const messageId = (await send(s.author, s.id, "old words", { metadata: { k: 1 } })).body.id;
     const inRoom = await connect(s.member); // in the conversation's room and in its own
     await joinRoom(inRoom, s.id);
     const told = [inRoom, await connect(s.member), await connect(owner)].map(record); // the last two never opened it
-    const notTold = (await Promise.all(outsiders.map(connect))).map(record);
+    const notTold = (await Promise.all([...outsiders, ...staff].map(connect))).map(record);
 
     const r = await edit(s.author, s.id, messageId, { content: "new words" });
     expect(r.status).toBe(200);
