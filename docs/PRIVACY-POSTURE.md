@@ -145,7 +145,8 @@ holds:
   direct or group chat may do, and a space's owner and admins for its chat) still erases its messages and file
   rows, deleted ones included. The words stored with reports already filed stay. So do things no reader is
   shown: the stored files, still open to anyone who has their address, the messages' search embeddings, and
-  text queued for one until the queue is next drained. Editing a message overwrites its words; no history is kept.
+  text queued for one until the queue is next drained. Editing a message overwrites its words; no history is kept,
+  but a report filed before the edit keeps the old ones.
 
 ---
 

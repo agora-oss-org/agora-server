@@ -190,7 +190,7 @@ How Agora is *designed* to be secure — useful context for both operators and r
   or a space's owner or admin, may do) still erases its messages and file rows. Report snapshots stay, and so
   do the stored files (open to anyone who has their address), the search embeddings (never returned) and text
   queued for one, until the queue is next drained. Editing a message overwrites
-  its words, with no history.
+  its words, with no history, but a report filed before the edit keeps the old ones.
 - **Who muted a conversation is known only to them.** The shaper leaves mute state out unless it is told the
   viewer is the row's own user (`shapeConversationMember`), so events and rosters carry none, and the RLS
   roster read leaves the columns out (`0071`).

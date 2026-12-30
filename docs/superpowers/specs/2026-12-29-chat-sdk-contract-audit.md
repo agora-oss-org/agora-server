@@ -380,8 +380,13 @@ gone answered success (`df7d89e`). Section 7's documentation errors are correcte
   database's answer, between commit and eviction; Redis `socketsLeave` is not awaited. New requests are refused all the
   same, and a reconnect clears the room. Fan-out across replicas is not tested.
 - **The send and delete race is narrowed, not closed.** A delete that lands while a send is being shaped can still be
-  followed by the words. Sending while holding a share lock on the row would close it; so would skipping the broadcast
-  when the row is gone.
+  followed by the words. The complete fix: hydrate first, then in a short transaction select the row `for share`, emit
+  and commit; if it turns out deleted, hydrate again and send it blank. Don't hydrate inside the transaction, which
+  would take a second pool connection.
+- **A send can still announce its words when the whole conversation was deleted meanwhile**: the `?? row` fallback
+  after the re-read in `routes/chat.ts`. Skip the broadcast when the row is gone.
+- **`deleteConversation` should remove the stored files, embeddings and queued text itself.** It deletes the row and
+  leaves the rest to the database, which knows of none of the three.
 - **An upload already running when its author is banned completes.** Access is checked before it.
 - **Two edits at once can still empty a message**, one clearing the text and one the GIF. Only its author can.
 - **`conversation:updated` goes to the room only**, so a closed chat keeps its old name or posting rule in the inbox.
