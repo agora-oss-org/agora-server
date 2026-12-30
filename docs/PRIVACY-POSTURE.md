@@ -167,7 +167,8 @@ holds:
   A space, or the same two people, can start a new chat, which has nothing of the old one. Deleting a **space** closes
   its chat in the same way and moves the chat's files as well. Tell your members.
 - **What is not kept.** Editing a message overwrites its words; no history is kept, but a report filed before the
-  edit keeps the old ones.
+  edit keeps the old ones. **The words as they were when reported are kept with the report**, for as long as the
+  report is kept, and nothing deletes a report after a time. They outlive the message and its author's account.
 
 ---
 

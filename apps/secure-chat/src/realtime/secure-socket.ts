@@ -15,6 +15,7 @@ import { secureConversationMembers, secureDevices } from "@agora/core/db/schema"
 import { jwtVerify } from "jose";
 import { env } from "@agora/core/lib/env";
 import { hasActiveSuspension } from "@agora/core/lib/suspensions";
+import { tokenIsForProject } from "@agora/core/middleware/auth";
 import { logger } from "@agora/core/lib/logger";
 import type { SecureMessageModel, SecureHandshakeModel } from "@agora-server/contract";
 
@@ -108,7 +109,8 @@ export function attachSecureRealtime(httpServer: HttpServer): Server {
   const secure = io.of("/secure") as unknown as SecureNamespace;
   secureRef = secure;
 
-  // Same handshake auth as the main namespace: auth.token (HS256 over ACCESS_TOKEN_SECRET) + query.projectId.
+  // Same handshake auth as the main namespace: auth.token (HS256 over ACCESS_TOKEN_SECRET) + query.projectId,
+  // which must be the project the token was minted for.
   secure.use(async (socket, next) => {
     try {
       const token = socket.handshake.auth?.token as string | undefined;
@@ -120,6 +122,10 @@ export function attachSecureRealtime(httpServer: HttpServer): Server {
       const { payload } = await jwtVerify(token, accessSecret, { algorithms: ["HS256"] });
       if (!payload.sub) {
         logger.trace({ projectId }, "secure-socket: handshake rejected (no subject)");
+        return next(new Error("unauthorized"));
+      }
+      if (!tokenIsForProject(payload.pid, projectId)) {
+        logger.trace("secure-socket: handshake rejected (token of another project)");
         return next(new Error("unauthorized"));
       }
       // Enforce suspensions here too — the /secure namespace must not let a suspended user keep
@@ -186,12 +192,17 @@ export function attachSecureRealtime(httpServer: HttpServer): Server {
       if (own) socket.join(deviceRoom(deviceId));
       logger.trace({ projectId: socket.data.projectId, userId: socket.data.userId, deviceId, joined: !!own }, "secure-socket: join device room");
     });
-    safeOn(socket, "secure:typing:start", ({ conversationId }) => {
-      if (!isId(conversationId)) return;
+    // Typing is relayed only from a member whose socket was let into the room. The room alone is not enough:
+    // removing someone from the conversation does not take their open sockets out of it.
+    const mayType = async (conversationId: unknown): Promise<boolean> =>
+      isId(conversationId) && socket.rooms.has(convRoom(conversationId)) &&
+      isSecureMember(socket.data.projectId, conversationId, socket.data.userId);
+    safeOn(socket, "secure:typing:start", async ({ conversationId }) => {
+      if (!(await mayType(conversationId))) return;
       socket.to(convRoom(conversationId)).emit("secure:typing:start", { userId: socket.data.userId, conversationId });
     });
-    safeOn(socket, "secure:typing:stop", ({ conversationId }) => {
-      if (!isId(conversationId)) return;
+    safeOn(socket, "secure:typing:stop", async ({ conversationId }) => {
+      if (!(await mayType(conversationId))) return;
       socket.to(convRoom(conversationId)).emit("secure:typing:stop", { userId: socket.data.userId, conversationId });
     });
   });

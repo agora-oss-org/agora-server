@@ -3,6 +3,7 @@
 //   - optionalAuth: attaches auth if a valid token is present, else auth = null
 //   - requireAuth:  401s when no valid token
 //   - authWall:     group-mount gate with allowlist (pre-sign-in routes); fail closed for the rest
+// tokenIsForProject is the one rule for which project a token opens: authWall and both socket handshakes use it.
 //
 // NOTE: token MINTING + refresh rotation/reuse-detection lives in services/tokens.ts
 // (the hard part — see docs/MANIFEST.md §1). This middleware only VERIFIES.
@@ -33,6 +34,12 @@ async function verify(token: string): Promise<AuthContext | null> {
   } catch {
     return null;
   }
+}
+
+/** May a verified token with this `pid` claim act on this project? A token without one is from before the
+ *  claim existed and passes until it rotates out. */
+export function tokenIsForProject(pid: unknown, projectId: string): boolean {
+  return typeof pid !== "string" || pid === "" || pid === projectId;
 }
 
 function bearer(c: { req: { header: (n: string) => string | undefined } }): string | null {
@@ -72,8 +79,8 @@ export const requireAuth = createMiddleware<{ Variables: Variables }>(async (c, 
 
 // ─── the auth wall (private by default) ─────────────────────────────────────────
 // Agora requires an authenticated account for EVERY project-scoped request except the
-// pre-sign-in surface below. Mounted group-wide in apps/api routes/index.ts in place of
-// optionalAuth; every future route is therefore authed by default (fail closed).
+// pre-sign-in surface below. Mounted group-wide in apps/api routes/index.ts and
+// apps/secure-chat app.ts; every future route is therefore authed by default (fail closed).
 // Design: docs/superpowers/specs/2026-07-17-auth-wall-private-by-default-design.md
 
 /** The API's ENTIRE anonymous surface. Adding an entry here is a security decision —
@@ -109,8 +116,8 @@ export function isWallAllowlisted(relPath: string): boolean {
  *  anonymous allowed, no suspension check — matching today's anonymous-flow behavior); everything
  *  else gets requireAuth semantics exactly, PLUS a project-binding check: a token minted for a
  *  different project must not pass the wall here (enforceAuthed only verifies the signature/
- *  suspension, not which project the request is scoped to). The `auth.projectId &&` guard keeps
- *  pre-`pid`-claim tokens working until they rotate out. */
+ *  suspension, not which project the request is scoped to) — tokenIsForProject.
+ *  Mounted by @agora/api (routes/index.ts) and @agora/secure-chat (app.ts). */
 export const authWall = createMiddleware<{ Variables: Variables }>(async (c, next) => {
   if (isWallAllowlisted(projectRelativePath(c.req.path))) {
     const token = bearer(c);
@@ -118,7 +125,7 @@ export const authWall = createMiddleware<{ Variables: Variables }>(async (c, nex
     return next();
   }
   const auth = await enforceAuthed(c);
-  if (auth.projectId && auth.projectId !== c.var.projectId) throw Errors.unauthorized();
+  if (!tokenIsForProject(auth.projectId, c.var.projectId)) throw Errors.unauthorized();
   c.set("auth", auth);
   await next();
 });

@@ -365,13 +365,16 @@ moves too; new uploads can't be attached to both. Neither store's move has run a
 
 **Server follow-ups**
 
-- **Secure chat never checks that a token was minted for the project it is used on**, over REST or the socket.
-  `authWall`, which does, is mounted only in `apps/api/src/routes/index.ts`; `apps/secure-chat/src/app.ts` mounts
-  `resolveProject` alone, and `secure-socket.ts` takes the project from the query. Where one deployment hosts several
-  projects, someone in one who knows a user's id in another can list their devices, use up their one-time keys and
-  start a conversation with them. Existing chats stay closed: those routes ask for membership.
-- **Secure chat's typing events have no room check** (`secure:typing:start` / `stop`): anyone signed in who knows a
-  conversation's id can show themselves typing in it.
+- **Fixed 2026-12-30 (plan task 10): secure chat never checked that a token was minted for the project it is used
+  on**, over REST or the socket. Now both do, with the API's own rule. What it was:
+  `authWall`, which does, was mounted only in `apps/api/src/routes/index.ts`; `apps/secure-chat/src/app.ts` mounted
+  `resolveProject` alone, and `secure-socket.ts` took the project from the query. Where one deployment hosts several
+  projects, someone in one who knew a user's id in another could list their devices, use up their one-time keys and
+  start a conversation with them. Existing chats stayed closed: those routes ask for membership.
+- **Fixed 2026-12-30 (plan task 10): secure chat's typing events had no room check** (`secure:typing:start` /
+  `stop`): anyone signed in who knew a conversation's id could show themselves typing in it.
+- **Someone removed from a secure conversation keeps receiving its live events** (ciphertext, commits, typing) until
+  their socket leaves or disconnects: nothing takes it out of the room. They can no longer send any.
 - **Secure chat's socket handshake still answers `unauthorized` for a server error**, as standard chat did before item 8.
 - **During an outage a waiting client reconnects every few seconds, without growing pauses** (item 8): each opened
   connection resets its backoff.

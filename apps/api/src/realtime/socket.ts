@@ -11,6 +11,7 @@ import { burstLog } from "../lib/burst-log.js";
 import { env } from "../lib/env.js";
 import { findConversationAccess } from "../lib/conversation-access.js";
 import { hasActiveSuspension } from "../lib/suspensions.js";
+import { tokenIsForProject } from "../middleware/auth.js";
 import { logger } from "../lib/logger.js";
 import { socketActiveConnections, socketEventsTotal, withSpan } from "../lib/telemetry.js";
 import { createAdapter } from "@socket.io/redis-adapter";
@@ -145,9 +146,8 @@ export function attachRealtime(httpServer: HttpServer) {
       // Not an account id: a refusal here, or the query below would fail on it and read as a server error.
       if (!isId(payload.sub)) return next(new Error("unauthorized"));
       const userId = payload.sub;
-      // A token minted for another project must not open this one's realtime (mirrors authWall). Tokens
-      // from before the `pid` claim carry none and pass until they rotate out, as they do on REST.
-      if (typeof payload.pid === "string" && payload.pid !== projectId) return next(new Error("unauthorized"));
+      // A token minted for another project must not open this one's realtime (authWall's rule).
+      if (!tokenIsForProject(payload.pid, projectId)) return next(new Error("unauthorized"));
       // Seam: resolve the project's handle once per connection. Unregistered resolver → the
       // shared handle. What it throws lands in the catch: a 4xx ApiError (unknown
       // project) → unauthorized, anything else → retry.

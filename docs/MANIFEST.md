@@ -61,8 +61,8 @@ exactly one exception set, the pre-sign-in allowlist (`AUTH_WALL_ALLOWLIST`,
 `packages/core/src/middleware/auth.ts`): `/auth/*`, `/oauth/authorize`, `/oauth/callback`,
 `/projects/lean`, `/push-notifications/vapid-public-key`, `/crypto/sign-testing-jwt/v2`.
 Per-route auth notes below are therefore redundant for project-scoped routes and kept only where
-a stricter role (operator/project-admin/host) applies. The root-mounted connections module and the
-secure-chat service require auth on every route independently of the wall.
+a stricter role (operator/project-admin/host) applies. The secure-chat service mounts the same
+wall. The root-mounted connections module requires auth on every route independently of it.
 
 **Pagination envelope** (offset-based, `?page=&limit=`):
 ```json

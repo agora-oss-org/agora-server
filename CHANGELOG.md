@@ -10,13 +10,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Upgrading: standard chat
 Standard chat now follows the SDK (audit: `docs/superpowers/specs/2026-12-29-chat-sdk-contract-audit.md`, which also
 lists what is not fixed). What an operator or a client's author has to know before updating; each point is
-explained below. Secure chat is not touched.
+explained below. In secure chat only two access checks change (see Security).
 
 For operators:
 - **Deploy the API first, then the admin app at once.** `GET /reports/moderated` changed meaning, and the list it
   used to answer is at `GET /reports/resolved`. An older admin app on the new API shows open reports as handled ones
   and can't act on a space's chat reports; the new admin app needs the new API.
 - **Run migrations `0068` to `0077` before starting the new API** (`node scripts/migrate.mjs`, as for every release).
+  **Stop the old API while they run**: migrating while it serves chat can deadlock. That fails safely, nothing is
+  applied, and you can run them again.
   `0068` detaches duplicate chats of one space (nothing is deleted) and blocks message sends while it runs. `0071`
   stores with each existing chat report the message as it is at the upgrade; what it said before an earlier edit is
   not known.
@@ -152,6 +154,13 @@ For client authors:
   run the same handler (`lib/space-conversation.ts`).
 
 ### Security
+- **Secure chat refuses a token minted for another project**, on every REST route and at the `/secure` handshake
+  (`401 auth/unauthorized`, `unauthorized`), as the API does. On a deployment with several projects, someone signed in to one
+  who knew a user's id in another could list their devices, use up their one-time keys and start a conversation
+  with them. Clients that use a project's own tokens are not affected; an unknown path under
+  `/v7/:projectId` is now `401` instead of `404` without a valid token.
+- **Secure chat relays typing only from a member of the conversation who has joined its room.** Anyone signed in
+  who knew a conversation's id could show themselves typing in it.
 - **A deleted chat message no longer leaves its words behind elsewhere.** Its mentions and metadata were still
   served after a soft delete; a direct database read by a member (RLS) returned the whole row, and its author
   the addresses of its files; its search embedding, and its text while queued for one, stayed. Migration

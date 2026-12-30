@@ -69,7 +69,8 @@ client + @agora-sdk/secure-chat-crypto
 - **Identity:** verifies the bearer JWT (HS256 over the shared `ACCESS_TOKEN_SECRET`) — the same token
   `@agora/api` mints. secure-chat has **no signup/login** of its own; the user authenticates against the
   api (the token issuer) and presents the token here.
-- **Per-request gates:** `requireAuth` on every route, project resolution, conversation membership,
+- **Per-request gates:** the API's auth wall (a valid token, minted for this project; the socket handshake
+  checks the same) plus `requireAuth` on every route, project resolution, conversation membership,
   admin-only member add/remove, device ownership, channel space-access, and ciphertext size caps.
 
 ## Suspension enforcement — the Redis index

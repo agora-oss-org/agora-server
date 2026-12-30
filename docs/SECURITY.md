@@ -230,7 +230,8 @@ How Agora is *designed* to be secure — useful context for both operators and r
   viewer is the row's own user (`shapeConversationMember`), so events and rosters carry none, and the RLS
   roster read leaves the columns out (`0072`).
 - **Private by default (auth wall).** Every `/v7/:projectId/*` request requires an authenticated
-  account. The gate is `authWall` (`packages/core/src/middleware/auth.ts`), mounted group-wide; its
+  account. The gate is `authWall` (`packages/core/src/middleware/auth.ts`), mounted group-wide in the API and in
+  `@agora/secure-chat`; it also refuses a token minted for another project, as both socket handshakes do. Its
   `AUTH_WALL_ALLOWLIST` constant is the API's entire anonymous surface (the pre-sign-in flows:
   `/auth/*`, OAuth authorize/callback, `/projects/lean`, the VAPID public key, and the dev
   JWT-signing stub). New routes are authed by default — fail closed. Adding an allowlist entry is a

@@ -289,7 +289,8 @@ secure — it exists to exercise the relay.
 Base path `/v7/:projectId/secure-chat` — **unchanged by the service split** (same paths, methods, and
 request/response shapes); the reverse proxy simply routes this prefix to `@agora/secure-chat` instead
 of `@agora/api`. The service reuses the shared project resolver, auth, and middleware from `@agora/core`.
-**Every endpoint is `requireAuth`**, and every authed request runs the suspension check
+**Every endpoint is `requireAuth`** behind the API's `authWall`, so a token minted for another project is
+`401 auth/unauthorized`. Every authed request runs the suspension check
 ([§17](#17-suspension-enforcement-fail-closed)). Every query is scoped to `c.var.projectId`. Errors use
 the standard `{ error, code, field? }` envelope with `secure-chat/*` codes.
 
@@ -528,7 +529,10 @@ See [`CHAT_TODO.md`](../CHAT_TODO.md) for the live checklist.
 6. **`secure_handshake_receipts`** (per-device ack table) was intentionally left out — Phase 1 is
    cursor-only. Add it only if server-side handshake GC needs it.
 7. **Cross-tenant isolation.** Every secure table carries `project_id` (cascade FK); every query filters
-   on `c.var.projectId`. Any new endpoint must keep that scoping (especially cross-user device reads).
+   on `c.var.projectId`. Any new endpoint must keep that scoping (especially cross-user device reads). A token
+   works only on the project it was minted for (its `pid` claim), over REST (`authWall`) and at the socket
+   handshake; both use `tokenIsForProject` (`@agora/core`). A token without the claim, minted before it existed,
+   passes until it expires.
 
 ---
 
