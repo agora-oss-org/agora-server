@@ -107,7 +107,8 @@ export const miscRoutes = new Hono<{ Variables: Variables }>()
       }
       await recordIdentity(projectId, profile.id, state.provider, providerUid);
       const tokens = await mintSession(projectId, profile.id, profile.role);
-      recordSecurityEvent(c, { type: "oauth_login", outcome: "success", profileId: profile.id, detail: { provider: state.provider } });
+      // The provider Supabase confirmed, never state.provider: that is unvalidated client input.
+      recordSecurityEvent(c, { type: "oauth_login", outcome: "success", profileId: profile.id, detail: { provider: ident?.provider ?? null } });
       await getDb().update(profiles).set({ lastActive: new Date() }).where(eq(profiles.id, profile.id));
       const frag = `accessToken=${encodeURIComponent(tokens.accessToken)}&refreshToken=${encodeURIComponent(tokens.refreshToken)}`;
       return c.redirect(`${base}#${frag}`, 302);

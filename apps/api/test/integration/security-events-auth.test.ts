@@ -295,10 +295,10 @@ describe("auth paths write security events (integration)", () => {
   });
 
   describe("OAuth callback", () => {
-    async function callback() {
+    async function callback(provider = "google") {
       const id = randomUUID();
       await getDb().insert(oauthStates).values({
-        id, projectId, profileId: null, provider: "google", flow: "signin", redirectAfterAuth: REDIRECT, pkce: {},
+        id, projectId, profileId: null, provider, flow: "signin", redirectAfterAuth: REDIRECT, pkce: {},
       });
       const res = await api("GET", `${B}/oauth/callback?aid=${id}&code=abc`);
       expect(res.status).toBe(302);
@@ -308,7 +308,8 @@ describe("auth paths write security events (integration)", () => {
     it("records the session it mints", async () => {
       const authUserId = randomUUID();
       oauth.exchangeCodeForSession.mockResolvedValue({
-        data: { session: { user: { id: authUserId, email: "dana@example.com" } } }, error: null,
+        data: { session: { user: { id: authUserId, email: "dana@example.com", identities: [{ id: "g-1", provider: "google" }] } } },
+        error: null,
       });
       expect(await callback()).toContain(`${REDIRECT}#accessToken=`);
       const [profile] = await getDb().select().from(profiles)
@@ -316,6 +317,17 @@ describe("auth paths write security events (integration)", () => {
       expect(await lastEvent(projectId, "oauth_login")).toMatchObject({
         outcome: "success", profileId: profile!.id, detail: { provider: "google" },
       });
+    });
+
+    it("never stores a provider name Supabase did not confirm (the client picks the state's one)", async () => {
+      oauth.exchangeCodeForSession.mockResolvedValue({
+        data: { session: { user: { id: randomUUID(), email: "eve@example.com", identities: [{ id: "g-2", provider: "google" }] } } },
+        error: null,
+      });
+      expect(await callback("junk-from-client")).toContain(`${REDIRECT}#accessToken=`);
+      const row = await lastEvent(projectId, "oauth_login");
+      expect(row).toMatchObject({ outcome: "success", detail: { provider: null } });
+      expect(JSON.stringify(row)).not.toContain("junk-from-client");
     });
 
     it("records no login when the code exchange fails", async () => {
