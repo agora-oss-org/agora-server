@@ -44,6 +44,7 @@ export const spaces = pgTable("spaces", {
   unique("spaces_project_short").on(t.projectId, t.shortId),
   unique("spaces_project_slug").on(t.projectId, t.slug),
   index("spaces_parent_idx").on(t.projectId, t.parentSpaceId),
+  index("spaces_deleted_idx").on(t.id).where(sql`${t.deletedAt} is not null`),
 ]);
 
 export const spaceMembers = pgTable("space_members", {

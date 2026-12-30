@@ -4,7 +4,7 @@
 // and nests included relations. The reusable contract surface every domain copies.
 import { randomBytes } from "node:crypto";
 import type { Context } from "hono";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, isNull, not } from "drizzle-orm";
 import { getDb } from "../db/index.js";
 import {
   reactions, profiles, spaces, spaceRules, collections, appNotifications, reports,
@@ -14,6 +14,7 @@ import {
 } from "../db/schema/index.js";
 import { REACTION_TYPES, safeGif } from "@agora-server/contract";
 import type { ReactionType, ReactionCounts, User, Entity, Comment, AuthUser, Report } from "@agora-server/contract";
+import { isHiddenMessage } from "./moderation-visibility.js";
 
 // ─── Shared contract surface (re-exported from @agora-server/contract) ──────────────
 // The reaction taxonomy + API model interfaces now live in @agora-server/contract (shared with the
@@ -105,7 +106,8 @@ export function shapeEntity(
 
 /**
  * Batch-load the file associations (uploaded images/files) for a set of entities.
- * Returns a Map keyed by entityId; entities with no files are absent from the map.
+ * Returns a Map keyed by entityId; entities with no files are absent from the map. A file that was also a chat message's
+ * is gone from here once that message was hidden: it is at an address nobody may learn (lib/chat-files.ts).
  */
 export async function loadEntityFiles(
   projectId: string,
@@ -117,7 +119,7 @@ export async function loadEntityFiles(
   const rows = await getDb()
     .select()
     .from(files)
-    .where(and(eq(files.projectId, projectId), inArray(files.entityId, ids)));
+    .where(and(eq(files.projectId, projectId), inArray(files.entityId, ids), isNull(files.relocatedAt)));
   for (const r of rows.sort((a, b) => (a.position ?? 0) - (b.position ?? 0))) {
     if (!r.entityId) continue;
     const arr = map.get(r.entityId) ?? [];
@@ -381,8 +383,7 @@ export function shapeReport(row: ReportRow, extra?: { author?: User | null; repo
 }
 
 // Resolve poster (content author) + flagger (reporter) summaries for a page of reports, batched.
-// Authors are resolved through the target row (entity/comment → userId); message authors aren't
-// loaded here (graceful null). Returns per-report-id maps the caller spreads into shapeReport.
+// An entity's or comment's author comes from its row, a message's from the report (it may be gone). Returns per-report-id maps the caller spreads into shapeReport.
 export async function loadReportParticipants(
   projectId: string,
   rows: ReportRow[],
@@ -402,6 +403,7 @@ export async function loadReportParticipants(
   const targetAuthor = new Map<string, string | null>();
   for (const e of entityRows) targetAuthor.set(e.id, e.userId);
   for (const cm of commentRows) targetAuthor.set(cm.id, cm.userId);
+  for (const r of rows) if (r.targetType === "message") targetAuthor.set(r.targetId, r.targetUserId);
 
   const users = await loadUsers(projectId, [
     ...rows.map((r) => r.reporterId),
@@ -539,6 +541,17 @@ export function pickOtherMembers(
   return rows.slice(0, max).map((r) => ({ id: r.id, name: r.name ?? null, username: r.username ?? null, avatar: r.avatar ?? null }));
 }
 
+/** A message cut down for the inbox: its own content, and that of its quote and parent, whose files go too. */
+function previewMessage(msg: Record<string, unknown>): Record<string, unknown> {
+  const out = { ...truncateMessageContent(msg, 100) };
+  for (const key of ["quotedMessage", "parentMessage"] as const) {
+    if (!out[key]) continue;
+    const { files: _files, ...linked } = out[key] as Record<string, unknown>;
+    out[key] = truncateMessageContent(linked, 100);
+  }
+  return out;
+}
+
 /** Inbox row: base conversation + unreadCount + (truncated) lastMessage + otherMembers. */
 export function shapeConversationPreview(
   row: ConversationRow,
@@ -546,19 +559,23 @@ export function shapeConversationPreview(
     unreadCount: number;
     lastMessage: Record<string, unknown> | null;
     otherMembers: Array<{ id: string; name: string | null; username: string | null; avatar: string | null }>;
+    memberCount: number;
     currentMember?: unknown;
   },
 ) {
   const base = shapeConversation(row, {
     unreadCount: opts.unreadCount,
-    lastMessage: opts.lastMessage ? truncateMessageContent(opts.lastMessage, 100) : null,
+    lastMessage: opts.lastMessage ? previewMessage(opts.lastMessage) : null,
+    memberCount: opts.memberCount,
     ...(opts.currentMember !== undefined ? { currentMember: opts.currentMember } : {}),
   });
   base.otherMembers = opts.otherMembers;
   return base;
 }
 
-export function shapeConversationMember(row: ConversationMemberRow, user?: User | null) {
+/** Mute state is private to the member: it is included only when `viewerId` is the row's own user. Pass no
+ *  viewer for anything more than one person receives. */
+export function shapeConversationMember(row: ConversationMemberRow, user?: User | null, viewerId?: string) {
   const m: Record<string, unknown> = {
     id: row.id,
     projectId: row.projectId,
@@ -566,19 +583,32 @@ export function shapeConversationMember(row: ConversationMemberRow, user?: User 
     userId: row.userId,
     role: row.role ?? null,
     lastReadAt: iso(row.lastReadAt),
-    mutedUntil: iso(row.mutedUntil),
-    mutedForever: row.mutedForever ?? false,
     isActive: row.isActive,
     leftAt: iso(row.leftAt),
     createdAt: iso(row.createdAt)!,
     updatedAt: iso(row.updatedAt)!,
   };
+  if (viewerId !== undefined && viewerId === row.userId) {
+    m.mutedUntil = iso(row.mutedUntil);
+    m.mutedForever = row.mutedForever ?? false;
+  }
   if (user !== undefined) m.user = user;
   return m;
 }
 
-export function shapeChatMessage(row: ChatMessageRow, opts: { userReactions?: string[]; user?: User | null; localId?: string; files?: unknown[] } = {}) {
-  const deleted = !!row.userDeletedAt;
+/** A message its author deleted keeps its words in the row for moderation review, so blanking it HERE is what
+ *  keeps them from everyone, the author included. What is blanked is what the SDK blanks on its own copy.
+ *  `quotedMessage` / `parentMessage` arrive already shaped by this same function (lib/chat-messages.ts). */
+export function shapeChatMessage(
+  row: ChatMessageRow,
+  opts: {
+    userReactions?: string[]; user?: User | null; localId?: string; files?: unknown[];
+    quotedMessage?: Record<string, unknown> | null; parentMessage?: Record<string, unknown> | null;
+    /** Keep a deleted message's content, mentions and metadata; it never has files. ONLY for the report view (lib/reports.ts). */
+    review?: boolean;
+  } = {},
+) {
+  const deleted = !!row.userDeletedAt && !opts.review;
   const msg: Record<string, unknown> = {
     id: row.id,
     projectId: row.projectId,
@@ -586,8 +616,8 @@ export function shapeChatMessage(row: ChatMessageRow, opts: { userReactions?: st
     userId: row.userId ?? null,
     content: deleted ? null : row.content ?? null,
     gif: deleted ? null : safeGif(row.gif),
-    mentions: (row.mentions as unknown[]) ?? [],
-    metadata: (row.metadata as Record<string, unknown>) ?? {},
+    mentions: deleted ? [] : (row.mentions as unknown[]) ?? [],
+    metadata: deleted ? {} : (row.metadata as Record<string, unknown>) ?? {},
     parentMessageId: row.parentMessageId ?? null,
     quotedMessageId: row.quotedMessageId ?? null,
     threadReplyCount: row.threadReplyCount,
@@ -604,7 +634,9 @@ export function shapeChatMessage(row: ChatMessageRow, opts: { userReactions?: st
     updatedAt: iso(row.updatedAt)!,
   };
   if (opts.user !== undefined) msg.user = opts.user;
-  if (opts.files !== undefined) msg.files = opts.files;
+  if (opts.files !== undefined && !row.userDeletedAt) msg.files = opts.files;
+  if (opts.quotedMessage !== undefined) msg.quotedMessage = opts.quotedMessage;
+  if (opts.parentMessage !== undefined) msg.parentMessage = opts.parentMessage;
   // Echo the client's optimistic-message token so the SDK can reconcile (replace) its
   // optimistic placeholder by localId instead of rendering a duplicate. Transient — not persisted.
   if (opts.localId !== undefined) msg.localId = opts.localId;
@@ -614,6 +646,11 @@ export function shapeChatMessage(row: ChatMessageRow, opts: { userReactions?: st
 /**
  * Batch-load the file associations (uploaded images/files) for a set of chat messages.
  * Returns a Map keyed by chatMessageId; messages with no files are absent from the map.
+ *
+ * A deleted or removed message, or one in the chat of a deleted space or a deleted chat, has none, for any viewer and in the report view: its files
+ * are moving to an address nobody may learn (lib/chat-files.ts). The report view lists them another way, without an
+ * address (lib/reports.ts). Decided in the query that reads the address, so a
+ * message hidden a moment ago can't slip through.
  */
 export async function loadMessageFiles(
   projectId: string,
@@ -623,10 +660,12 @@ export async function loadMessageFiles(
   const ids = [...new Set(messageIds.filter((x): x is string => !!x))];
   if (ids.length === 0) return map;
   const rows = await getDb()
-    .select()
+    .select({ file: files })
     .from(files)
-    .where(and(eq(files.projectId, projectId), inArray(files.chatMessageId, ids)));
-  for (const r of rows.sort((a, b) => (a.position ?? 0) - (b.position ?? 0))) {
+    .innerJoin(chatMessages, eq(chatMessages.id, files.chatMessageId))
+    .innerJoin(conversations, eq(conversations.id, chatMessages.conversationId))
+    .where(and(eq(files.projectId, projectId), inArray(files.chatMessageId, ids), isNull(files.relocatedAt), not(isHiddenMessage())));
+  for (const r of rows.map((x) => x.file).sort((a, b) => (a.position ?? 0) - (b.position ?? 0))) {
     if (!r.chatMessageId) continue;
     const arr = map.get(r.chatMessageId) ?? [];
     arr.push(shapeFile(r));
@@ -637,7 +676,7 @@ export async function loadMessageFiles(
 
 /**
  * Batch-load the file associations for a set of spaces. Returns a Map keyed by spaceId;
- * spaces with no files are absent from the map.
+ * spaces with no files are absent from the map. A file that moved away with a chat message is left out, as above.
  */
 export async function loadSpaceFiles(
   projectId: string,
@@ -649,7 +688,7 @@ export async function loadSpaceFiles(
   const rows = await getDb()
     .select()
     .from(files)
-    .where(and(eq(files.projectId, projectId), inArray(files.spaceId, ids)));
+    .where(and(eq(files.projectId, projectId), inArray(files.spaceId, ids), isNull(files.relocatedAt)));
   for (const r of rows.sort((a, b) => (a.position ?? 0) - (b.position ?? 0))) {
     if (!r.spaceId) continue;
     const arr = map.get(r.spaceId) ?? [];

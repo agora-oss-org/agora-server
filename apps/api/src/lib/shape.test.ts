@@ -258,11 +258,15 @@ function memberRow(over: Record<string, unknown> = {}) {
   } as any;
 }
 
-describe("shapeConversationMember mutedForever", () => {
-  it("emits mutedForever from the row", () => {
-    expect((shapeConversationMember(memberRow()) as any).mutedForever).toBe(true);
+describe("shapeConversationMember mute state", () => {
+  const until = new Date("2027-01-01T00:00:00Z");
+  it("is on the viewer's own row", () => {
+    expect(shapeConversationMember(memberRow({ mutedUntil: until }), null, "u1")).toMatchObject({ mutedForever: true, mutedUntil: until.toISOString() });
+    expect(shapeConversationMember(memberRow({ mutedForever: undefined }), null, "u1")).toMatchObject({ mutedForever: false, mutedUntil: null });
   });
-  it("defaults a missing value to false", () => {
-    expect((shapeConversationMember(memberRow({ mutedForever: undefined })) as any).mutedForever).toBe(false);
+  it.each([["another viewer", "u2"], ["no viewer (an event)", undefined], ["an empty viewer", ""]])("is absent for %s", (_label, viewer) => {
+    const shaped = shapeConversationMember(memberRow({ mutedUntil: until }), null, viewer);
+    expect(shaped).not.toHaveProperty("mutedForever");
+    expect(shaped).not.toHaveProperty("mutedUntil");
   });
 });

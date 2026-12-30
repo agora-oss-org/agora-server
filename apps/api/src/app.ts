@@ -20,6 +20,7 @@ import { rollupCommunityStats } from "./lib/community-stats.js";
 import { rollupConstellation } from "./lib/social-constellation.js";
 import { rollupAnalytics } from "./lib/social-analytics.js";
 import { applyClientModeration } from "./lib/client-moderation.js";
+import { relocateHiddenFiles } from "./lib/chat-files.js";
 import { drainPendingEmbeddings } from "./lib/pending-embeddings.js";
 import { hydrateSuspensionIndex } from "@agora/core/lib/suspensions";
 import { countActivity } from "@agora/core/middleware/security-activity";
@@ -159,6 +160,16 @@ export function createApp() {
     const limit = Math.min(1000, Math.max(1, Number(c.req.query("limit")) || 100));
     const result = await drainPendingEmbeddings(limit);
     logger.info({ result }, "cron: pending embeddings drained");
+    return c.json(result);
+  });
+
+  // Move the files of hidden chat messages (deleted, removed, or in a deleted chat or space) that are still at their old address: a move that failed, or
+  // was cut short by a restart (lib/chat-files.ts, scripts/relocate-chat-files.mjs).
+  app.post("/internal/cron/relocate-chat-files", async (c) => {
+    const blocked = cronGuard(c); if (blocked) return blocked;
+    const limit = Math.min(5000, Math.max(1, Math.trunc(Number(c.req.query("limit"))) || 500));
+    const result = await relocateHiddenFiles(null, limit);
+    logger.info({ result }, "cron: hidden chat files moved");
     return c.json(result);
   });
 

@@ -547,7 +547,7 @@ pass a `projectId` + a signed user token to the provider; the SDK's typed hooks 
 - ✅ **Supabase-optional** — provider seams run the same server on **native** email/password auth
   (`DEFAULT_AUTH_PROVIDER=native`) + **S3-compatible** storage (`STORAGE_PROVIDER=s3`) + a local
   Postgres, fully self-contained; DB layer validated end-to-end ([`docs/SELF-HOSTING.md`](docs/SELF-HOSTING.md)).
-- ✅ Idempotent Drizzle migrations `0000`–`0067`; unit + integration test suites green.
+- ✅ Idempotent Drizzle migrations `0000`–`0077`; unit + integration test suites green.
 - ✅ Client SDK published + repointed — validated 1:1 by the
   [`agora-demo`](https://github.com/jenova-marie/agora-demo) compatibility harness.
 - ⬜ Ops backlog: deployment guides, and RLS write policies (only needed if the Supabase Data API is

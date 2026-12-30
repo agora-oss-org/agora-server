@@ -6,11 +6,15 @@ import {
   PutObjectCommand,
   CreateBucketCommand,
   PutBucketPolicyCommand,
+  CopyObjectCommand,
+  DeleteObjectCommand,
   DeleteObjectsCommand,
+  GetObjectCommand,
+  HeadObjectCommand,
 } from "@aws-sdk/client-s3";
 import { env } from "../env.js";
 import { logger } from "../logger.js";
-import type { StorageProvider } from "./provider.js";
+import type { StorageProvider, StoredObject } from "./provider.js";
 
 /** Anonymous public-read policy (`s3:GetObject` on every object), matching the Supabase public bucket. */
 function publicReadPolicy(bucket: string): string {
@@ -74,6 +78,41 @@ export class S3StorageProvider implements StorageProvider {
 
   publicUrl(key: string): string {
     return `${this.publicBase}/${key}`;
+  }
+
+  async move(from: string, to: string, abortSignal?: AbortSignal): Promise<boolean> {
+    try {
+      await this.client.send(new CopyObjectCommand({
+        Bucket: this.bucket, Key: to, CopySource: `${this.bucket}/${from.split("/").map(encodeURIComponent).join("/")}`,
+      }), { abortSignal });
+    } catch (err) {
+      if ((err as { name?: string }).name !== "NoSuchKey") throw err;
+      return this.exists(to, abortSignal);
+    }
+    // Not remove(): the batch call answers success and lists what it could not delete in its body.
+    await this.client.send(new DeleteObjectCommand({ Bucket: this.bucket, Key: from }), { abortSignal });
+    return true;
+  }
+
+  private async exists(key: string, abortSignal?: AbortSignal): Promise<boolean> {
+    try {
+      await this.client.send(new HeadObjectCommand({ Bucket: this.bucket, Key: key }), { abortSignal });
+      return true;
+    } catch (err) {
+      // A HEAD answer has no body, so the SDK names it by its status. Anything else (403, …) is not an answer.
+      if ((err as { name?: string }).name === "NotFound") return false;
+      throw err;
+    }
+  }
+
+  async get(key: string, abortSignal?: AbortSignal): Promise<StoredObject | null> {
+    try {
+      const { Body, ContentLength } = await this.client.send(new GetObjectCommand({ Bucket: this.bucket, Key: key }), { abortSignal });
+      return Body ? { body: Body.transformToWebStream() as ReadableStream<Uint8Array<ArrayBuffer>>, size: ContentLength ?? null } : null;
+    } catch (err) {
+      if ((err as { name?: string }).name === "NoSuchKey") return null;
+      throw err;
+    }
   }
 
   async remove(keys: string[]): Promise<void> {

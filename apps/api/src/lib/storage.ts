@@ -13,7 +13,23 @@ export function assertUploadSize(file: { size: number }): void {
   }
 }
 
+// The extensions an upload keeps. Anything else is stored without one.
+const EXTENSIONS = new Set(("jpg jpeg png gif webp avif heic heif bmp tif tiff svg ico mp4 m4v mov webm mkv avi mpg mpeg 3gp " +
+  "mp3 m4a aac wav ogg oga ogv opus flac pdf txt md csv tsv rtf log json xml yaml yml ics vcf doc docx xls xlsx ppt pptx " +
+  "odt ods odp pages numbers key epub zip gz tar 7z rar").split(" "));
+
+/** The extension, with its dot, to store an upload under: one of ours, or none. Never text the client chose. */
+export function storedExtension(fileName: string): string {
+  const ext = fileName.slice(fileName.lastIndexOf(".") + 1).toLowerCase();
+  return fileName.includes(".") && EXTENSIONS.has(ext) ? `.${ext}` : "";
+}
+
+// Folders and a name of letters, digits, "-" and "_", then at most one extension. A store may give any other character
+// a meaning of its own, and the object would then be somewhere else than its row says (storedKey in lib/storage/).
+const SAFE_KEY = /^[\w-]+(\/[\w-]+)+(\.[a-z0-9]+)?$/;
+
 export async function uploadBytes(path: string, bytes: Uint8Array, contentType: string): Promise<string> {
+  if (!SAFE_KEY.test(path)) throw new Error("refusing an unsafe storage key");
   const store = getStorage();
   await store.init?.();
   return store.put(path, bytes, contentType);

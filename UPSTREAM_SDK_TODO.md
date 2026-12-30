@@ -15,6 +15,9 @@ server. All paths are relative to `/v7/:projectId`.
 Earlier syncs: [docs/SDK-V7.6.2-SERVER-SPEC.md](docs/SDK-V7.6.2-SERVER-SPEC.md),
 [docs/SDK-V7.8.2-SERVER-SPEC.md](docs/SDK-V7.8.2-SERVER-SPEC.md).
 
+Standard chat was then checked field by field, beyond this list. What is still open there is in "Not fixed here" of
+[the chat contract audit](docs/superpowers/specs/2026-12-29-chat-sdk-contract-audit.md).
+
 ## Do first
 
 - [x] **`PATCH /spaces/:spaceId/members/:memberId/ban`** (built 2026-12-29) — upstream renamed `useRemoveMember` to
@@ -22,10 +25,10 @@ Earlier syncs: [docs/SDK-V7.6.2-SERVER-SPEC.md](docs/SDK-V7.6.2-SERVER-SPEC.md),
       `DELETE /spaces/:id/members/:memberId`, but no `ban`. This is the only item that breaks
       something apps already use by changing its name: an app that follows the rename gets a 404. The hook sends no
       body.
-- [ ] **`GET /spaces/:spaceId/conversation`** — upstream moved the space-chat lookup
+- [x] **`GET /spaces/:spaceId/conversation`** (built 2026-12-29, both paths served) — upstream moved the space-chat lookup
       (`useFetchSpaceConversation`) here from `/chat/spaces/:spaceId/conversation`. The server
-      only has the old path (`routes/chat.ts`), so opening a space's chat now 404s. Serve both
-      paths, at least until every app is on the new SDK.
+      only had the old path (`routes/chat.ts`), so opening a space's chat was a 404. The old path
+      stays for apps on an older SDK.
 - [ ] **Suspension error code** — the SDK turns a **403 with `code: "user/suspended"`** into a
       typed `SuspendedError` carrying `reason` and `endDate` from the body. The server answers a
       suspended account with `auth/suspended` and no `reason` / `endDate`
@@ -86,10 +89,10 @@ Source: `packages/core/src/hooks/relationships/blocks/`.
 
 - [ ] `PATCH /spaces/:spaceId/entities/:entityId/nsfw` — `useSetSpaceEntityNsfw`. Body read:
       `{ nsfw: boolean }`. No `nsfw` field exists anywhere in the server today.
-- [ ] `PATCH /spaces/:spaceId/chat/reports/:reportId` — `useHandleSpaceChatReport`. Body read:
+- [x] `PATCH /spaces/:spaceId/chat/reports/:reportId` — `useHandleSpaceChatReport`. Body read:
       `{ messageId, actions, summary, userId, reason, actingUserId }`. The server has the
       matching routes for entity and comment reports (`/spaces/:id/reports/entity/:entityId`,
-      `…/comment/:commentId`) but not for chat.
+      `…/comment/:commentId`) and, since migration `0070`, this one.
 
 ### Auth
 

@@ -477,6 +477,76 @@
 			"when": 1798596924201,
 			"tag": "0067_security_ledger",
 			"breakpoints": true
+		},
+		{
+			"idx": 68,
+			"version": "7",
+			"when": 1798605776000,
+			"tag": "0068_one_conversation_per_space",
+			"breakpoints": true
+		},
+		{
+			"idx": 69,
+			"version": "7",
+			"when": 1798605777000,
+			"tag": "0069_space_chat_access",
+			"breakpoints": true
+		},
+		{
+			"idx": 70,
+			"version": "7",
+			"when": 1798605778000,
+			"tag": "0070_report_resolution",
+			"breakpoints": true
+		},
+		{
+			"idx": 71,
+			"version": "7",
+			"when": 1798605779000,
+			"tag": "0071_report_snapshot",
+			"breakpoints": true
+		},
+		{
+			"idx": 72,
+			"version": "7",
+			"when": 1798605780000,
+			"tag": "0072_private_mute_state",
+			"breakpoints": true
+		},
+		{
+			"idx": 73,
+			"version": "7",
+			"when": 1798605781000,
+			"tag": "0073_deleted_messages_stay_private",
+			"breakpoints": true
+		},
+		{
+			"idx": 74,
+			"version": "7",
+			"when": 1798605782000,
+			"tag": "0074_removed_messages_stay_private",
+			"breakpoints": true
+		},
+		{
+			"idx": 75,
+			"version": "7",
+			"when": 1798605783000,
+			"tag": "0075_soft_deleted_conversations",
+			"breakpoints": true
+		},
+		{
+			"idx": 76,
+			"version": "7",
+			"when": 1798605784000,
+			"tag": "0076_deleted_chat_files_move",
+			"breakpoints": true
+		},
+		{
+			"idx": 77,
+			"version": "7",
+			"when": 1798605785000,
+			"tag": "0077_deleted_chat_files_missing",
+			"breakpoints": true
 		}
 	]
 }

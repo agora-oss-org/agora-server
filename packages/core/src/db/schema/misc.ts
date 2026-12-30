@@ -65,6 +65,12 @@ export const files = pgTable("files", {
   position: integer("position").notNull().default(0),
   metadata: jsonb("metadata").notNull().default(sql`'{}'::jsonb`),
   image: jsonb("image"),
+  // Set only for the files of a hidden chat message (apps/api/src/lib/chat-files.ts): the move to a new address that
+  // is under way, old key -> new key, when it was done, and when the store turned out to have the file at neither (it
+  // is then left alone until this is cleared). Never served.
+  relocation: jsonb("relocation"),
+  relocatedAt: timestamp("relocated_at", { withTimezone: true }),
+  relocationMissingAt: timestamp("relocation_missing_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 }, (t) => [
@@ -72,6 +78,8 @@ export const files = pgTable("files", {
   index("files_comment_idx").on(t.commentId),
   index("files_chat_idx").on(t.chatMessageId),
   index("files_event_idx").on(t.eventId),
+  index("files_chat_unmoved_idx").on(t.chatMessageId)
+    .where(sql`${t.chatMessageId} is not null and ${t.relocatedAt} is null and ${t.relocationMissingAt} is null`),
 ]);
 
 export const appNotifications = pgTable("app_notifications", {
@@ -98,6 +106,17 @@ export const reports = pgTable("reports", {
   details: text("details"),
   resolvedAt: timestamp("resolved_at", { withTimezone: true }),
   resolvedById: uuid("resolved_by_id").references(() => profiles.id, { onDelete: "set null" }),
+  // How it was resolved: "dismissed" | "actioned". Null on an open report, and on one resolved before
+  // 0070 or by a route that isn't told (read as actioned).
+  resolution: text("resolution").$type<"dismissed" | "actioned">(),
+  actionTaken: text("action_taken"), // the moderator's summary; only for those handling reports
+  // Chat messages only, set at filing: the message's author, and its words as they were reported. They
+  // outlive an edit, a delete and the message row. Only for those handling reports: 0071 keeps these and
+  // action_taken out of the reporter's own RLS read, so a new private column must stay out of it too.
+  targetUserId: uuid("target_user_id").references(() => profiles.id, { onDelete: "set null" }),
+  snapshotContent: text("snapshot_content"),
+  snapshotGif: jsonb("snapshot_gif"),
+  snapshotAt: timestamp("snapshot_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 }, (t) => [
   index("reports_queue_idx").on(t.projectId, t.spaceId, t.resolvedAt),

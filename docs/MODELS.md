@@ -69,6 +69,7 @@ that's a future addition.
 ## SpaceMember
 `id, projectId, spaceId, userId, role(admin|moderator|member), status(pending|active|banned|rejected),
 joinedAt, createdAt`
+`joinedAt` restarts when a join request is approved or a ban is lifted.
 
 ## Rule
 `id, projectId, spaceId, title, description?, order, lastApprovedBy?, createdAt, updatedAt`
@@ -77,28 +78,67 @@ joinedAt, createdAt`
 `id, projectId, type(direct|group|space), name?, description?, spaceId?, createdById?, avatarFileId?,
 lastMessageAt?, postingPermission(members|admins|null), metadata(jsonb), createdAt, updatedAt,
 memberCount?, currentMember?, avatarFile?`
-ConversationPreview adds: `unreadCount, lastMessage?` (its `content` truncated to ≤100 codepoints),
+`avatarFile` is in the SDK's type and never sent.
+A space has at most **one** live `type: "space"` conversation (unique index, migrations `0068` and `0075`). A deleted
+conversation is never answered: its row stays, with `deleted_at` set, a column no response carries. A duplicate
+from before that index has `spaceId: null` and `metadata.duplicateSpaceConversation`
+(`{ spaceId, keptConversationId }`).
+In a `space` conversation `postingPermission` is the space's rule at that moment (`admins`, else `members`), not a stored copy.
+ConversationPreview always has `memberCount` and adds: `unreadCount, lastMessage?` (its `content`, and that of its `quotedMessage` / `parentMessage`, truncated to ≤100 codepoints; those two carry no `files`),
 `otherMembers[]` (≤5 active non-self members as `{id, name, username, avatar}`; **empty for `space`
 conversations**). Returned by `GET /chat/conversations` (list), `GET /chat/conversations/:id/preview`,
-and the `conversation:created` socket event (zero-state: `unreadCount: 0`, `lastMessage: null`).
-`otherMembers` is Agora-specific (additive; stock SDK ignores it) and is NOT attached to the base
-`GET /chat/conversations/:id` detail. `currentMember` is present on the list + `/preview` but omitted
-from the `conversation:created` payload (client refills on the next list fetch).
+`POST /chat/conversations` (group create), and the `conversation:created` socket event.
+`otherMembers` is in the SDK's `ConversationPreview`, and NOT attached to a plain `Conversation`
+(`GET /chat/conversations/:id`, `PATCH`, `/direct`, a space's conversation). `currentMember` is on all of these
+but omitted from the `conversation:created` sent when a conversation is created (client refills on the next list
+fetch), which has `unreadCount: 0` and `lastMessage: null`; someone added to an existing group gets the same preview `/preview` would answer them.
 
 ## ConversationMember
 `id, projectId, conversationId, userId, role(admin|member|null), lastReadAt?, mutedUntil?,
-mutedForever(bool), isActive, leftAt?, createdAt, updatedAt, user?`
-`mutedUntil`/`mutedForever` (migration `0061`) are viewer-only self state — set via
-`POST /chat/conversations/:id/mute`, never another member's. A per-conversation push-suppression
-helper (`isConversationMutedForUser`) exists in `lib/push/index.ts` but is currently **unreachable**:
-no chat `message` push-dispatch call site is wired up yet, so muting a conversation today only
-persists the state — it does not yet suppress any push (there is no message-push path to suppress).
+mutedForever?(bool), isActive, leftAt?, createdAt, updatedAt, user?`
+In a `space` conversation `role` follows the person's role in the space (owner or admin → `admin`, everyone
+else → `member`), and only people in the space are listed or counted.
+`mutedUntil`/`mutedForever` (migration `0061`) are private to the member: present only on the viewer's **own**
+row (`currentMember`, and their row in the member list), absent from everyone else's and from every event.
+`user` is set in the member list, when adding someone and in `member:joined`, not on `currentMember` or when a
+role is changed. Set the mute via `POST /chat/conversations/:id/mute`; a muted conversation sends that person no message push.
 
 ## ChatMessage
 `id, localId?, projectId, conversationId, userId?, content?, gif?, mentions[], files?[], metadata(jsonb),
 parentMessageId?, quotedMessageId?, threadReplyCount, reactionCounts(Record<string,number>),
 userReactions[], editedAt?, userDeletedAt?, moderationStatus, moderatedAt?, moderatedById?,
-moderatedByType?, moderationReason?, createdAt, updatedAt, user?, quotedMessage?, parentMessage?, sendFailed?`
+moderatedByType?, moderationReason?, createdAt, updatedAt, user, quotedMessage?, parentMessage?, grants?, sendFailed?`
+`grants` is never sent, even when asked for (`include=grants`), and `sendFailed` is the client's own. `files` is
+sent whenever there are any. `/search/content` answers messages without `user`, `quotedMessage`, `parentMessage`,
+`files` or the viewer's reactions.
+`user` is the public User, null when the author's account is gone. `quotedMessage` and `parentMessage` are
+ChatMessages one level deep (they carry `user` and `files`, not a quote or parent of their own), null when
+there is none and when the message list would not show it to this viewer: a moderator-removed message is
+null for everyone but project admins, one in a deleted conversation or space is null in the report view, and a deleted one has the same blanked shape as in the list.
+A message its author deleted has `userDeletedAt` set and `content` and `gif` null, `mentions` `[]`, `metadata`
+`{}` and no `files`, for everyone, its author included. The row keeps them all; only
+`GET /reports/moderated` serves them, the files without their address (`Report.files`). A message its author deleted, one a moderator removed, and one in
+a deleted chat or space never have `files`, for any viewer: they have moved to an address nobody is told.
+`userReactions` is the viewer's own, and `[]` in socket events and webhooks. Built by
+`hydrateMessages` (`apps/api/src/lib/chat-messages.ts`) for the list, send, edit, `lastMessage` and the report
+view. The `moderat*` fields are set only on a removed message, which only project admins, stewards with a case
+on it and those handling a report on it receive.
+
+## Report
+`id, projectId, spaceId?, targetId, targetType(entity|comment|message), reporterCount,
+userReports[{ id, userId?, reason, details?, createdAt, snapshot? }], status(pending|on-hold|escalated|dismissed|actioned),
+actionTaken?, target?, targetState?, files[{ id, type, mimeType?, size, width?, height? }], snapshot?, space?, createdAt, updatedAt, deletedAt?`, from `GET /reports/moderated`. One item is
+one target's reports that are open together, or were handled together. `target` is the reported ChatMessage,
+also when its author deleted it or a moderator removed it (then without `files`), with `content` and `gif` **as first reported**;
+null for entities and comments, and when the message is gone. `files` (an Agora extension) are the message's, whatever
+became of it, without an address: `GET /reports/:id/files/:fileId` gives the bytes. `[]` for entities and comments, and for a
+settings-read-only login, whose `target` has no `files` either. `snapshot` is `{ content?, gif?, takenAt }`, the
+words at filing: the first report's on the item, each person's own in `userReports`. `targetState` is
+`{ edited, deleted, removed, gone, content?, gif? }`, what became of the message and its words now. None of them says
+that the whole chat was deleted: its messages are kept, so `deleted` and `gone` stay false. `on-hold` and `escalated` are never set. An item also carries the fields of the
+single report below, taken from its first report.
+`POST /reports`, `/reports/pending` and `/reports/resolved` use the single report: `id, projectId, reporterId?,
+targetType, targetId, spaceId?, reason, details?, resolvedAt?, resolvedById?, createdAt, author?, reporter?`.
 
 ## Follow
 `id, projectId, followerId, followedId, createdAt`
@@ -119,6 +159,10 @@ type(image|video|document|other), originalPath, originalSize, originalMimeType, 
 metadata(jsonb), image?(FileImage), createdAt, updatedAt`
 FileImage: `fileId, originalWidth, originalHeight, variants(Record), processingStatus, processingError?,
 format, quality, exifStripped, createdAt, updatedAt`
+The row also has `relocation`, `relocated_at` (migration `0076`) and `relocation_missing_at` (`0077`), never served: where a
+hidden chat message's stored objects are moving, when they had moved, and when the store turned out not to have them
+(`apps/api/src/lib/chat-files.ts`). A moved file is served nowhere, not even with a post it was also attached to. The keys
+of `variants` are the client's names; the stored objects are numbered (`v1`, `v2`, …).
 
 ## Mention
 Union: `{type:"user", id, foreignId?, username}` | `{type:"space", id, slug}`

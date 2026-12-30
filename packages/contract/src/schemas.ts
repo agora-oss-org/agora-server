@@ -269,11 +269,38 @@ export const tableRowBodySchema = z.object({
 
 // ─── reports ─────────────────────────────────────────────────────────────────
 export const createReportSchema = z.object({
-  targetType: z.enum(["entity", "comment"]),
+  targetType: z.enum(["entity", "comment", "message"]),
   targetId: z.string().uuid(),
   reason: z.string().min(1).max(100),
   details: z.string().max(2000).optional(),
+  // Ignored for a message: the server takes the space from the message's own conversation.
   spaceId: z.string().uuid().optional(),
+});
+
+export const REPORT_STATUSES = ["pending", "on-hold", "escalated", "dismissed", "actioned"] as const;
+
+// Query of GET /reports/moderated (SDK useFetchModeratedReports). An absent filter can arrive as "",
+// "null" or "undefined"; anything else unknown is refused, so a typo never widens the list.
+const absent = (v: unknown) => (v === "" || v === "null" || v === "undefined" ? undefined : v);
+export const moderatedReportsQuerySchema = z.object({
+  spaceId: z.preprocess(absent, z.string().uuid().optional()),
+  targetType: z.preprocess(absent, z.enum(["entity", "comment", "message"]).optional()),
+  targetId: z.preprocess(absent, z.string().uuid().optional()), // Agora extension: one target's reports
+  status: z.preprocess(absent, z.enum(REPORT_STATUSES).optional()),
+  sortBy: z.preprocess(absent, z.enum(["new", "old"]).default("new")),
+});
+
+// PATCH /spaces/:id/chat/reports/:reportId (SDK useHandleSpaceChatReport). `messageId`, `userId` and
+// `actingUserId` choose nothing: the server reads all three from the report and the token, and refuses a
+// request whose values disagree.
+export const handleChatReportSchema = z.object({
+  actions: z.array(z.enum(["remove-message", "ban-user", "dismiss"])).min(1).max(3)
+    .refine((a) => !a.includes("dismiss") || a.every((x) => x === "dismiss"), { message: "Cannot combine 'dismiss' with other actions" }),
+  messageId: z.string().uuid().nullish(),
+  userId: z.string().uuid().nullish(),
+  actingUserId: z.string().uuid().nullish(),
+  summary: z.string().max(2000).nullish(),
+  reason: z.string().max(500).nullish(),
 });
 
 // ─── auth ──────────────────────────────────────────────────────────────────
@@ -448,7 +475,9 @@ export const oauthAuthorizeSchema = z.object({
 
 // ─── chat ──────────────────────────────────────────────────────────────────
 export const createConversationSchema = z.object({
-  type: z.enum(["group", "space"]).optional(),
+  // Not "space": a space's one conversation is made only by opening it (GET /spaces/:id/conversation),
+  // which checks the space's membership. Here it would let anyone plant a space's chat and be its admin.
+  type: z.enum(["group"]).optional(),
   name: z.string().max(120).optional(),
   description: z.string().max(2000).optional(),
   spaceId: z.string().uuid().optional(),
@@ -467,18 +496,23 @@ export const updateConversationSchema = z
   })
   .refine((v) => Object.keys(v).length > 0, { message: "No updatable fields provided" });
 
+// The SDK sends the newest message it has loaded. No id means "everything up to now" (older clients).
+export const markConversationReadSchema = z.object({ messageId: z.string().uuid().optional() });
+
 const messageBody = {
   content: z.string().max(10000).optional(),
   gif: gifSchema.nullish(),
   mentions,
   metadata,
 };
-export const sendMessageSchema = z.object({
+// The fields alone: a multipart send is checked against these, since a message with only files is valid.
+export const sendMessageFieldsSchema = z.object({
   ...messageBody,
-  parentMessageId: z.string().uuid().optional(),
-  quotedMessageId: z.string().uuid().optional(),
+  parentMessageId: z.string().uuid().nullish(), // the SDK sends an explicit null for "not a reply"
+  quotedMessageId: z.string().uuid().nullish(),
   localId: z.string().optional(), // client optimistic-reconciliation token, echoed back, not persisted
-}).refine((v) => v.content || v.gif, { message: "Message needs content or a gif" });
+});
+export const sendMessageSchema = sendMessageFieldsSchema.refine((v) => v.content || v.gif, { message: "Message needs content or a gif" });
 
 export const editMessageSchema = z
   .object(messageBody)

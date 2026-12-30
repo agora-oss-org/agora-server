@@ -24,4 +24,4 @@ export function setStorageForTest(p: StorageProvider | null): void {
   provider = p;
 }
 
-export type { StorageProvider } from "./provider.js";
+export type { StorageProvider, StoredObject } from "./provider.js";

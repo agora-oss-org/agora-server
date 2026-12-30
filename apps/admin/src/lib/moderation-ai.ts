@@ -119,7 +119,7 @@ export function removeFlagged(id: string, reason?: string) {
 
 // Extract the moderatable text from a loaded target, mirroring the moderator's webhook extractor so
 // an on-demand re-analysis matches what the automated path would have judged.
-export function targetText(targetType: ReportTargetType, target: Entity | Comment | null): string {
+export function targetText(targetType: ReportTargetType, target: Entity | Comment | { content: string | null } | null): string {
   if (!target) return "";
   if (targetType === "entity") {
     const e = target as Entity;

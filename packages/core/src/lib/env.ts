@@ -117,6 +117,8 @@ const schema = z.object({
   // the media objects from storage (collected before the row delete; removal is async best-effort).
   // soft = tombstone the row (deleted_at / user_deleted_at), hide it from reads, and KEEP its media in
   // storage (the content is conceptually recoverable, so its objects survive).
+  // Entities, comments and events only. A standard chat message's delete is ALWAYS soft, in either mode: it is
+  // hidden from everyone and kept for moderation review (apps/api lib/chat-messages.ts).
   CONTENT_DELETE_MODE: z.preprocess((v) => (v === "" ? undefined : v), z.enum(["soft", "hard"]).default("hard")),
   // Web push (VAPID) — optional until push notifications are enabled. The public key is published to clients;
   // the private key and subject are used to sign the server's VAPID JWT with push service subscriptions.

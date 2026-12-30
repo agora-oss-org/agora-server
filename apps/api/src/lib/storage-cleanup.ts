@@ -2,7 +2,8 @@
 // cascades, but no cascade can reach MinIO/Supabase Storage — so the delete handlers collect the files
 // rows FIRST (collectFileRows), hard-delete the parent row, then remove the objects asynchronously
 // (removeMediaAsync, best-effort). Soft mode never calls into this module: tombstoned content is
-// conceptually recoverable, so its media must survive.
+// conceptually recoverable, so its media must survive. Nor does deleting a chat message, soft in either mode:
+// its files move to a new address instead (lib/chat-files.ts).
 import { and, eq, inArray, or, sql } from "drizzle-orm";
 import { getDb } from "../db/index.js";
 import { comments, files } from "../db/schema/index.js";
@@ -14,31 +15,41 @@ export interface FileRowLike {
   projectId: string;
   originalPath: string;
   image: unknown;
+  /** A move under way, old key -> new key: the object may be at either (lib/chat-files.ts). */
+  relocation?: unknown;
+}
+
+/** 256 random bits in a fixed folder: where the file of a hidden chat message moves (lib/chat-files.ts). */
+export const MOVED_KEY = /withheld\/[0-9a-f]{64}$/;
+
+/** The keys of an image row's variants, as they were recorded. */
+export function variantKeys(row: Pick<FileRowLike, "image">): string[] {
+  const variants = (row.image as { variants?: Record<string, { path?: unknown }> } | null)?.variants;
+  if (!variants || typeof variants !== "object") return [];
+  return Object.values(variants).flatMap((v) => (v && typeof v.path === "string" && v.path ? [v.path] : []));
 }
 
 export type FileAssoc =
   | { entityId: string } // the entity's own files + its comments' files (comments cascade with it)
   | { commentId: string } // the comment's files + its reply subtree's files (parent_id cascade)
-  | { chatMessageId: string }
   | { eventId: string };
 
 /**
  * Derive the storage object keys for one files row. Variants carry bare keys
  * (`image.variants.*.path`); `original_path` stores the full PUBLIC URL, so the key is the substring
  * from the `${projectId}/` marker on — every upload key is built with that prefix, and this stays
- * correct even if S3_PUBLIC_URL changed since upload. A malformed original (no marker) is skipped.
+ * correct even if S3_PUBLIC_URL changed since upload. The original of a hidden chat message's file has no
+ * marker once it has moved, so its new key is recognised by its form. Any other original without one is skipped.
  */
 export function fileObjectKeys(row: FileRowLike): string[] {
   const keys = new Set<string>();
   const marker = `${row.projectId}/`;
   const idx = row.originalPath.indexOf(marker);
-  if (idx >= 0) keys.add(row.originalPath.slice(idx));
-  const variants = (row.image as { variants?: Record<string, { path?: unknown }> } | null)?.variants;
-  if (variants && typeof variants === "object") {
-    for (const v of Object.values(variants)) {
-      if (v && typeof v.path === "string" && v.path) keys.add(v.path);
-    }
-  }
+  const moved = MOVED_KEY.exec(row.originalPath)?.[0];
+  if (moved) keys.add(moved);
+  else if (idx >= 0) keys.add(row.originalPath.slice(idx));
+  for (const key of variantKeys(row)) keys.add(key);
+  for (const key of Object.values((row.relocation ?? {}) as Record<string, string>)) keys.add(key);
   return [...keys];
 }
 
@@ -81,12 +92,6 @@ export async function collectFileRows(projectId: string, assoc: FileAssoc): Prom
       .from(files)
       .where(and(eq(files.projectId, projectId), inArray(files.commentId, ids)));
   }
-  if ("chatMessageId" in assoc) {
-    return getDb()
-      .select()
-      .from(files)
-      .where(and(eq(files.projectId, projectId), eq(files.chatMessageId, assoc.chatMessageId)));
-  }
   return getDb()
     .select()
     .from(files)
@@ -102,7 +107,8 @@ export async function removeMedia(rows: FileRowLike[], context: string): Promise
     logger.debug({ context, count: keys.length }, "storage: hard-delete media removed");
   } catch (err) {
     logger.error("storage: hard-delete media removal failed");
-    logger.debug({ err, context, keys }, "storage: hard-delete media removal failed");
+    // Not the keys, nor the error, which can name them: one may be where a hidden message's file moved.
+    logger.debug({ name: (err as Error | undefined)?.name, context, count: keys.length }, "storage: hard-delete media removal failed");
   }
 }
 

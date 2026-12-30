@@ -3,8 +3,10 @@
 // (entity images/files, comment gif), author, moderation status, and a deep link into the demo app.
 import { ExternalLink, Paperclip } from "lucide-react";
 import type { Comment, Entity, ReportTargetType } from "@agora-server/contract";
+import type { ReportedMessage, ReviewTarget } from "../../lib/moderation";
 import { Badge } from "../../components/ui/Badge";
 import { shortId } from "../../lib/time";
+import { ReportedFiles } from "./ReportedFiles";
 
 // Resolve a renderable image URL from an uploaded file record (medium variant → original).
 // Mirrors agora-demo's fileImageSrc so the admin shows exactly what users see.
@@ -22,7 +24,7 @@ function gifSrc(gif: any): string | null {
 
 // Pull every reviewable attachment off the target: inline images, a gif (comments), and any
 // non-image files (shown as openable links). Entities carry `files`; comments carry `gif`.
-export function collectMedia(target: Entity | Comment | null): {
+export function collectMedia(target: ReviewTarget | null): {
   images: string[];
   gif: string | null;
   files: { name: string; url: string }[];
@@ -39,16 +41,20 @@ export function ContentPreview({
   targetType, target, isError, title, deepLink,
 }: {
   targetType: ReportTargetType;
-  target: Entity | Comment | null;
+  target: ReviewTarget | null;
   isError: boolean;
   title: string;
   deepLink: string | null;
 }) {
   const content = targetType === "entity" ? (target as Entity | null)?.content : (target as Comment | null)?.content;
-  const author = (target as Entity | Comment | null)?.user;
-  const status = (target as Entity | Comment | null)?.moderationStatus;
+  const author = target?.user;
+  const status = target?.moderationStatus;
+  const notes = targetType === "message" ? (target as ReportedMessage | null)?.notes ?? [] : [];
   const media = collectMedia(target);
+  const message = targetType === "message" ? (target as ReportedMessage | null) : null;
+  const reportedFiles = message?.reportedFiles ?? [];
   const hasMedia = media.images.length > 0 || media.files.length > 0 || !!media.gif;
+  const hasFiles = reportedFiles.length > 0;
 
   return (
     <div className="space-y-2 rounded-lg border border-border bg-bg p-4">
@@ -62,7 +68,9 @@ export function ContentPreview({
         <p className="whitespace-pre-wrap break-words text-sm text-muted">{content}</p>
       ) : isError ? (
         <p className="text-sm text-muted">Couldn't load the content (it may have been deleted).</p>
-      ) : !hasMedia ? (
+      ) : targetType === "message" && !target ? (
+        <p className="text-sm text-muted">The text of this message isn't available here.</p>
+      ) : !hasMedia && !hasFiles ? (
         <p className="text-sm text-muted">(no text content)</p>
       ) : null}
       {hasMedia ? (
@@ -83,6 +91,8 @@ export function ContentPreview({
           ))}
         </div>
       ) : null}
+      {hasFiles && message?.reportId ? <ReportedFiles reportId={message.reportId} files={reportedFiles} /> : null}
+      {notes.map((n) => <p key={n} className="whitespace-pre-wrap break-words text-xs text-warning">{n}</p>)}
       {author ? <p className="text-xs text-faint">by @{author.username ?? shortId(author.id)}</p> : null}
       {deepLink ? (
         <a href={deepLink} target="_blank" rel="noreferrer"

@@ -324,13 +324,15 @@ open-redirect guard, checked on both halves; unset → falls back to `PUBLIC_BAS
 `/oauth/*` fails closed with 503), `VOYAGE_API_KEY` (semantic search), `RATE_LIMIT_MAX`/`RATE_LIMIT_AUTH_MAX` (edge
 rate limiting, off unless set), `OPERATOR_USER_IDS`/`OPERATOR_EMAILS` (deployment-operator allowlist),
 `OPERATOR_RO_EMAILS` (comma-separated emails; operator view but blocked from settings saves and
-role/steward grants — `403 settings/read-only` — and from signal-ledger reads; powers the shared demo login),
+role/steward grants — `403 settings/read-only` — from signal-ledger reads and from reported messages' files; powers the shared demo login),
 `SECURITY_EVENT_RETENTION_DAYS` (180) / `SECURITY_ACTIVITY_RETENTION_DAYS` (90) (signal-ledger retention,
 applied by the purge cron; recording itself has no off switch),
 `NEO4J_URI`/`NEO4J_AUTH` (social graph — both scorer writes and API reads; unset →
 scorer skips edge writes, `/social/*` endpoints return 503),
 `CONTENT_DELETE_MODE` (`hard` default — content deletes truly `DELETE` the row + cascade dependents +
-remove uploaded media from storage; `soft` tombstones), and for **native** auth email links
+remove uploaded media from storage; `soft` tombstones; deleting a standard chat message, or a whole
+standard conversation, is always soft: open to nobody, its words kept for moderation review and served only by
+`GET /reports/moderated`, its files moved to an address nobody is told and read by report handlers through the API), and for **native** auth email links
 `AUTH_EMAIL_LINK_ALLOWED_ORIGINS` (**required** — without it confirm/reset/resend fail closed with
 `503 auth/email-not-configured`; validates client `emailRedirectTo`) + `AUTH_EMAIL_LINK_BASE`
 (default `http://localhost:5173`; Supabase-brokered auth is unaffected),
@@ -360,7 +362,8 @@ marks accounts that get the full operator/admin view but are server-blocked
 `DELETE /roles/:userId/:role`, `POST /steward/stewards`, `DELETE /steward/stewards/:userId`) —
 `403 settings/read-only`. The cap follows the account's email, so any new route that grants privilege to
 another account must apply it too. Signal-ledger reads are refused separately (`requireLedgerReader`,
-`403 security/ledger-denied`). Non-destructive actions (`POST /webhooks/test`, constellation recompute) and
+`403 security/ledger-denied`), and so are a reported chat message's files (`mayOpenFiles` in `lib/reports.ts`, a uniform
+`404`; the words stay readable). Non-destructive actions (`POST /webhooks/test`, constellation recompute) and
 ordinary member writes stay available. Resolved by `lib/settings-readonly.ts`, stamped as the
 `settingsReadonly` JWT claim, read back as `c.var.auth.settingsReadonly`. Powers the shared public demo
 login `demo-admin@agora-oss.org`. Unset/empty → feature off.
@@ -401,7 +404,9 @@ separation / protection).
 per project per hour: flow counts + cumulative totals + leaderboard/top-post snapshots; re-derives a
 trailing 25h window each run so a missed run self-heals — `lib/community-stats.ts`; read back by the
 operator-only `GET /admin/community/overview` powering the admin **Community** dashboard),
-`/internal/cron/purge-security-ledger` (signal-ledger retention; daily in `apps/api/crontab`).
+`/internal/cron/purge-security-ledger` (signal-ledger retention; daily in `apps/api/crontab`),
+`/internal/cron/relocate-chat-files` (every 5 minutes: moves the stored files of deleted/removed chat messages, and of
+deleted chats and spaces, that are still at their old public address — `lib/chat-files.ts`).
 Each also runs standalone via `scripts/*.mjs`. **Moderation write-back** (`app.ts`,
 `MODERATION_SERVICE_SECRET`-gated, 503 until set): `POST /internal/moderation/apply` lets the
 `services/scorer` service stamp `moderationStatus` + `moderatedByType="client"` on an entity/comment

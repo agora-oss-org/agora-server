@@ -12,7 +12,7 @@ import { ApiError } from "../http/errors.js";
 const hasActiveSuspension = vi.hoisted(() => vi.fn<(id: string) => Promise<boolean>>());
 vi.mock("../lib/suspensions.js", () => ({ hasActiveSuspension }));
 
-import { authWall, optionalAuth, requireAuth } from "./auth.js";
+import { authWall, optionalAuth, requireAuth, tokenIsForProject } from "./auth.js";
 
 const secret = new TextEncoder().encode(env.ACCESS_TOKEN_SECRET);
 
@@ -50,6 +50,17 @@ describe("auth verify × pid claim", () => {
   it("ignores a non-string pid", async () => {
     const auth = await authFor({ pid: 42 });
     expect(auth?.projectId).toBeNull();
+  });
+});
+
+describe("tokenIsForProject", () => {
+  const PROJECT = "11111111-1111-1111-1111-111111111111";
+  it("refuses only a token minted for another project", () => {
+    expect(tokenIsForProject(PROJECT, PROJECT)).toBe(true);
+    expect(tokenIsForProject("22222222-2222-2222-2222-222222222222", PROJECT)).toBe(false);
+  });
+  it("lets a token with no usable pid claim pass", () => {
+    for (const pid of [null, undefined, "", 42]) expect(tokenIsForProject(pid, PROJECT)).toBe(true);
   });
 });
 

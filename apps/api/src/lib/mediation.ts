@@ -7,11 +7,11 @@
 //     neither targeting (asymmetry) is flagged nor a party is missing, and both are invited to consent.
 // Parties read/post through their normal client chat (they're members); the steward does too (admin member).
 // Wind-down on case close is governed by the project's mediationOnClose (see lib/steward-config.ts).
-import { and, eq, ne, sql } from "drizzle-orm";
+import { and, eq, isNull, ne, sql } from "drizzle-orm";
 import type { StewardMediationMode, StewardMediationOnClose } from "@agora-server/contract";
 import { getDb } from "../db/index.js";
 import { conversations, conversationMembers, chatMessages } from "../db/schema/index.js";
-import { emitToConversation } from "../realtime/socket.js";
+import { emitMemberLeft, emitToConversation, evictFromConversation } from "../realtime/socket.js";
 import { shapeChatMessage } from "./shape.js";
 import { notifyMediationInvite } from "./notifications.js";
 import { logger } from "./logger.js";
@@ -36,11 +36,13 @@ export function canOpenJoint(mode: StewardMediationMode, asymmetry: boolean, has
   return mode === "hybrid" && !asymmetry && hasBothParties;
 }
 
-/** Find an existing mediation channel for a case by role (+ caucus party). Keeps opens idempotent. */
+/** Find an existing mediation channel for a case by role (+ caucus party). Keeps opens idempotent; a deleted
+ *  channel is not one, so opening it again starts a new one. */
 async function findChannel(projectId: string, caseId: string, role: MediationRole, party?: string): Promise<ConversationRow | null> {
   const rows = await getDb().select().from(conversations).where(and(
     eq(conversations.projectId, projectId),
     eq(conversations.stewardCaseId, caseId),
+    isNull(conversations.deletedAt),
     sql`${conversations.metadata}->'mediation'->>'role' = ${role}`,
     party ? sql`${conversations.metadata}->'mediation'->>'party' = ${party}` : sql`true`,
   )).limit(1);
@@ -112,10 +114,10 @@ export async function openJointChannel(caseRow: MediationCase, stewardId: string
   return convo;
 }
 
-/** List a case's mediation channels (caucus + joint). */
+/** List a case's mediation channels (caucus + joint), without deleted ones. */
 export async function listCaseChannels(projectId: string, caseId: string): Promise<ConversationRow[]> {
   return getDb().select().from(conversations)
-    .where(and(eq(conversations.projectId, projectId), eq(conversations.stewardCaseId, caseId)))
+    .where(and(eq(conversations.projectId, projectId), eq(conversations.stewardCaseId, caseId), isNull(conversations.deletedAt)))
     .orderBy(conversations.createdAt);
 }
 
@@ -124,7 +126,7 @@ async function postSystemMessage(projectId: string, conversationId: string, cont
   const [msg] = await getDb().insert(chatMessages).values({
     projectId, conversationId, userId: null, content, metadata: { system: true },
   }).returning();
-  if (msg) emitToConversation(conversationId, "message:created", shapeChatMessage(msg));
+  if (msg) emitToConversation(conversationId, "message:created", shapeChatMessage(msg, { user: null, quotedMessage: null, parentMessage: null }));
 }
 
 /**
@@ -148,7 +150,10 @@ export async function closeMediationForCase(projectId: string, caseId: string, o
             eq(conversationMembers.isActive, true),
             ne(conversationMembers.role, "admin"), // keep the steward (admin) for the audit trail
           )).returning({ userId: conversationMembers.userId });
-        for (const m of dropped) emitToConversation(ch.id, "member:left", { conversationId: ch.id, userId: m.userId });
+        for (const m of dropped) {
+          emitMemberLeft(projectId, ch.id, m.userId);
+          evictFromConversation(projectId, ch.id, m.userId);
+        }
       }
     }
   } catch (err) {

@@ -28,9 +28,11 @@ export async function api(method: string, path: string, init: Init = {}) {
   return { status: res.status, body: text ? JSON.parse(text) : null, headers: res.headers };
 }
 
-/** Mint an Agora access token the auth middleware will accept (HS256 over ACCESS_TOKEN_SECRET). */
-export function signToken(userId: string, role = "visitor", operator = false) {
-  return new SignJWT({ role, operator })
+/** Mint an Agora access token the auth middleware will accept (HS256 over ACCESS_TOKEN_SECRET).
+ *  `projectId` stamps the `pid` claim, as the API's `mintSession` does; without it the token is one from
+ *  before the claim existed. */
+export function signToken(userId: string, role = "visitor", operator = false, projectId?: string) {
+  return new SignJWT({ role, operator, ...(projectId ? { pid: projectId } : {}) })
     .setProtectedHeader({ alg: "HS256" })
     .setSubject(userId)
     .setExpirationTime("1h")
@@ -50,7 +52,7 @@ export async function createUser(projectId: string, role = "visitor") {
     .insert(profiles)
     .values({ projectId, role: role as any, username: `u_${randomUUID().slice(0, 8)}` })
     .returning();
-  return { id: u!.id, token: await signToken(u!.id, role) };
+  return { id: u!.id, token: await signToken(u!.id, role, false, projectId) };
 }
 
 /** Deletes the project; FK cascades wipe its profiles + secure_* rows. */

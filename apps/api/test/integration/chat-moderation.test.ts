@@ -98,8 +98,7 @@ describe("Chat + Moderation Integration", () => {
       });
       const messageId = msgRes.body.id;
 
-      // Report the message via the chat-specific report endpoint (POST /reports is entity/comment only;
-      // message reports go through the conversation route and return just { success }).
+      // Report the message through the older conversation route, which returns just { success }.
       const reportRes = await api(
         "POST",
         `${base(projectId)}/chat/conversations/${conversationId}/messages/${messageId}/report`,

@@ -13,7 +13,7 @@ import { readPagination, paginate } from "../http/envelope.js";
 import { shapeSpace, shapeRule, shapeUser, generateShortId, parseInclude, loadSpaceFiles } from "../lib/shape.js";
 import {
   parseBody, createSpaceSchema, updateSpaceSchema, createRuleSchema, updateRuleSchema,
-  reorderRulesSchema, memberRoleSchema, moderationSchema, spaceSortByEnum,
+  reorderRulesSchema, memberRoleSchema, moderationSchema, spaceSortByEnum, handleChatReportSchema,
 } from "../lib/validation.js";
 import { notifyOnSpaceApproved } from "../lib/notifications.js";
 import * as webhooks from "../lib/webhooks.js";
@@ -21,8 +21,12 @@ import { isProjectAdmin } from "../lib/project-roles.js";
 import { spaceRepGate } from "../middleware/space-rep.js";
 import { enrichSpaceReputation } from "../lib/space-reputation-enrich.js";
 import { resolveMemberListStatuses } from "../lib/space-member-list.js";
-import { MEMBER_TRANSITIONS, memberTransitionError, banRefusal, removeRefusal, type MemberAction } from "../lib/space-member-transitions.js";
+import { MEMBER_TRANSITIONS, memberTransitionError, removeRefusal, type BanActor, type MemberAction } from "../lib/space-member-transitions.js";
 import { discoverableSpacesSql, assertSpaceVisible, assertSpaceVisibleById, spaceVisibleToViewer } from "../lib/space-visibility.js";
+import { announcePostingRule, respondWithSpaceConversation } from "../lib/space-conversation.js";
+import { assertMayBan, writeBan } from "../lib/space-bans.js";
+import { handleChatReport } from "../lib/reports.js";
+import { deleteSpaceAndCloseChat, endSpaceMembership } from "../lib/conversation-membership.js";
 
 type SpaceRow = typeof spaces.$inferSelect;
 type Membership = typeof spaceMembers.$inferSelect;
@@ -58,6 +62,10 @@ async function requireSpaceRole(c: any, space: SpaceRow, roles: Array<"admin" | 
   return m.role;
 }
 
+// Where the caller stands on the ban ladder, from the role requireSpaceRole(["admin", "moderator"]) gave.
+const banActor = (c: any, space: SpaceRow, role: string): BanActor =>
+  isProjectAdmin(c.var.auth) || space.userId === c.var.auth.userId ? "owner" : (role as "admin" | "moderator");
+
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SPACE_MEMBER_ROLES = ["admin", "moderator", "member"] as const;
 
@@ -84,15 +92,19 @@ async function memberUserId(c: any, space: SpaceRow): Promise<string> {
   if (!UUID_RE.test(raw)) throw Errors.notFound("spaces/member-not-found", "Member not found");
   const [byRowId] = await getDb().select({ userId: spaceMembers.userId }).from(spaceMembers)
     .where(and(eq(spaceMembers.projectId, c.var.projectId), eq(spaceMembers.spaceId, space.id), eq(spaceMembers.id, raw))).limit(1);
-  return byRowId?.userId ?? raw;
+  // Lower-cased: Postgres matches a UUID in any case, but the callers compare this id as text (the
+  // "never ban the owner / yourself" checks) and send it in live events.
+  return byRowId?.userId ?? raw.toLowerCase();
 }
 
 // Apply a moderator action to a member's row ONLY while it is in the status that action acts on
 // (lib/space-member-transitions.ts). The status sits in the WHERE clause, so check + write are one
 // atomic statement. No matching row → 404 (no membership) or 409 (stale: the row has moved on).
+// Approve and unban start the membership, so `joined_at` is now: until then the row was a request or a ban,
+// and a report on a deleted message asks who was in the space before the delete (lib/reports.ts).
 async function transitionMember(projectId: string, spaceId: string, userId: string, action: MemberAction): Promise<Membership> {
   const { from, to } = MEMBER_TRANSITIONS[action];
-  const [m] = await getDb().update(spaceMembers).set({ status: to }).where(and(
+  const [m] = await getDb().update(spaceMembers).set({ status: to, ...(to === "active" ? { joinedAt: sql`now()` } : {}) }).where(and(
     eq(spaceMembers.projectId, projectId), eq(spaceMembers.spaceId, spaceId),
     eq(spaceMembers.userId, userId), eq(spaceMembers.status, from),
   )).returning();
@@ -313,6 +325,7 @@ export const spaceRoutes = new Hono<{ Variables: Variables }>()
     }
 
     const [row] = await getDb().update(spaces).set(patch).where(eq(spaces.id, space.id)).returning();
+    await announcePostingRule(space, row!);
     const shaped = shapeSpace(row!);
     logger.info({ projectId: c.var.projectId, spaceId: space.id, userId: c.var.auth!.userId, fields: Object.keys(patch) }, "space: updated");
     webhooks.broadcast(c.var.projectId, "space.updated.complete", shaped);
@@ -321,7 +334,7 @@ export const spaceRoutes = new Hono<{ Variables: Variables }>()
   .delete("/:id", requireAuth, async (c) => {
     const space = await getSpace(c);
     if (space.userId !== c.var.auth!.userId) throw Errors.forbidden("spaces/not-owner", "Only the owner can delete");
-    await getDb().update(spaces).set({ deletedAt: new Date() }).where(eq(spaces.id, space.id));
+    await deleteSpaceAndCloseChat(c.var.projectId, space.id);
     logger.info({ projectId: c.var.projectId, spaceId: space.id, userId: c.var.auth!.userId }, "space: deleted");
     return c.json({ success: true, deletedSpace: { id: space.id, name: space.name } });
   })
@@ -350,6 +363,9 @@ export const spaceRoutes = new Hono<{ Variables: Variables }>()
     const rows = await getDb().select().from(spaces).where(where).orderBy(desc(spaces.createdAt)).limit(limit).offset(offset);
     return c.json(paginate(rows.map((r) => shapeSpace(r)), n, page, limit));
   })
+  // The space's group chat (SDK useFetchSpaceConversation). Same handler as the older
+  // /chat/spaces/:spaceId/conversation; every gate lives in lib/space-conversation.ts.
+  .get("/:id/conversation", requireAuth, (c) => respondWithSpaceConversation(c, c.req.param("id")))
   // ── membership ──────────────────────────────────────────────────────────
   .post("/:id/join", requireAuth, async (c) => {
     const space = await getSpace(c);
@@ -365,10 +381,11 @@ export const spaceRoutes = new Hono<{ Variables: Variables }>()
     // A ban is the moderators' record, not the member's to delete: leaving must not erase it, or a
     // banned person could leave and rejoin with a clean row. The banned row stays; the reply is the
     // same either way.
-    await getDb().delete(spaceMembers).where(and(
-      eq(spaceMembers.projectId, c.var.projectId), eq(spaceMembers.spaceId, c.req.param("id")), eq(spaceMembers.userId, c.var.auth!.userId),
+    const uid = c.var.auth!.userId;
+    await endSpaceMembership(c.var.projectId, c.req.param("id"), uid, (tx) => tx.delete(spaceMembers).where(and(
+      eq(spaceMembers.projectId, c.var.projectId), eq(spaceMembers.spaceId, c.req.param("id")), eq(spaceMembers.userId, uid),
       ne(spaceMembers.status, "banned"),
-    ));
+    )));
     return c.json({ message: "left" });
   })
   .get("/:id/membership/me", requireAuth, async (c) => {
@@ -448,15 +465,15 @@ export const spaceRoutes = new Hono<{ Variables: Variables }>()
     // admin or a fellow moderator), and never the space owner. Removing yourself is just leaving.
     const uid = c.var.auth!.userId;
     const refusal = removeRefusal({
-      actor: isProjectAdmin(c.var.auth!) || space.userId === uid ? "owner" : (actorRole as "admin" | "moderator"),
+      actor: banActor(c, space, actorRole),
       isSelf: targetId === uid, targetIsSpaceOwner: space.userId === targetId,
       target: await membershipOf(c.var.projectId, space.id, targetId),
     });
     if (refusal) throw refusal;
-    const removed = await getDb().delete(spaceMembers).where(and(
+    const removed = await endSpaceMembership(c.var.projectId, space.id, targetId, (tx) => tx.delete(spaceMembers).where(and(
       eq(spaceMembers.projectId, c.var.projectId), eq(spaceMembers.spaceId, space.id),
       eq(spaceMembers.userId, targetId), ne(spaceMembers.status, "banned"),
-    )).returning({ id: spaceMembers.id });
+    )).returning({ id: spaceMembers.id }));
     if (removed.length === 0) {
       const current = await membershipOf(c.var.projectId, space.id, targetId);
       if (current?.status === "banned") throw Errors.conflict("spaces/member-banned", "Member is banned; unban them to lift the ban");
@@ -497,21 +514,12 @@ export const spaceRoutes = new Hono<{ Variables: Variables }>()
     const actorRole = await requireSpaceRole(c, space, ["admin", "moderator"]);
     const uid = c.var.auth!.userId;
     const targetId = await memberUserId(c, space);
-    const actor = isProjectAdmin(c.var.auth!) || space.userId === uid ? "owner" : (actorRole as "admin" | "moderator");
-    const target = await membershipOf(c.var.projectId, space.id, targetId);
-    const refusal = banRefusal({ actor, isSelf: targetId === uid, targetIsSpaceOwner: space.userId === targetId, target });
-    if (refusal) throw refusal;
-    // The target must be an account in THIS project — never write a row for a foreign/unknown id.
-    const [profile] = await getDb().select({ id: profiles.id }).from(profiles)
-      .where(and(eq(profiles.projectId, c.var.projectId), eq(profiles.id, targetId))).limit(1);
-    if (!profile) throw Errors.notFound("spaces/member-not-found", "Member not found");
-    const [m] = await getDb().insert(spaceMembers)
-      .values({ projectId: c.var.projectId, spaceId: space.id, userId: targetId, role: "member", status: "banned" })
-      .onConflictDoUpdate({ target: [spaceMembers.spaceId, spaceMembers.userId], set: { status: "banned", role: "member" } })
-      .returning();
+    const actor = banActor(c, space, actorRole);
+    await assertMayBan(c.var.projectId, space, { userId: uid, role: actor }, targetId);
+    const m = await endSpaceMembership(c.var.projectId, space.id, targetId, (tx) => writeBan(tx, c.var.projectId, space.id, targetId));
     logger.info("space member banned");
     logger.debug({ spaceId: space.id, targetId, actorId: uid }, "space member banned");
-    return c.json({ message: "banned", membership: { id: m!.id, status: m!.status } });
+    return c.json({ message: "banned", membership: { id: m.id, status: m.status } });
   })
   .patch("/:id/members/:memberId/unban", requireAuth, async (c) => {
     const space = await getSpace(c);
@@ -641,4 +649,16 @@ export const spaceRoutes = new Hono<{ Variables: Variables }>()
     await getDb().update(reports).set({ resolvedAt: new Date(), resolvedById: c.var.auth!.userId })
       .where(and(eq(reports.projectId, c.var.projectId), eq(reports.spaceId, space.id), eq(reports.targetType, "comment"), eq(reports.targetId, c.req.param("commentId"))));
     return c.json({ success: true });
+  })
+  // The SDK's useHandleSpaceChatReport: remove the message, ban its author from the space, or dismiss.
+  .patch("/:id/chat/reports/:reportId", requireAuth, async (c) => {
+    if (!UUID_RE.test(c.req.param("id"))) throw Errors.notFound("spaces/not-found", "Space not found");
+    const space = await getSpace(c);
+    const role = await requireSpaceRole(c, space, ["admin", "moderator"]);
+    const body = parseBody(handleChatReportSchema, await c.req.json().catch(() => ({})), "reports");
+    const actor = { userId: c.var.auth!.userId, role: banActor(c, space, role) };
+    await handleChatReport({ projectId: c.var.projectId, space, actor, reportId: c.req.param("reportId"), body });
+    logger.info("chat report handled by a space moderator");
+    logger.debug({ spaceId: space.id, reportId: c.req.param("reportId"), actorId: actor.userId, actions: body.actions }, "chat report handled by a space moderator");
+    return c.json({ message: "Report handled successfully.", code: "report/handled" });
   });

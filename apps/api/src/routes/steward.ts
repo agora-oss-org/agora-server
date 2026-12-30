@@ -14,7 +14,7 @@
 import { Hono } from "hono";
 import type { Context } from "hono";
 import { z } from "zod";
-import { and, eq, ne, asc, desc, count, isNull } from "drizzle-orm";
+import { and, eq, ne, or, asc, desc, count, isNull, sql } from "drizzle-orm";
 import type { Variables } from "../http/context.js";
 import { requireAuth } from "../middleware/auth.js";
 import { getDb } from "../db/index.js";
@@ -23,10 +23,13 @@ import { stewardCases, stewardCaseEvents, reports, entities, comments, chatMessa
 import { readPagination, paginate } from "../http/envelope.js";
 import { shapeCase, shapeCaseEvent, shapeEntity, shapeComment, shapeChatMessage, shapeConversation, loadUsers } from "../lib/shape.js";
 import { emitToConversation } from "../realtime/socket.js";
+import { relocateHiddenFilesAsync } from "../lib/chat-files.js";
+import { inLiveConversation } from "../lib/conversation-access.js";
 import { notifyStewardCaseEvent } from "../lib/notifications.js";
 import { getStewardConfig } from "../lib/steward-config.js";
 import { openCaucusChannels, openJointChannel, listCaseChannels, closeMediationForCase } from "../lib/mediation.js";
 import { listStewardIds, grantSteward, revokeSteward } from "../lib/stewards.js";
+import { notAboutOwnMessage } from "../lib/reports.js";
 import { parseBody } from "../lib/validation.js";
 import { Errors } from "../http/errors.js";
 import { isProjectAdmin, requireProjectOwner, assertSettingsWritable } from "../lib/project-roles.js";
@@ -101,15 +104,20 @@ async function loadSubject(projectId: string, type: CaseRow["subjectType"], id: 
     const user = cm.userId ? (await loadUsers(projectId, [cm.userId])).get(cm.userId) ?? null : null;
     return { type, id, comment: shapeComment(cm, { user }) };
   }
-  const [m] = await getDb().select().from(chatMessages).where(and(eq(chatMessages.projectId, projectId), eq(chatMessages.id, id))).limit(1);
+  const [m] = await getDb().select().from(chatMessages).where(and(eq(chatMessages.projectId, projectId), eq(chatMessages.id, id), inLiveConversation())).limit(1);
   if (!m) return { type, id, message: null };
   const user = m.userId ? (await loadUsers(projectId, [m.userId])).get(m.userId) ?? null : null;
   return { type, id, message: shapeChatMessage(m, { user }) };
 }
 
-async function getCase(projectId: string, id: string): Promise<CaseRow> {
+// A case opened from a report names the reporter as complainant. A steward whose own chat message was
+// reported must not learn it here, so to them the case does not exist (as the report does not).
+const notFromReportOfOwnMessage = (viewerId: string) => sql`not exists (
+  select 1 from reports own where own.id = ${stewardCases.reportId} and own.target_type = 'message' and own.target_user_id = ${viewerId}::uuid)`;
+
+async function getCase(c: Ctx, id: string): Promise<CaseRow> {
   const [row] = await getDb().select().from(stewardCases)
-    .where(and(eq(stewardCases.projectId, projectId), eq(stewardCases.id, id))).limit(1);
+    .where(and(eq(stewardCases.projectId, c.var.projectId), eq(stewardCases.id, id), notFromReportOfOwnMessage(c.var.auth!.userId))).limit(1);
   if (!row) throw Errors.notFound("steward/case-not-found", "Case not found");
   return row;
 }
@@ -120,7 +128,7 @@ export const stewardRoutes = new Hono<{ Variables: Variables }>()
   .get("/cases", requireAuth, async (c) => {
     requireSteward(c);
     const { page, limit, offset } = readPagination(c);
-    const conds = [eq(stewardCases.projectId, c.var.projectId)];
+    const conds = [eq(stewardCases.projectId, c.var.projectId), notFromReportOfOwnMessage(c.var.auth!.userId)];
     const state = c.req.query("state");
     if (state === "open" || state === "in_mediation" || state === "closed") conds.push(eq(stewardCases.state, state));
     else if (state !== "all") conds.push(ne(stewardCases.state, "closed"));
@@ -141,7 +149,7 @@ export const stewardRoutes = new Hono<{ Variables: Variables }>()
     const { reportId, summary } = body;
     if (reportId) {
       const [rep] = await getDb().select().from(reports)
-        .where(and(eq(reports.projectId, c.var.projectId), eq(reports.id, reportId))).limit(1);
+        .where(and(eq(reports.projectId, c.var.projectId), eq(reports.id, reportId), notAboutOwnMessage(c.var.auth!.userId))).limit(1);
       if (!rep) throw Errors.notFound("steward/report-not-found", "Report not found");
       subjectType = subjectType ?? rep.targetType;
       subjectId = subjectId ?? rep.targetId;
@@ -171,7 +179,7 @@ export const stewardRoutes = new Hono<{ Variables: Variables }>()
   // ── Case detail: parties + the subject content + the full timeline.
   .get("/cases/:id", requireAuth, async (c) => {
     requireSteward(c);
-    const row = await getCase(c.var.projectId, c.req.param("id"));
+    const row = await getCase(c, c.req.param("id"));
     const [base] = await hydrateCases(c.var.projectId, [row]);
     const subject = await loadSubject(c.var.projectId, row.subjectType, row.subjectId);
     const events = await getDb().select().from(stewardCaseEvents)
@@ -187,7 +195,7 @@ export const stewardRoutes = new Hono<{ Variables: Variables }>()
     requireSteward(c);
     const body = parseBody(patchCaseSchema, await c.req.json().catch(() => ({})), "steward");
     if (body.outcome === "escalated") throw Errors.badRequest("steward/use-escalate", "Use POST /cases/:id/escalate to escalate (it removes the content)");
-    const row = await getCase(c.var.projectId, c.req.param("id"));
+    const row = await getCase(c, c.req.param("id"));
     const actor = c.var.auth!.userId;
     const set: Partial<typeof stewardCases.$inferInsert> = {};
     const events: { kind: EventKind; body: string | null; meta: unknown }[] = [];
@@ -243,7 +251,7 @@ export const stewardRoutes = new Hono<{ Variables: Variables }>()
   .post("/cases/:id/notes", requireAuth, async (c) => {
     requireSteward(c);
     const body = parseBody(noteSchema, await c.req.json().catch(() => ({})), "steward");
-    const row = await getCase(c.var.projectId, c.req.param("id"));
+    const row = await getCase(c, c.req.param("id"));
     await addEvent(row.id, c.var.auth!.userId, "note", body.body, null);
     return c.json({ success: true }, 201);
   })
@@ -253,7 +261,7 @@ export const stewardRoutes = new Hono<{ Variables: Variables }>()
   .post("/cases/:id/escalate", requireAuth, async (c) => {
     requireSteward(c);
     const body = parseBody(escalateSchema, await c.req.json().catch(() => ({})), "steward");
-    const row = await getCase(c.var.projectId, c.req.param("id"));
+    const row = await getCase(c, c.req.param("id"));
     if (!row.subjectType || !row.subjectId) throw Errors.badRequest("steward/no-subject", "This case has no content subject to remove");
     const reason = body.reason?.trim() || `Removed via steward case ${row.id}`;
     const mod = {
@@ -278,14 +286,22 @@ export const stewardRoutes = new Hono<{ Variables: Variables }>()
       msgConversationId = u?.conversationId;
     }
     if (!removed) throw Errors.notFound("steward/subject-not-found", "Case subject content not found");
+    if (msgConversationId) relocateHiddenFilesAsync({ projectId: c.var.projectId, messageId: row.subjectId });
 
     const [updated] = await getDb().update(stewardCases).set({
       outcome: "escalated", state: "closed", closedAt: new Date(), resolutionNote: reason, updatedAt: new Date(),
     }).where(and(eq(stewardCases.projectId, c.var.projectId), eq(stewardCases.id, row.id))).returning();
     await addEvent(row.id, c.var.auth!.userId, "escalation", reason, { subjectType: row.subjectType, subjectId: row.subjectId });
-    if (row.reportId) {
-      await getDb().update(reports).set({ resolvedAt: new Date(), resolvedById: c.var.auth!.userId })
-        .where(and(eq(reports.projectId, c.var.projectId), eq(reports.id, row.reportId), isNull(reports.resolvedAt)));
+    // The case's own report, and every other open one on a removed chat message, as when a moderator handles
+    // it (lib/reports.ts). A steward can open a case on their own message by hand: reports about it stay open,
+    // because they may not handle those.
+    const closes = or(
+      row.reportId ? eq(reports.id, row.reportId) : undefined,
+      row.subjectType === "message" ? and(eq(reports.targetType, "message"), eq(reports.targetId, row.subjectId)) : undefined,
+    );
+    if (closes) {
+      await getDb().update(reports).set({ resolvedAt: new Date(), resolvedById: c.var.auth!.userId, resolution: "actioned" })
+        .where(and(eq(reports.projectId, c.var.projectId), closes, isNull(reports.resolvedAt), notAboutOwnMessage(c.var.auth!.userId)));
     }
     // Tell connected chat clients to drop the removed message live (entities/comments hide on next read).
     if (msgConversationId) emitToConversation(msgConversationId, "message:removed", { messageId: row.subjectId, conversationId: msgConversationId });
@@ -304,14 +320,14 @@ export const stewardRoutes = new Hono<{ Variables: Variables }>()
   //    open here; wind-down happens automatically when the case closes (per project mediationOnClose).
   .get("/cases/:id/channels", requireAuth, async (c) => {
     requireSteward(c);
-    const row = await getCase(c.var.projectId, c.req.param("id"));
+    const row = await getCase(c, c.req.param("id"));
     const channels = await listCaseChannels(c.var.projectId, row.id);
     return c.json({ channels: channels.map(shapeChannel) });
   })
   .post("/cases/:id/channels", requireAuth, async (c) => {
     requireSteward(c);
     const body = parseBody(openChannelSchema, await c.req.json().catch(() => ({})), "steward");
-    const row = await getCase(c.var.projectId, c.req.param("id"));
+    const row = await getCase(c, c.req.param("id"));
     const stewardId = c.var.auth!.userId;
     let opened;
     if (body.kind === "caucus") {

@@ -177,8 +177,74 @@ How Agora is *designed* to be secure — useful context for both operators and r
   all authorization (ownership, space roles, operator/steward checks, moderation visibility) is enforced
   **in the request handlers**, not in the database. Treat the API as the only thing standing between a
   client and the data.
+- **Chat reports reach only those who handle them.** Reporting needs access to the message; a report on a
+  space's chat goes to that space's owner, active admins and moderators, and project admins, and one on a
+  direct or group message to project admins. The person reported never sees the report, or a steward case
+  opened from it, whatever their role, because both name the reporter; the report stores the author, so
+  deleting the message changes nothing. (A steward who opens a case by hand and names a complainant is
+  outside this.) A report keeps the reported words as they were at filing. `GET /reports/moderated` is the
+  only route that serves them, or a chat message's content after its author deleted it
+  (`apps/api/src/lib/reports.ts`), and the RLS self-read of `reports` leaves those columns out (`0071`).
+- **A deleted chat message is hidden, not erased.** Standard chat only, whatever `CONTENT_DELETE_MODE` says: the
+  row and its words are kept for moderation review, for as long as any other message
+  (`docs/PRIVACY-POSTURE.md` §5), and its files at a new address (next point). `shapeChatMessage` blanks it for everyone, its author included; the search
+  embedding and queued text go with the delete; RLS hides the row and its file rows (`0073`), and those of a
+  message a moderator removed (`0074`). It can still be reported by someone who has access now and joined
+  before the delete: in a space's chat their current stay counts, which leaving, a ban or a join request
+  restarts; in a group, someone removed and added back still counts as having been there. The reported words
+  of a space's chat are shown to its moderators and project admins; those of a direct or group message in no
+  API view, only in the database. Editing a message overwrites its words, with no history, but a report filed before the edit keeps the old ones.
+- **A hidden chat message's files move to an address nobody is told.** The bucket is public-read, so an address is a
+  file's only lock. When a message is deleted, removed by a moderator, or goes with its chat or its space, every stored
+  object of it moves to a key of 256 random bits (`apps/api/src/lib/chat-files.ts`, `0076`, `0077`). `loadMessageFiles` serves no file of
+  such a message to anyone, project admins included, from the moment it is hidden; keys are never
+  logged, and the store requests are left out of traces. The move runs after the delete has answered. What fails, or a
+  restart cuts short, is finished by `POST /internal/cron/relocate-chat-files`, every 5 minutes in `apps/api/crontab`:
+  **if you don't run the bundled `cron` service, schedule it or `apps/api/scripts/relocate-chat-files.mjs` yourself.**
+  Limits: a CDN, a browser or a reader may hold a copy; a store with object versioning keeps the old version. A file
+  moves whatever else its row is attached to, and is gone from there too: otherwise attaching it to a post would keep
+  it in place. An upload for a chat message can't name anything else (`400 storage/one-attachment`).
+  **If the API logs that files are not in storage**, they were at neither their old key nor their new one. They are not
+  marked as moved and not tried again; `files.relocation_missing_at` is set, `original_path` and `relocation` keep the
+  addresses. Look whether they are in a store you no longer configure, where the old address may still open. To try
+  again: `update files set relocation_missing_at = null where relocation_missing_at is not null`.
+  **Never run an API older than `0075` on this database again**, and don't restore a backup from before the first sweep
+  without the bucket of that time: an older API opens deleted chats and hands out the new addresses, and rows from an
+  old backup name addresses where nothing is.
+- **Those who handle a report see the message's files through the API.** `GET /reports/moderated` lists
+  them by id, type and size; `GET /reports/:id/files/:fileId` streams the original. Both ask the one rule in
+  `apps/api/src/lib/reports.ts` (`readableBy`) that decides who reads the reported words: moderators of the report's space
+  and project admins, never about their own message. The file must belong to the message of that very report; every
+  refusal is the same `404`. The answer is `attachment`, `nosniff`, `no-store` and sandboxed by CSP, and types a browser
+  could run are sent as plain bytes, because it is a stranger's upload on the API's origin.
+  **No response has the address of a deleted or removed message's file.** While a message is still in the chat, the
+  report's `target` has its files with the address its members already have; it stops working when the message is hidden.
+  A **settings-read-only login** (`OPERATOR_RO_EMAILS`) gets none of it: the same `404`, an empty `files` list, and a
+  `target` without files or their addresses. It still reads the reported words.
+  Someone who opens a file and doesn't read it can't use up the storage connections that uploads and moves need: one
+  person may read 3 at once (`429`), one API process 12 (`503`), both with `Retry-After`, and each read ends after
+  5 minutes (`apps/api/src/lib/report-file-reads.ts`). **Who opened a file is not recorded**: the signal ledger holds
+  sign-in and account events only.
+- **No storage key has text from a client in it.** An upload keeps its extension only if it is on a fixed list, image
+  variants are numbered, and `uploadBytes` refuses any key with other characters. In a URL a `?`, `#` or `/../` means
+  something else than in a key, so on Supabase such an object was stored elsewhere than its row said. Older rows may
+  have such keys; the move above works out where the object really is (`storedKey`), and touches only the row's own.
+- **A deleted standard chat is closed to everyone, not erased.** `DELETE /chat/conversations/:id` (the creator of a
+  direct or group chat, or a space's owner or admin) sets `conversations.deleted_at` (`0075`) and keeps every row and
+  file (at a new address). Every path then answers as for a conversation that does not exist, to project admins too: the access rule
+  (`apps/api/src/lib/conversation-access.ts`) and its SQL twin `space_chat_open_to` refuse it, so the routes, the
+  inbox, socket joins, live events, push, search and the RLS reads all do, and a send that was under way announces
+  nothing. Any new query that reads `conversations` or `chat_messages` without that rule must leave deleted ones out
+  itself (`isLiveConversation()`, `inLiveConversation()`), which also covers **the chat of a deleted space**: its own
+  `deleted_at` stays null, and it is closed all the same. The one exception is `lib/reports.ts`: those
+  handling a report filed before the deletion still see and act on the reported message. A new report is refused, no
+  route restores the chat, and its files move as above.
+- **Who muted a conversation is known only to them.** The shaper leaves mute state out unless it is told the
+  viewer is the row's own user (`shapeConversationMember`), so events and rosters carry none, and the RLS
+  roster read leaves the columns out (`0072`).
 - **Private by default (auth wall).** Every `/v7/:projectId/*` request requires an authenticated
-  account. The gate is `authWall` (`packages/core/src/middleware/auth.ts`), mounted group-wide; its
+  account. The gate is `authWall` (`packages/core/src/middleware/auth.ts`), mounted group-wide in the API and in
+  `@agora/secure-chat`; it also refuses a token minted for another project, as both socket handshakes do. Its
   `AUTH_WALL_ALLOWLIST` constant is the API's entire anonymous surface (the pre-sign-in flows:
   `/auth/*`, OAuth authorize/callback, `/projects/lean`, the VAPID public key, and the dev
   JWT-signing stub). New routes are authed by default — fail closed. Adding an allowlist entry is a
@@ -247,7 +313,8 @@ How Agora is *designed* to be secure — useful context for both operators and r
   the full operator view yet is server-blocked (`assertSettingsWritable`, after the project-admin gate)
   from saving settings (feed, moderator, steward, social, webhooks, per-space read receipts) and from
   granting or revoking project roles and stewards (`403 settings/read-only`), and from reading the signal
-  ledger (`403 security/ledger-denied`). Its other admin powers, such as moderation and suspensions, are
+  ledger (`403 security/ledger-denied`), and from the files of reported chat messages (`404`, see above), though not
+  from the reported words. Its other admin powers, such as moderation and suspensions, are
   unaffected. Per-identity and server-enforced —
   independent of, and stricter than, the client-side `VITE_SETTINGS_READ_ONLY` display flag. Additive;
   no existing gate is relaxed.

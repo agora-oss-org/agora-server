@@ -58,10 +58,11 @@ shell export / systemd / Swarm / K8s secret injection). Full var-by-var referenc
 
 A few deploy-significant knobs beyond the data plane:
 
-- **`CONTENT_DELETE_MODE` (default `hard`)** — out of the box, deleting an entity / comment / chat
-  message / event truly `DELETE`s the row (FK cascades take dependents) **and removes its uploaded media
+- **`CONTENT_DELETE_MODE` (default `hard`)** — out of the box, deleting an entity / comment /
+  event truly `DELETE`s the row (FK cascades take dependents) **and removes its uploaded media
   from storage**. Set `CONTENT_DELETE_MODE=soft` to keep the previous recoverable-tombstone behavior
-  (media stays in the bucket). See [[Security]].
+  (media stays in the bucket). A standard chat message, or a whole standard chat, is hidden from
+  everyone and kept in either mode, its files moved to a new address. There is no retention limit. See [[Security]].
 - **Native-auth email** — when `DEFAULT_AUTH_PROVIDER=native`, the confirm/reset/resend flows **require
   `AUTH_EMAIL_LINK_ALLOWED_ORIGINS`** (an allowlist of client origins the emailed link may point at) or
   they fail closed with `503 auth/email-not-configured`. A client's `emailRedirectTo` is validated
@@ -159,6 +160,17 @@ self-contained **Grafana Alloy → Tempo / Mimir / Loki / Grafana** stack with t
 pre-wired and two Agora dashboards (Overview + Logs) auto-provisioned, or you can point the OTLP/scrape
 endpoints at your own collector. Full guide:
 [`docs/TELEMETRY.md`](https://github.com/agora-oss-org/agora-server/blob/root/docs/TELEMETRY.md).
+
+## Upgrading and going back
+
+Take a database backup, stop every API replica, run the migrations, then start only new ones. The operator notes of each
+release are under "Upgrading" in [`CHANGELOG.md`](https://github.com/agora-oss-org/agora-server/blob/root/CHANGELOG.md).
+
+**After the release that adds migrations `0068` to `0077`, never start an older API again, not even one old replica beside
+the new ones.** It runs without an error, but ignores `conversations.deleted_at` and `files.relocated_at`: deleted chats
+open again to their members, who are also given the new, secret addresses of deleted messages' files. That can't be
+undone. If something is wrong, fix forward. A database backup from before that upgrade stops matching the storage
+bucket at the first file sweep, minutes after the start. Update the `secure-chat` image together with the API.
 
 ## Production images
 

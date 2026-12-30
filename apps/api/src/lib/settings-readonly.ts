@@ -1,6 +1,7 @@
 // Settings-read-only allowlist (env-configured). An account in this list gets the normal operator/admin
 // view but is blocked from settings saves and role grants/revokes (the guard is lib/project-roles.ts
-// `assertSettingsWritable`) and from reading the signal ledger (lib/security-ledger-access.ts).
+// `assertSettingsWritable`) and from reading the signal ledger (lib/security-ledger-access.ts) and
+// the files of reported chat messages (lib/reports.ts).
 // Powers the shared public-demo login: look at (nearly) everything, change no settings.
 //
 // Matched by email only (case-insensitive) — the demo account is addressed by email. The result is

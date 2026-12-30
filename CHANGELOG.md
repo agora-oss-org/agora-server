@@ -7,6 +7,275 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrading: standard chat
+Standard chat now follows the SDK (audit: `docs/superpowers/specs/2026-12-29-chat-sdk-contract-audit.md`, which also
+lists what is not fixed). What an operator or a client's author has to know before updating; each point is
+explained below. In secure chat only access checks change (see Security), but its image must be updated too.
+
+For operators:
+- **Never start an older API again once the new one has run, not even one old replica beside it.** An older API ignores
+  `conversations.deleted_at` and `files.relocated_at`: every chat deleted since is open to its members again, and they are
+  given the new, secret addresses of deleted messages' files, which can't be taken back. It shows no error. If something
+  is wrong, fix forward. **A database backup from before the upgrade no longer matches the bucket** once the first sweep has moved files
+  (minutes after the start): restored, its rows name addresses where nothing is any more.
+- **Deploy the API and the secure-chat image first, then the admin app at once.** The project checks listed under
+  Security are in the secure-chat image; an older one keeps those holes open. `GET /reports/moderated` changed meaning, and the list it
+  used to answer is at `GET /reports/resolved`. An older admin app on the new API shows open reports as handled ones
+  and can't act on a space's chat reports; the new admin app needs the new API.
+- **Run migrations `0068` to `0077` before starting the new API** (`node scripts/migrate.mjs`, as for every release).
+  **Stop every replica of the old API while they run**: migrating while it serves chat can deadlock. That fails safely, nothing is
+  applied, and you can run them again.
+  `0068` detaches duplicate chats of one space (nothing is deleted) and blocks message sends while it runs. `0071`
+  stores with each existing chat report the message as it is at the upgrade; what it said before an earlier edit is
+  not known.
+- **Files of deleted chat messages move, those deleted before the upgrade too.** The new cron job
+  `/internal/cron/relocate-chat-files` does the older ones, up to 500 files a run, every 5 minutes. It is in the bundled
+  `cron` service; without that service, schedule the endpoint or `apps/api/scripts/relocate-chat-files.mjs` yourself.
+  On S3 the credentials need `GetObject`, `PutObject` and `DeleteObject`, and
+  `ListBucket`, without which a file that is missing from the bucket is reported as denied and tried for ever. If you cache media in a CDN,
+  its copy of an old address lives until it expires there.
+- **Several projects on one deployment: secure conversations planted from another project stay in inboxes.** To find
+  them, look for rows of `secure_conversations` whose `created_by_id` is a profile with a different `project_id` than the
+  conversation's.
+- **If you register a DB resolver** (`setDbResolver`), throw a 4xx `ApiError` for a project you refuse. While a socket
+  connects, any other error is now taken for a server failure, and the client retries instead of being refused.
+- **A deleted chat message is always kept, with its files, and so is everything in a deleted chat**, whatever
+  `CONTENT_DELETE_MODE` says. If you promised your members that deleting a chat message or a whole chat erases it,
+  change that promise.
+- **Direct database reads (RLS) that change:** `select *` on `reports` and on `conversation_members` now fails with
+  permission denied, because only listed columns are readable (`0071`, `0072`); a deleted or moderator-removed message,
+  its reactions and its file rows are no longer returned (`0073`, `0074`); a space's chat is returned only to people
+  in the space (`0069`); nothing of a deleted chat is returned (`0075`), nor the
+  uploader's own file rows in the chat of a deleted space (`0077`). A column added to those two tables later is unreadable there until it is granted.
+
+- **Spaces deleted before the upgrade keep the search embeddings of their chat.** Nothing serves them any more; a space
+  deleted from now on loses them. To remove the old ones: `delete from content_embeddings e using chat_messages m,
+  conversations c, spaces s where e.source_type = 'message' and m.id = e.source_id and c.id = m.conversation_id
+  and c.type = 'space' and s.id = c.space_id and s.deleted_at is not null`.
+
+For client authors:
+- **Refused where it used to work:** a reply to a reply (`chat/invalid-parent`); an edit that leaves nothing
+  (`chat/empty-message`); adding a reaction of more than one visible character (`chat/invalid-emoji`; taking an old one
+  back works); quoting, replying to or reacting to a deleted message; editing a deleted or removed one; an id from
+  another conversation; `type: "space"` on `POST /chat/conversations` (`400`).
+- **In a space's chat**, access, admin rights and who may post come from the space. Changing a role there is
+  `400 chat/space-role`, and adding someone who is not in the space `403 chat/space-not-member`.
+- **`mutedUntil` / `mutedForever` are absent on everyone's member row but the caller's own.**
+- **`PATCH /reports/:id/resolve` with `approved` keeps a chat message and dismisses the report.** It never restores a
+  removed one, and no route does.
+- **A space member's `joinedAt` moves** when a join request is approved or a ban is lifted.
+- **The chat of a deleted space answers `404 chat/conversation-not-found`**, as any deleted chat does.
+- **In secure chat**, typing is relayed only after `join:secure-conversation`; creating a conversation or adding someone
+  can answer `404 secure-chat/recipient-not-found`; and a token of another project is `401 auth/unauthorized`, at the
+  `/secure` handshake `unauthorized`.
+
+### Changed
+- **A space member's `joinedAt` is when they became a member**: approving a join request and lifting a ban now
+  set it. It was when they asked to join, or first joined, so member lists order them by the new date.
+- **Deleting a chat message hides it and keeps it**, whatever `CONTENT_DELETE_MODE` says, so a moderator can
+  still review what was said. Nobody is served anything of it, its author included: the message stays in its
+  place, and in quotes of it, with no content, GIF, mentions, metadata or files. Its row, words and files are
+  kept exactly as long as any other message's. With the default `hard`, the row and its files used to be
+  erased and replies to it moved to the top level. **On upgrade**, messages deleted earlier in that mode are
+  not brought back; if you promised your members that a deleted chat message is erased, change that promise.
+  Entities, comments and events still follow `CONTENT_DELETE_MODE`.
+- **Deleting a whole chat hides it and keeps it** (migration `0075`, `conversations.deleted_at`), whatever
+  `CONTENT_DELETE_MODE` says. It erased every message, which was a way around keeping them for review. Who may
+  delete one has not changed. A deleted chat is open to nobody and answers what an unknown id answers, on every
+  route, in search, over the socket and over RLS; nothing restores it. A report filed before the deletion can still
+  be reviewed and handled, and no new one can be filed. Opening the space's chat, or a direct chat with the same
+  person, starts a new, empty one. Chats deleted before the upgrade are not brought back. **Deleting a space closes its
+  chat in the same way**: project admins no longer find its messages in search or `/search/ask`, a steward's case shows
+  none, and its search embeddings and queued text are removed.
+- **A deleted chat message's files leave their address** (migrations `0076`, `0077`). The bucket is public, so everyone who had
+  seen the file could still open it. When a message is deleted by its author or removed by a moderator, or its chat or
+  space is deleted, each file and every image variant now moves to a random address that no route or event gives anyone. So a
+  removed message has no `files` for project admins any more; those who handle a report on it still see them (next point). The delete does not wait for storage; a move that fails is retried by the new
+  `POST /internal/cron/relocate-chat-files` (every 5 minutes in `apps/api/crontab`; also
+  `scripts/relocate-chat-files.mjs`). A file the store has at neither address is not counted as moved: the row keeps
+  its old address, is marked (`files.relocation_missing_at`) and the API logs an error (`docs/SECURITY.md`). The files of
+  posts and comments are not touched, but one that was attached to a chat message as well moves and is gone from there.
+- **Moderators see the files of a reported chat message, deleted and removed ones too.** An item of
+  `GET /reports/moderated` has a new `files` list (id, type, size, dimensions, no address), and the new
+  `GET /reports/:id/files/:fileId` gives the bytes to those who may read the report's words and to nobody else. The admin
+  app shows pictures in the review dialog and lets a moderator save other files. A settings-read-only login (`OPERATOR_RO_EMAILS`) gets no
+  files, only the words. One person can read 3 files at once and one API process 12 (`429` / `503` with `Retry-After`),
+  for at most 5 minutes each, so slow readers can't hold up uploads. If you run it with a
+  Content-Security-Policy, `img-src` needs `blob:`.
+- **An upload for a chat message can't be attached to anything else.** `POST /storage` and `/storage/images` refuse a
+  `chatMessageId` together with an `entityId`, `commentId` or `spaceId` (`400 storage/one-attachment`): it would have kept
+  the file in place when the message was removed.
+- **Stored files are named by the server alone.** A `?` or `#` in an upload's extension, or in the name of an image
+  variant, put the file on Supabase somewhere else than its row said, so it could not be moved or removed. An extension is
+  kept only when it is a common one, and variants are stored as `v1`, `v2`, …; the names you gave them are still the keys
+  of `variants` in the answer. Files already stored keep their address.
+- **A deleted chat message can be reported**, by someone who was in the chat before it was deleted, so posting
+  and deleting is no way around a report. The reporter gets none of its words back.
+- **A deleted chat message can't be quoted, replied to, reacted to or given a file.** Existing quotes and
+  replies stay, and your own reaction can still be taken back.
+- **Who may post in a space's chat is the space's posting rule**, read when someone posts. The chat kept a copy
+  from the day it was opened, so switching a space to or from admins-only did nothing to its chat, and a
+  moderator, who may post in an admins-only space, was refused in its chat. `postingPermission` on the
+  conversation now always shows the space's rule, and open chats get `conversation:updated` when it changes.
+- **`POST /chat/conversations/:id/read` honours `messageId`**, which the SDK sends: it reads up to that message
+  instead of to now, so a message that arrived but was not loaded stays unread. It never moves backwards,
+  and a message of another conversation is `404 chat/message-not-found`. Without an id it still reads everything.
+- **Thread replies are never unread, nor the inbox's `lastMessage`.** The SDK marks a chat read up to its newest
+  top-level message, so a later reply would have kept the badge on.
+- **The inbox's `unreadCount` no longer counts your own or deleted messages**, and neither it nor
+  `/chat/conversations/unread-count` counts moderator-removed ones, so the rows and the badge agree.
+- **`GET /reports/moderated` is the SDK's list.** It ignored the filters `useFetchModeratedReports` sends and
+  returned resolved reports only, so a moderator's app never saw an open one. It now honours `spaceId`,
+  `targetType`, `status` and `sortBy`, returns open and handled reports, and groups them by target
+  (`userReports`, `reporterCount`, `status`, `actionTaken`, `target`, `space`). The old list, one row per
+  resolved report, is `GET /reports/resolved`; the admin app uses it, so deploy it right after the API. Migration `0070` adds
+  `reports.resolution` and `reports.action_taken`; reports resolved earlier read as `actioned`.
+- **One conversation per space** (migration `0068`, a unique index). Two people opening a space's chat
+  first at the same moment could each create one and split it; now one is created and both get it.
+  **On upgrade**, a space that already has several keeps one: a conversation created by the space's
+  owner or an active member comes first, then the one with the most messages. The others are
+  detached, not deleted: `space_id` becomes null and `metadata.duplicateSpaceConversation` records the
+  space and the conversation kept. Find them with
+  `select id, metadata from conversations where metadata ? 'duplicateSpaceConversation'`.
+- **A deleted space's chat is no longer opened**, and a private space answers a non-member
+  `404 spaces/not-found` instead of `403`, as `GET /spaces/:id` does. A malformed space id is
+  the same `404` instead of a `500`.
+
+### Added
+- **`POST /chat/conversations` answers the creator's inbox row**: `currentMember`, `unreadCount`, `lastMessage` and
+  `otherMembers` besides what it answered before. The SDK's `createGroup` puts the reply straight into its inbox,
+  where a new group had no members to name it by and its creator no admin role.
+- **Someone added to an existing group gets `conversation:created`**, as the SDK expects, so it appears in
+  their inbox at once instead of with the next message.
+- **`memberCount` and `currentMember` on `PATCH /chat/conversations/:id` and `POST /chat/conversations/direct`.**
+  The SDK replaces the open conversation with the reply, so a rename lost the admin's role and the count.
+- **`memberCount` on conversation previews** (the inbox, `/preview`, `conversation:created`). The SDK replaces
+  the open conversation with the preview when a message arrives, so a chat lost its member count.
+- **`conversation:deleted` reaches everyone who had access**, not only those with the chat open, and is sent
+  when a space with a chat is deleted. Until now the chat stayed in the inbox until a refresh.
+- **Reporting a chat message through `POST /reports`** (`targetType: "message"`), which the SDK's
+  `useCreateReport` sends and the server refused. The report carries the space of the space's chat it came
+  from, so its moderators get it. Reporting the same message again returns the open report.
+- **`PATCH /spaces/:id/chat/reports/:reportId`**, the route the SDK's `useHandleSpaceChatReport` calls:
+  a space's moderators remove the message, ban its author from the space, or dismiss. A moderator sees the
+  reported message in full even after its author deleted it.
+- **A chat report keeps the words that were reported** (migration `0071`), so editing or deleting the message
+  no longer hides them from the moderator, who also sees what became of it (`snapshot`, `targetState`). The
+  admin app's review dialog shows them. Existing reports get the message as it is at the upgrade,
+  and those from a space's chat its space, so its moderators see them too. **Client impact:**
+  the new columns are closed to a reporter reading their own report directly (RLS), so `select *` on `reports` now
+  fails with permission denied; list the columns.
+- **Chat messages carry `user`, `quotedMessage` and `parentMessage`** in the list, send and edit responses, the
+  `message:created` event and the inbox's `lastMessage`, as the SDK's `ChatMessage` requires. Until now no
+  message had an author's name or avatar, and your own lost its name once the server confirmed it.
+- **`oldestCreatedAt` / `newestCreatedAt` on the message list**, the cursors the SDK's
+  `useFetchManyChatMessagesWrapper` pages with; its `loadMore` did nothing without them.
+- **`member:joined` when someone opens a space's chat** for the first time or after leaving, so open rosters
+  update. It carries `user` and never the person's mute state (nor does it when a member is added).
+- **`GET /spaces/:id/conversation`** — the path the SDK's `useFetchSpaceConversation` calls; without it a
+  space's chat never opened. `GET /chat/spaces/:id/conversation` stays for older clients, and both
+  run the same handler (`lib/space-conversation.ts`).
+
+### Security
+- **Secure chat refuses a token minted for another project**, on every REST route and at the `/secure` handshake
+  (`401 auth/unauthorized`, `unauthorized`), as the API does. On a deployment with several projects, someone signed in to one
+  who knew a user's id in another could list their devices, use up their one-time keys and start a conversation
+  with them. Clients that use a project's own tokens are not affected; an unknown path under
+  `/v7/:projectId` is now `401` instead of `404` without a valid token.
+- **Secure chat checks who a conversation names.** Creating one and adding a member took any user id and any Welcome
+  target, so a signed-in account could push a Welcome to a device in another project if it knew the device's id, and
+  could learn whether an id exists. Each user must be an account of the project, and each target device must belong to someone being
+  added: otherwise `404 secure-chat/recipient-not-found`, and nothing is stored or sent.
+- **Secure chat relays typing only from a member of the conversation who has joined its room.** Anyone signed in
+  who knew a conversation's id could show themselves typing in it.
+- **A deleted chat message no longer leaves its words behind elsewhere.** Its mentions and metadata were still
+  served after a soft delete; a direct database read by a member (RLS) returned the whole row, and its author
+  the addresses of its files; its search embedding, and its text while queued for one, stayed. Migration
+  `0073` closes the reads and removes what earlier deletes left.
+- **A moderator-removed chat message can no longer be read directly from the database by a member** (RLS,
+  migration `0074`), nor its files' addresses by its author. The API already left it out.
+- **Other people no longer see that you muted a conversation.** `mutedUntil` / `mutedForever` were on every row
+  of `GET /chat/conversations/:id/members`, so any member could see who had muted it. They are now only on your
+  own row. Migration `0072` closes the same read over RLS. **Client impact:** both fields are absent, not
+  null, on other members. Reading the table directly, `select *` on `conversation_members` and reading your
+  own mute now fail with a permission error; list the columns, and take your mute from the API.
+- **A chat message can be reported only by someone who can see it.** The conversation route stored whatever
+  message id it was given, so a member of any conversation could report another's messages.
+- **Nobody sees a report about their own chat message.** A space moderator or project admin whose message was
+  reported would have been shown who reported it, and could have closed the report. The same holds for a
+  steward and a case opened from the report, and after the message or its whole chat is deleted.
+- **A chat message id works only inside its own conversation.** The reaction toggle, `parentMessageId` and
+  `quotedMessageId` took any message's id, so from a group of their own someone banned from a space could
+  react to its messages, read their reaction counts back and raise their reply counts. A reaction is now
+  `404 chat/message-not-found`, a parent or quote `400 chat/invalid-parent` / `chat/invalid-quote`; a
+  moderator-removed message is refused the same way, and links stored earlier are not followed.
+- **`PATCH /reports/:id/resolve` with `removed` removes a reported chat message**, and closes every open report
+  of it. It closed the one report and left the message up. When the message is gone it is
+  `404 chat/message-not-found` and the report stays open to be dismissed, as on the space route, instead of a
+  success that records an action nobody took. `approved` keeps the message and dismisses.
+- **Escalating a steward case about a chat message closes every open report of it.** The message was removed but
+  other people's reports stayed open. Reports about the steward's own message stay open for someone else.
+- **A moderator-removed message no longer shows as the inbox's `lastMessage`.**
+- **A deleted or removed chat message can't be edited** (`400 chat/message-deleted` / `chat/message-removed`).
+  The edit was broadcast, which put words back on it for everyone in the room.
+- **A space's chat is open only to the people in the space.** Leaving, being removed or being banned never
+  touched the chat: the person kept reading, posting and receiving live messages and pushes. All three
+  now end it at once (their chat row goes inactive, `member:left` goes to the room and to them, and their
+  open sockets leave the room), and every chat route, the socket's room join, the inbox, unread
+  counts, live events, push and message search check the space membership too, so rows left over from
+  before this release grant nothing. Deleting a space closes its chat. A duplicate detached by
+  migration `0068` is open to nobody. Migration `0069` applies the rule to `match_content` and the RLS
+  self-access policies. Rejoining and opening the chat restores access.
+- **Admin rights in a space's chat come from the space.** Whoever opened the chat first was its creator and
+  could delete it, and a demoted space admin kept admin rights in it. Update, delete, and adding and
+  removing people now need the space's owner or an admin.
+  **Client impact:** only people in the space can be added to its chat (`403 chat/space-not-member`), and
+  changing a role there is `400 chat/space-role`; change it in the space.
+- **Leaving or being removed from any conversation takes open devices out of its live room**, including
+  mediation channels closed with `lock-leave`. They kept receiving events until they reconnected.
+- **An upper-case user id no longer gets past the ban rules.** `PATCH /spaces/:id/members/:memberId/ban`
+  compared the id as text, so the space's owner, or yourself, could be banned by writing it in capitals.
+- **Files can be attached only to your own chat message.** `POST /storage` and `/storage/images` took any
+  `chatMessageId`, so any account that knew a message's id (someone banned from the space, for one)
+  could add an image everyone in the chat then saw. The message must now be the caller's own, in a
+  conversation they still have access to: `403 storage/message-not-yours`. No SDK upload hook sends it.
+- **Realtime checks two things it did not.** Typing is relayed only from a socket that was let into the
+  conversation, and a token minted for another project is refused at the handshake, as REST does.
+- **Nobody can plant a space's chat any more.** `POST /chat/conversations` accepted `type: "space"` with
+  any `spaceId` and no membership check, so any account could create a space's conversation first and
+  be its admin. The type is now refused (`400`); a space's conversation comes only from opening it,
+  which requires an active membership. A conversation planted before this, if it is the space's only one, is not detected and
+  stays the space's chat; whoever planted it has no rights in it unless the space gives them.
+
+### Fixed
+- **A message sent while its chat was being deleted is no longer announced.** Its words could still go out in
+  `message:created` and the webhook, with a push. Now nothing goes out and the sender gets
+  `404 chat/conversation-not-found`; it was a `500` when the chat was gone before the message was stored.
+- **A request refused because its chat was just deleted gets the missing chat's `404`.** A member could be told
+  `403 chat/not-a-member`, a reply `400 chat/invalid-parent`, and adding someone succeeded. A report gets
+  `404 chat/message-not-found`.
+- **Two people opening their direct chat at the same moment get the same one.** Each could create their own, and
+  their messages then split across the two. A pair that already has two keeps both; opening it answers the older.
+- **Deleting a chat removes the search embeddings of its messages, and their text queued for one.** They stayed behind.
+- **A server failure while a socket connects no longer strands the client.** A database or Redis error in the
+  handshake was answered `unauthorized`, on which the socket client gives up, so someone with a valid token got no
+  live events until it rotated (up to 30 minutes). The server now closes the connection after 2 to 5 seconds and
+  the client reconnects by itself; it is never let in unchecked. A bad token and a suspension are refused as
+  before.
+- **Reacting to a chat message no longer drops your own highlight.** The toggle answered only
+  `reactionCounts`; it now also answers `userReactions` and `delta`, which the SDK reads. Two toggles at
+  once no longer fail or leave the counts wrong. **Client impact:** adding a reaction takes exactly one
+  visible character, at most 10 code points (`400 chat/invalid-emoji`). Older, longer ones can be taken back.
+- **A reply to a reply is refused** (`400 chat/invalid-parent`). Threads are one level deep in the SDK, so such a
+  message was counted on the reply and never shown in the thread. Ones already stored stay readable.
+- **An edit can't leave a chat message empty** (`400 chat/empty-message`): no content, gif or file.
+- **Editing a chat message keeps its files, author and your reactions** in the response, which the SDK stores
+  as the whole message.
+- **Sending a chat message with `parentMessageId: null` or `quotedMessageId: null` works**; it was a `400`.
+- **A multipart chat send follows the same rules as a JSON one** (content length, id format, mentions and
+  metadata shape). Broken JSON in a field is a `400` instead of being dropped, a malformed id a `400`
+  instead of a `500`.
+
 ## [0.24.2] - 2026-12-30
 
 ### Added

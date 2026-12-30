@@ -78,6 +78,16 @@ async function parse<T>(res: Response): Promise<T> {
 }
 
 export async function api<T = unknown>(path: string, opts: ApiOptions = {}): Promise<T> {
+  return parse<T>(await request(path, opts));
+}
+
+/** The same call for a route that answers with a file. */
+export async function apiBlob(path: string, opts: ApiOptions = {}): Promise<Blob> {
+  const res = await request(path, opts);
+  return res.ok ? res.blob() : parse<never>(res);
+}
+
+async function request(path: string, opts: ApiOptions): Promise<Response> {
   const { method = "GET", body, query, auth = true, base, signal } = opts;
   const session = getSession();
   const projectId = opts.projectId ?? session?.projectId ?? ENV_PROJECT_ID;
@@ -106,5 +116,5 @@ export async function api<T = unknown>(path: string, opts: ApiOptions = {}): Pro
     }
   }
 
-  return parse<T>(res);
+  return res;
 }

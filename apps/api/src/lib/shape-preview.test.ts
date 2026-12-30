@@ -39,19 +39,31 @@ describe("pickOtherMembers", () => {
 });
 
 describe("shapeConversationPreview", () => {
-  it("includes unreadCount, otherMembers, and a truncated lastMessage", () => {
+  it("includes unreadCount, memberCount, otherMembers, and a truncated lastMessage", () => {
     const preview = shapeConversationPreview(convoRow, {
       unreadCount: 3,
+      memberCount: 2,
       lastMessage: { content: "y".repeat(150) },
       otherMembers: [{ id: "u2", name: "Bo", username: "bo", avatar: null }],
     }) as any;
     expect(preview.id).toBe("c1");
     expect(preview.unreadCount).toBe(3);
+    expect(preview.memberCount).toBe(2);
     expect(preview.otherMembers).toEqual([{ id: "u2", name: "Bo", username: "bo", avatar: null }]);
     expect((preview.lastMessage.content as string).length).toBe(100);
   });
+  it("cuts the lastMessage's quote and parent too, without their files, and leaves the source alone", () => {
+    const linked = () => ({ id: "q", content: "z".repeat(150), files: [{ id: "f" }], user: { id: "u2" } });
+    const lastMessage = { content: "short", files: [{ id: "own" }], quotedMessage: linked(), parentMessage: linked() };
+    const preview = shapeConversationPreview(convoRow, { unreadCount: 0, memberCount: 1, lastMessage, otherMembers: [] }) as any;
+    for (const key of ["quotedMessage", "parentMessage"]) {
+      expect(preview.lastMessage[key]).toEqual({ id: "q", content: "z".repeat(100), user: { id: "u2" } });
+    }
+    expect(preview.lastMessage.files).toEqual([{ id: "own" }]);
+    expect(lastMessage.quotedMessage).toEqual(linked());
+  });
   it("allows a null lastMessage (brand-new conversation)", () => {
-    const preview = shapeConversationPreview(convoRow, { unreadCount: 0, lastMessage: null, otherMembers: [] }) as any;
+    const preview = shapeConversationPreview(convoRow, { unreadCount: 0, memberCount: 1, lastMessage: null, otherMembers: [] }) as any;
     expect(preview.lastMessage).toBeNull();
     expect(preview.unreadCount).toBe(0);
   });

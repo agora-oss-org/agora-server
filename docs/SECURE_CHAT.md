@@ -289,7 +289,8 @@ secure — it exists to exercise the relay.
 Base path `/v7/:projectId/secure-chat` — **unchanged by the service split** (same paths, methods, and
 request/response shapes); the reverse proxy simply routes this prefix to `@agora/secure-chat` instead
 of `@agora/api`. The service reuses the shared project resolver, auth, and middleware from `@agora/core`.
-**Every endpoint is `requireAuth`**, and every authed request runs the suspension check
+**Every endpoint is `requireAuth`** behind the API's `authWall`, so a token minted for another project is
+`401 auth/unauthorized`. Every authed request runs the suspension check
 ([§17](#17-suspension-enforcement-fail-closed)). Every query is scoped to `c.var.projectId`. Errors use
 the standard `{ error, code, field? }` envelope with `secure-chat/*` codes.
 
@@ -328,7 +329,7 @@ device's realtime room.
 
 | Method & path | Body | Returns | Notes |
 |---|---|---|---|
-| `POST /conversations` | `createSecureConversationSchema` `{ type, mlsGroupId, spaceId?, name?, memberUserIds[], welcomes[] }` | `201` `SecureConversationModel` | Client has already run `createGroup` locally. Channels require `spaceId` + space membership; non-channels reject `spaceId`. Creator → `admin`. Welcomes queued **targeted** to each device; duplicate `mls_group_id` → `409 secure-chat/duplicate-group`. One transaction. |
+| `POST /conversations` | `createSecureConversationSchema` `{ type, mlsGroupId, spaceId?, name?, memberUserIds[], welcomes[] }` | `201` `SecureConversationModel` | Client has already run `createGroup` locally. Channels require `spaceId` + space membership; non-channels reject `spaceId`. Creator → `admin`. Welcomes queued **targeted** to each device; duplicate `mls_group_id` → `409 secure-chat/duplicate-group`. Every member must be an account of the project and every Welcome's device belong to one of them (the creator included), else `404 secure-chat/recipient-not-found` and nothing is stored. One transaction. |
 | `GET /conversations` | `limit`, `cursor` (ISO of `COALESCE(lastMessageAt, createdAt)`) | `{ conversations, hasMore }` | Caller's active conversations, ciphertext-free metadata + `memberCount` + `unreadCount` + `currentMember`. |
 | `GET /conversations/:id` | — | `SecureConversationModel` | Member-gated; includes `memberCount` + `currentMember`. |
 | `POST /conversations/:id/read` | — | `{ success }` | Sets the member's `last_read_at`. |
@@ -337,7 +338,7 @@ device's realtime room.
 
 | Method & path | Body | Returns | Notes |
 |---|---|---|---|
-| `POST /conversations/:id/members` | `addSecureMemberSchema` `{ userId, commit, welcomes[] }` | `201` `SecureConversationMemberModel` | **Admin only.** Optimistic epoch bump (see §11); upserts the member; queues the **broadcast Commit** + **targeted Welcome(s)**; fans out. |
+| `POST /conversations/:id/members` | `addSecureMemberSchema` `{ userId, commit, welcomes[] }` | `201` `SecureConversationMemberModel` | **Admin only.** Optimistic epoch bump (see §11); upserts the member; queues the **broadcast Commit** + **targeted Welcome(s)**; fans out. `userId` must be an account of the project and every Welcome's device theirs, else `404 secure-chat/recipient-not-found`. |
 | `DELETE /conversations/:id/members/:userId` | `removeSecureMemberSchema` `{ commit }` | `{ success, epoch }` | **Admin** (or self-leave). Optimistic epoch bump; deactivates the member; queues the broadcast Commit. |
 
 ### Messages
@@ -357,7 +358,7 @@ device's realtime room.
 
 ### Error codes
 
-`device-not-found`, `user-not-found` / `missing-user`, `invalid-key`, `key-package-too-large`,
+`device-not-found`, `recipient-not-found` (404), `user-not-found` / `missing-user`, `invalid-key`, `key-package-too-large`,
 `key-packages-exhausted` (409), `conversation-not-found`, `duplicate-group` (409),
 `channel-needs-space`, `space-only-channel`, `space-not-found`, `space-not-member` (403),
 `not-a-member` (403), `not-admin` (403), `device-mismatch` (403), `epoch-conflict` (409),
@@ -398,6 +399,10 @@ its socket.io server uses a **distinct engine.io path `/secure-socket/`** instea
 `secure:message` (`SecureMessageModel`), `secure:handshake` (broadcast Commit/Proposal),
 `secure:welcome` (targeted, to the device room), `secure:member:joined` / `secure:member:left`
 (metadata signals), `secure:key-packages-low`, and optional `secure:typing:start|stop`.
+
+**Typing:** a client must send `join:secure-conversation` before `secure:typing:start|stop`. Typing from a socket that
+is not in the room, or from someone who is no longer a member, is dropped without an answer. What is relayed keeps the
+order it was sent in.
 
 REST handlers fan out via `emitToSecureConversation(convId, event, payload)` and
 `emitToSecureDevice(deviceId, event, payload)` after writing. **Realtime is a notification
@@ -528,7 +533,11 @@ See [`CHAT_TODO.md`](../CHAT_TODO.md) for the live checklist.
 6. **`secure_handshake_receipts`** (per-device ack table) was intentionally left out — Phase 1 is
    cursor-only. Add it only if server-side handshake GC needs it.
 7. **Cross-tenant isolation.** Every secure table carries `project_id` (cascade FK); every query filters
-   on `c.var.projectId`. Any new endpoint must keep that scoping (especially cross-user device reads).
+   on `c.var.projectId`. Any new endpoint must keep that scoping (especially cross-user device reads). A token
+   works only on the project it was minted for (its `pid` claim), over REST (`authWall`) and at the socket
+   handshake; both use `tokenIsForProject` (`@agora/core`). A token without the claim, minted before it existed,
+   passes until it expires. The members and Welcome targets a client names are checked against the project too
+   (`assertRecipients`); a new route that takes a user or device id must do the same.
 
 ---
 

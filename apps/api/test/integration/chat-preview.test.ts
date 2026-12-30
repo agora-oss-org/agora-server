@@ -1,8 +1,5 @@
 // apps/api/test/integration/chat-preview.test.ts
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
-import { eq } from "drizzle-orm";
-import { getDb } from "../../src/db/index.js";
-import { conversations, conversationMembers } from "../../src/db/schema/index.js";
 import { api, createProject, createUser, deleteProject, base } from "./helpers.js";
 
 describe("chat conversation preview (integration)", () => {
@@ -45,13 +42,14 @@ describe("chat conversation preview (integration)", () => {
   });
 
   it("otherMembers is empty for a space conversation", async () => {
-    // Insert a space-type conversation directly + add bob as a member (bypassing the space plumbing).
-    const [sc] = await getDb().insert(conversations).values({ projectId, type: "space", createdById: bob.id }).returning();
-    await getDb().insert(conversationMembers).values({ projectId, conversationId: sc!.id, userId: bob.id, role: "member" });
-    const res = await api("GET", `${B}/chat/conversations/${sc!.id}/preview`, { token: bob.token });
+    // A real space with two people in its chat, so an empty list is the rule and not an empty room.
+    const space = await api("POST", `${B}/spaces`, { token: bob.token, body: { name: "Space" } });
+    await api("POST", `${B}/spaces/${space.body.id}/join`, { token: carol.token });
+    await api("GET", `${B}/spaces/${space.body.id}/conversation`, { token: carol.token });
+    const { body: sc } = await api("GET", `${B}/spaces/${space.body.id}/conversation`, { token: bob.token });
+    const res = await api("GET", `${B}/chat/conversations/${sc.id}/preview`, { token: bob.token });
     expect(res.status).toBe(200);
     expect(res.body.otherMembers).toEqual([]);
-    await getDb().delete(conversations).where(eq(conversations.id, sc!.id));
   });
 
   it("a non-member gets 403 on /preview", async () => {

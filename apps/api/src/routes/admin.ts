@@ -3,7 +3,7 @@
 // (live SQL counts) + "App metering" (api_usage, request-metering middleware) in one round trip.
 // Also serves GET /admin/config — the operator-only, secret-redacted running configuration.
 import { Hono } from "hono";
-import { and, eq, or, count, sum, isNull, inArray, sql } from "drizzle-orm";
+import { and, eq, count, sum, isNull, inArray, sql } from "drizzle-orm";
 import type { Variables } from "../http/context.js";
 import { Errors } from "../http/errors.js";
 import { requireAuth } from "../middleware/auth.js";
@@ -27,24 +27,11 @@ import { getServerResources } from "../lib/server-resources.js";
 import { loadUsers, shapeEntity } from "../lib/shape.js";
 import { getDb } from "../db/index.js";
 import {
-  profiles, reports, spaces, spaceMembers, entities, comments, files, apiUsage, communityStatsHourly,
+  profiles, reports, spaces, entities, comments, files, apiUsage, communityStatsHourly,
 } from "../db/schema/index.js";
+import { moderatedSpaceIds, notAboutOwnMessage } from "../lib/reports.js";
 import { isProjectAdmin, requireProjectAdmin, assertSettingsWritable } from "../lib/project-roles.js";
 import { adminSecurityRoutes } from "./admin-security.js";
-
-// Spaces where the user is an active admin/moderator (their moderation scope when not an operator).
-async function moderatedSpaceIds(projectId: string, userId: string): Promise<string[]> {
-  const rows = await getDb()
-    .select({ spaceId: spaceMembers.spaceId })
-    .from(spaceMembers)
-    .innerJoin(spaces, eq(spaces.id, spaceMembers.spaceId))
-    .where(and(
-      eq(spaces.projectId, projectId),
-      eq(spaceMembers.userId, userId),
-      or(eq(spaceMembers.role, "admin"), eq(spaceMembers.role, "moderator")),
-    ));
-  return rows.map((r) => r.spaceId);
-}
 
 export const adminRoutes = new Hono<{ Variables: Variables }>()
   // /admin/security/* — the signal-ledger read API (own, stricter gate: requireLedgerReader).
@@ -64,6 +51,7 @@ export const adminRoutes = new Hono<{ Variables: Variables }>()
     const openReportsWhere = and(
       eq(reports.projectId, projectId),
       isNull(reports.resolvedAt),
+      notAboutOwnMessage(userId), // as in the queue, which this counts
       ...(spaceScope ? [spaceScope.length ? inArray(reports.spaceId, spaceScope) : sql`false`] : []),
     );
 

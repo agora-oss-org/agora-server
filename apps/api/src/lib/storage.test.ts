@@ -1,5 +1,6 @@
-import { describe, expect, it } from "vitest";
-import { inferFileType, assertUploadSize } from "./storage.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { inferFileType, assertUploadSize, storedExtension, uploadBytes } from "./storage.js";
+import { setStorageForTest } from "./storage/index.js";
 
 describe("inferFileType", () => {
   it("returns 'other' for a missing mime type", () => {
@@ -51,5 +52,29 @@ describe("assertUploadSize", () => {
     expect(() => assertUploadSize({ size: 26_214_401 })).toThrowError(
       expect.objectContaining({ status: 413, code: "storage/file-too-large" }),
     );
+  });
+});
+
+describe("storedExtension", () => {
+  it("keeps a known extension, in lower case", () => {
+    expect(["a.pdf", "Holiday.v2.JPG", ".txt"].map(storedExtension)).toEqual([".pdf", ".jpg", ".txt"]);
+  });
+  it("gives none for anything else", () => {
+    for (const name of ["", "txt", "a.", "notes v1.2 #3", "x.txt?y", "x.txt#", "x.t%20xt", "x./../../y", "x.exe", "x.txt/", "x.constructor", "x.é"]) {
+      expect(storedExtension(name)).toBe("");
+    }
+  });
+});
+
+describe("uploadBytes", () => {
+  afterEach(() => setStorageForTest(null));
+  it("stores under a key every store reads as it is, and refuses any other", async () => {
+    const put = vi.fn(async (key: string) => key);
+    setStorageForTest({ put, publicUrl: (k) => k, move: async () => true, get: async () => null, remove: async () => {} });
+    for (const key of ["p/files/3a-1", "p/files/3a-1.txt", "p/a/b_c/3a/v1.webp"]) expect(await uploadBytes(key, new Uint8Array(), "text/plain")).toBe(key);
+    for (const key of ["", "f", "/p/f", "p/f.txt?y", "p/f #3", "p/../f", "p/./f", "p//f", "p/f.a.b", "p/f%20", "p/é", "p/f.txt\n"]) {
+      await expect(uploadBytes(key, new Uint8Array(), "text/plain")).rejects.toThrow(/^refusing an unsafe storage key$/);
+    }
+    expect(put).toHaveBeenCalledTimes(3);
   });
 });

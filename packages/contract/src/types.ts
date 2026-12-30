@@ -144,6 +144,65 @@ export interface Report {
   reporter?: UserSummary | null; // the flagger (who filed the report)
 }
 
+export type ReportStatus = "pending" | "on-hold" | "escalated" | "dismissed" | "actioned";
+
+export interface ReportUserReport {
+  id: string;
+  userId: string | null; // null once the reporter's account is gone
+  reason: string;
+  details: string | null;
+  createdAt: string;
+  // The message as it was when this person reported it. Null for entities and comments.
+  snapshot: ReportSnapshot | null;
+}
+
+// A file of a reported chat message. It has no address: GET /reports/:reportId/files/:id gives its bytes, to
+// whoever may see the report.
+export interface ReportedFile {
+  id: string;
+  type: string; // image | video | document | other
+  mimeType: string | null;
+  size: number; // bytes
+  width: number | null; // images only
+  height: number | null;
+}
+
+export interface ReportSnapshot {
+  content: string | null;
+  gif: unknown;
+  takenAt: string;
+}
+
+// What became of a reported message. `content` / `gif` are its words now (an author's delete keeps them),
+// null when it is gone. `deleted` may predate the report: a deleted message can still be reported.
+export interface ReportTargetState {
+  edited: boolean;
+  deleted: boolean; // by its author
+  removed: boolean; // by a moderator
+  gone: boolean; // the message no longer exists; only the snapshot is left
+  content: string | null;
+  gif: unknown;
+}
+
+// An item of GET /reports/moderated: everything people reported about one target that was still open
+// together, or was handled together. Extends Report (its first report) for clients of the older shape.
+// Only for those handling reports: `userReports` names the reporters.
+export interface ModeratedReport extends Report {
+  reporterCount: number;
+  userReports: ReportUserReport[];
+  status: ReportStatus;
+  actionTaken: string | null;
+  // The reported message, even when its author has deleted it, with `content` and `gif` as they were when
+  // first reported. Null for entities and comments, which have their own reads, and when it is gone.
+  target: Record<string, unknown> | null;
+  targetState: ReportTargetState | null; // null for entities and comments
+  files: ReportedFile[]; // the reported message's, also when it was deleted or removed; [] otherwise, and for a settings-read-only login
+  snapshot: ReportSnapshot | null; // the first report's; later reporters' are in `userReports`
+  space: Record<string, unknown> | null;
+  updatedAt: string;
+  deletedAt: string | null;
+}
+
 // Auth identity attached to a request (set by middleware, returned in some payloads).
 export interface AuthContext {
   userId: string; // Agora profile id
@@ -154,7 +213,7 @@ export interface AuthContext {
   isProjectAdmin: boolean; // per-project admin (DB grant) — within-project moderation/config
   isSteward: boolean; // conflict-resolution steward (DB grant) — gates the Steward routes/tab
   // Agora extension: true when this identity is a settings-read-only principal (env allowlist,
-  // OPERATOR_RO_EMAILS) — blocked from settings saves, role grants/revokes and signal-ledger reads (the demo login).
+  // OPERATOR_RO_EMAILS) — blocked from settings saves, role grants/revokes, signal-ledger reads and reported messages' files (the demo login).
   settingsReadonly: boolean;
 }
 

@@ -130,6 +130,46 @@ holds:
   disk can read it" (not intended).
 - **Deletion must mean gone — derived data included.** Deleting a post should not leave its embedding,
   its graph edges, its moderation row, or its counts behind.
+- **The deliberate exception: a deleted standard chat message is hidden, not erased.** Deleting one takes it
+  from every member at once, its author included: no chat route, event, search or direct database read
+  returns its words, mentions, metadata or files. But the row and its words are **kept for moderation review**,
+  so that someone who writes something abusive can't make it unreviewable by deleting it. This holds whatever
+  `CONTENT_DELETE_MODE` says. It is kept for **exactly as long as a message that was not deleted**: there is no
+  separate retention rule, and whatever later removes old messages removes deleted ones with them. Who can
+  still read it: if it was in a space's chat and someone reports it, that space's moderators (its owner
+  included) and the project admins, in `GET /reports/moderated`. For a direct or group message no API view
+  shows the words, reported or not: only someone who can read the database can.
+  **Its files leave their address.** Stored files are public to anyone who has the address, so when a message is
+  deleted, or removed by a moderator, or its whole chat or space is deleted, each file moves to a new, random address that
+  no route or event ever tells anyone, moderators included; only someone who can read the database or the storage
+  finds it. **Whoever handles a report on the message can still see the files**, as they can its words: in a space's
+  chat its moderators (its owner included) and the project admins, never the person reported, nor the reporter or any
+  other member who doesn't moderate there. The API reads each file for them after that check
+  (`GET /reports/:id/files/:fileId`) and never gives them the address, but they can save what they see. A settings-read-only
+  login (`OPERATOR_RO_EMAILS`, the shared demo one) can't open them, though it reads the reported words. Agora does not record who opened a file. This lasts as
+  long as the report is kept, handled or not. The files of a direct or group message are shown to nobody. This happens moments after the delete, not in the same instant. Its limits:
+  - A move that fails, or that a restart cuts short, is tried again **only if the `cron` service, or a schedule of your
+    own, runs the sweep**. Without it the file stays at its old address.
+  - It can't reach a copy that exists already. A CDN or a browser cache may go on serving the old address for a while,
+    whoever opened the file may have saved it, and a storage bucket with **versioning** keeps the old version.
+  - A file the storage doesn't have, because it was lost or is in a storage service you no longer use, can't be moved.
+    In the second case its old address may still open. It is marked for the operator (`docs/SECURITY.md`).
+  - A file is one object. One that was also attached to a post, a comment, a space or an event moves all the same,
+    and **is gone from there too**. New uploads for a chat message can't be attached to anything else.
+
+  Tell your members all this. Secure chat is not affected: there the server never had the words.
+- **Deleting a whole standard chat hides it too, and erases nothing.** The creator of a direct or group chat may
+  do it (`DELETE /chat/conversations/:id`), and a space's owner and admins for its chat. From then on it is open
+  to nobody, project admins included, and answers as if it had never existed; no route brings it back. Its
+  messages, reactions, member list and files **stay in the database and in storage**, for as long as any other
+  message, whatever `CONTENT_DELETE_MODE` says; the files move to a new address, as above. A message
+  reported before the deletion can still be reviewed, its files included, by those named above; nobody can file a new report,
+  so everything else in it is readable only in the database. Its search embeddings and queued text are removed.
+  A space, or the same two people, can start a new chat, which has nothing of the old one. Deleting a **space** closes
+  its chat in the same way and moves the chat's files as well. Tell your members.
+- **What is not kept.** Editing a message overwrites its words; no history is kept, but a report filed before the
+  edit keeps the old ones. **The words as they were when reported are kept with the report**, for as long as the
+  report is kept, and nothing deletes a report after a time. They outlive the message and its author's account.
 
 ---
 
@@ -145,7 +185,9 @@ square can be" goes from aspiration to defensible fact.
 - [ ] **Retention limits + true deletion of derived data.** *Verified gap:* the primary content row is
       handled — `CONTENT_DELETE_MODE` now defaults to **`hard`**, so by default deleting an
       entity/comment truly `DELETE`s the row, FK-cascades its dependents, and removes its uploaded media
-      from storage (`soft` keeps the recoverable `deletedAt` tombstone). But the **derived stores still
+      from storage (`soft` keeps the recoverable `deletedAt` tombstone). A deleted standard chat message, or whole
+      chat, is kept on purpose ([§5](#5-what-as-private-as-possible-means-beyond-the-floors)), and its embeddings
+      and queued text are removed. But for the rest the **derived stores still
       orphan**: `content_embeddings` and `moderation_analyses` have **no FK to the content row** (only to
       `projects`/`spaces`) and the delete handlers don't touch them, and **Neo4j graph edges get no
       cleanup** on content/account deletion — so a hard delete removes the plaintext row while its
@@ -193,6 +235,9 @@ square can be" goes from aspiration to defensible fact.
 > a community square's operator must be able to read content to moderate, rank, and search it. We meet
 > Signal's bar exactly where Signal sets it (chat), and we're honest about the square being a different,
 > operator-trusted surface.
+
+**"Chat" above means secure chat.** Standard chat is part of the square: the operator can read it, and a
+message or a whole chat deleted there is hidden from members but kept for moderation review.
 
 "Signal w/ community" is the banner. **This table is the fine print.** Keep them both true.
 

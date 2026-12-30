@@ -121,8 +121,22 @@ describe("shapeChatMessage", () => {
     expect(m.userReactions).toEqual(["🔥"]);
   });
 
-  it("blanks content/gif when user-deleted", () => {
-    const m = shapeChatMessage({ ...base, userDeletedAt: D });
+  it("carries user, quotedMessage and parentMessage when passed, null included, and omits them otherwise", () => {
+    const quotedMessage = shapeChatMessage(base, { user: null });
+    const m = shapeChatMessage(base, { user: { id: "u1" } as any, quotedMessage, parentMessage: null });
+    expect(m).toMatchObject({ user: { id: "u1" }, quotedMessage: { id: "msg1", user: null }, parentMessage: null });
+    for (const k of ["user", "quotedMessage", "parentMessage"]) expect(shapeChatMessage(base)).not.toHaveProperty(k);
+    expect(quotedMessage).not.toHaveProperty("quotedMessage"); // one level deep
+  });
+
+  it("blanks everything its author said when user-deleted, except in the report view", () => {
+    const row = { ...base, content: "words", mentions: [{ id: "u2" }], metadata: { k: "v" }, userDeletedAt: D };
+    const review = shapeChatMessage(row, { review: true, files: ["f"] });
+    expect(review).toMatchObject({ content: "words", mentions: [{ id: "u2" }], metadata: { k: "v" }, userDeletedAt: D.toISOString() });
+    expect(review).not.toHaveProperty("files"); // moved to an address nobody is told (lib/chat-files.ts)
+    const m = shapeChatMessage(row, { files: ["f"] });
+    expect(m).toMatchObject({ mentions: [], metadata: {}, reactionCounts: { "🔥": 2 } });
+    expect(m).not.toHaveProperty("files"); // the SDK's own delete leaves `files` undefined, not []
     expect(m.content).toBeNull();
     expect(m.gif).toBeNull();
     expect(m.userDeletedAt).toBe(iso);
