@@ -2,7 +2,8 @@
 // cascades, but no cascade can reach MinIO/Supabase Storage — so the delete handlers collect the files
 // rows FIRST (collectFileRows), hard-delete the parent row, then remove the objects asynchronously
 // (removeMediaAsync, best-effort). Soft mode never calls into this module: tombstoned content is
-// conceptually recoverable, so its media must survive. Nor does deleting a chat message, soft in either mode.
+// conceptually recoverable, so its media must survive. Nor does deleting a chat message, soft in either mode:
+// its files move to a new address instead (lib/chat-files.ts).
 import { and, eq, inArray, or, sql } from "drizzle-orm";
 import { getDb } from "../db/index.js";
 import { comments, files } from "../db/schema/index.js";

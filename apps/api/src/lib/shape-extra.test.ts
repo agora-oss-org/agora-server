@@ -132,7 +132,8 @@ describe("shapeChatMessage", () => {
   it("blanks everything its author said when user-deleted, except in the report view", () => {
     const row = { ...base, content: "words", mentions: [{ id: "u2" }], metadata: { k: "v" }, userDeletedAt: D };
     const review = shapeChatMessage(row, { review: true, files: ["f"] });
-    expect(review).toMatchObject({ content: "words", mentions: [{ id: "u2" }], metadata: { k: "v" }, files: ["f"], userDeletedAt: D.toISOString() });
+    expect(review).toMatchObject({ content: "words", mentions: [{ id: "u2" }], metadata: { k: "v" }, userDeletedAt: D.toISOString() });
+    expect(review).not.toHaveProperty("files"); // moved to an address nobody is told (lib/chat-files.ts)
     const m = shapeChatMessage(row, { files: ["f"] });
     expect(m).toMatchObject({ mentions: [], metadata: {}, reactionCounts: { "🔥": 2 } });
     expect(m).not.toHaveProperty("files"); // the SDK's own delete leaves `files` undefined, not []

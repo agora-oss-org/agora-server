@@ -6,6 +6,8 @@ import {
   PutObjectCommand,
   CreateBucketCommand,
   PutBucketPolicyCommand,
+  CopyObjectCommand,
+  DeleteObjectCommand,
   DeleteObjectsCommand,
 } from "@aws-sdk/client-s3";
 import { env } from "../env.js";
@@ -74,6 +76,20 @@ export class S3StorageProvider implements StorageProvider {
 
   publicUrl(key: string): string {
     return `${this.publicBase}/${key}`;
+  }
+
+  async move(from: string, to: string): Promise<boolean> {
+    try {
+      await this.client.send(new CopyObjectCommand({
+        Bucket: this.bucket, Key: to, CopySource: `${this.bucket}/${from.split("/").map(encodeURIComponent).join("/")}`,
+      }));
+    } catch (err) {
+      if ((err as { name?: string }).name === "NoSuchKey") return false;
+      throw err;
+    }
+    // Not remove(): the batch call answers success and lists what it could not delete in its body.
+    await this.client.send(new DeleteObjectCommand({ Bucket: this.bucket, Key: from }));
+    return true;
   }
 
   async remove(keys: string[]): Promise<void> {

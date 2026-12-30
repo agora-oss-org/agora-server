@@ -7,6 +7,7 @@ import { and, asc, eq, inArray, isNull, sql, type SQL } from "drizzle-orm";
 import { getDb } from "../db/index.js";
 import { chatMessages, chatMessageReactions, contentEmbeddings, conversationMembers, pendingEmbeddings } from "../db/schema/index.js";
 import { Errors } from "../http/errors.js";
+import { relocateHiddenFilesAsync } from "./chat-files.js";
 import { inLiveConversation } from "./conversation-access.js";
 import { excludeRemovedSql, shouldHide, type RemovedPolicy } from "./moderation-visibility.js";
 import { loadMessageFiles, loadUsers, shapeChatMessage } from "./shape.js";
@@ -38,14 +39,14 @@ export async function findMessage(projectId: string, conversationId: string, mes
 }
 
 /**
- * An author deletes their message. Always soft, whatever CONTENT_DELETE_MODE says: the row, its words and its
- * files stay so a moderator can review them, and the shaper serves none of it (shapeChatMessage). What was
- * derived from the words goes: the search embedding, and the text queued for one.
+ * An author deletes their message. Always soft, whatever CONTENT_DELETE_MODE says: the row and its words stay so a
+ * moderator can review them, and the shaper serves none of it (shapeChatMessage). What was derived from the words
+ * goes: the search embedding, and the text queued for one. The files are kept at a new address (lib/chat-files.ts).
  *
  * Answers when it was deleted, or null when it already was, which changes nothing.
  */
 export async function softDeleteMessage(projectId: string, messageId: string): Promise<Date | null> {
-  return getDb().transaction(async (tx) => {
+  const deletedAt = await getDb().transaction(async (tx) => {
     // The database's clock, as `created_at` has it: a report compares the two (lib/reports.ts).
     const [row] = await tx.update(chatMessages).set({ userDeletedAt: sql`now()` })
       .where(and(eq(chatMessages.projectId, projectId), eq(chatMessages.id, messageId), isNull(chatMessages.userDeletedAt)))
@@ -56,6 +57,8 @@ export async function softDeleteMessage(projectId: string, messageId: string): P
     }
     return row.at;
   });
+  if (deletedAt) relocateHiddenFilesAsync({ projectId, messageId });
+  return deletedAt;
 }
 
 /** WHERE condition for an unread message, the one behind both the inbox and the total badge: someone
@@ -107,7 +110,7 @@ async function loadUserReactions(messageIds: string[], userId: string): Promise<
  * not show it to this viewer: removed by a moderator, gone, in a deleted conversation (which only `review`
  * reads), or (an id stored before ids were checked) from another conversation.
  *
- * `review` keeps the content and files of the rows themselves when their author has deleted them. It is for the
+ * `review` keeps the content, but not the files, of the rows themselves when their author has deleted them. It is for the
  * report view alone (lib/reports.ts) and never reaches a quote or parent, which nobody reported.
  */
 export async function hydrateMessages(

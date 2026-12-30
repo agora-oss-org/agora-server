@@ -331,7 +331,8 @@ applied by the purge cron; recording itself has no off switch),
 scorer skips edge writes, `/social/*` endpoints return 503),
 `CONTENT_DELETE_MODE` (`hard` default — content deletes truly `DELETE` the row + cascade dependents +
 remove uploaded media from storage; `soft` tombstones; a standard chat message's delete is always soft,
-its words kept for moderation review and served only by `GET /reports/moderated`), and for **native** auth email links
+its words kept for moderation review and served only by `GET /reports/moderated`,
+its files moved to an address nobody is told), and for **native** auth email links
 `AUTH_EMAIL_LINK_ALLOWED_ORIGINS` (**required** — without it confirm/reset/resend fail closed with
 `503 auth/email-not-configured`; validates client `emailRedirectTo`) + `AUTH_EMAIL_LINK_BASE`
 (default `http://localhost:5173`; Supabase-brokered auth is unaffected),
@@ -402,7 +403,9 @@ separation / protection).
 per project per hour: flow counts + cumulative totals + leaderboard/top-post snapshots; re-derives a
 trailing 25h window each run so a missed run self-heals — `lib/community-stats.ts`; read back by the
 operator-only `GET /admin/community/overview` powering the admin **Community** dashboard),
-`/internal/cron/purge-security-ledger` (signal-ledger retention; daily in `apps/api/crontab`).
+`/internal/cron/purge-security-ledger` (signal-ledger retention; daily in `apps/api/crontab`),
+`/internal/cron/relocate-chat-files` (every 5 minutes: moves the stored files of deleted/removed chat messages and
+deleted chats that are still at their old public address — `lib/chat-files.ts`).
 Each also runs standalone via `scripts/*.mjs`. **Moderation write-back** (`app.ts`,
 `MODERATION_SERVICE_SECRET`-gated, 503 until set): `POST /internal/moderation/apply` lets the
 `services/scorer` service stamp `moderationStatus` + `moderatedByType="client"` on an entity/comment

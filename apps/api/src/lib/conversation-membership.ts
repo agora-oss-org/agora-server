@@ -3,6 +3,7 @@ import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { getDb, type Db } from "../db/index.js";
 import { chatMessages, contentEmbeddings, conversations, conversationMembers, pendingEmbeddings, profiles, spaces, spaceMembers } from "../db/schema/index.js";
 import { closeConversationRoom, emitConversationDeleted, emitMemberLeft, emitToConversation, evictFromConversation } from "../realtime/socket.js";
+import { relocateHiddenFilesAsync } from "./chat-files.js";
 import { conversationRecipientIds, type ConversationMemberRow } from "./conversation-access.js";
 import { shapeConversationMember, shapeUser } from "./shape.js";
 
@@ -85,9 +86,9 @@ function announceConversationDeleted(projectId: string, conversationId: string, 
 
 /**
  * Delete a conversation: nobody can open it again, and a new one can take its place. Always soft, whatever
- * CONTENT_DELETE_MODE says: its messages, reactions, members, files and reports stay as they are, so a
- * moderator can still review what was said. What was derived from the words goes, as when one message is
- * deleted (lib/chat-messages.ts). Deleting it again changes and announces nothing.
+ * CONTENT_DELETE_MODE says: its messages, reactions, members and reports stay as they are, so a moderator can
+ * still review what was said, and its files are kept at new addresses (lib/chat-files.ts). What was derived from
+ * the words goes, as when one message is deleted (lib/chat-messages.ts). Deleting it again changes and announces nothing.
  */
 export async function deleteConversation(projectId: string, conversationId: string): Promise<void> {
   const recipientIds = await getDb().transaction(async (tx) => {
@@ -106,7 +107,9 @@ export async function deleteConversation(projectId: string, conversationId: stri
     }
     return ids;
   });
-  if (recipientIds) announceConversationDeleted(projectId, conversationId, recipientIds);
+  if (!recipientIds) return;
+  announceConversationDeleted(projectId, conversationId, recipientIds);
+  relocateHiddenFilesAsync({ projectId, conversationId });
 }
 
 /** Before inserting a message, in the same transaction: false when the conversation is gone or deleted. Holds

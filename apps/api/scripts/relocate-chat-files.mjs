@@ -1,0 +1,16 @@
+// Cron-able sweep: move the stored files of deleted and removed chat messages, and of deleted chats, that are still at
+// their old address (lib/chat-files.ts). Standalone: needs DATABASE_URL and the storage settings, not a running
+// server. Run from apps/api/ via tsx (resolves the .js import to the TS source):
+//   npx tsx scripts/relocate-chat-files.mjs                 # up to 500 files
+//   npx tsx scripts/relocate-chat-files.mjs --limit 5000
+// (The same work runs via POST /internal/cron/relocate-chat-files when CRON_SECRET is set.)
+import "dotenv/config";
+import { relocateHiddenFiles } from "../src/lib/chat-files.js";
+
+const argv = process.argv.slice(2);
+const i = argv.indexOf("--limit");
+const limit = i !== -1 ? Math.max(1, Number(argv[i + 1]) || 500) : 500;
+
+const { moved, failed } = await relocateHiddenFiles(null, limit);
+console.log(`✓ hidden chat files: ${moved} moved, ${failed} failed`);
+process.exit(failed ? 1 : 0);

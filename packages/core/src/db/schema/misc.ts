@@ -65,6 +65,10 @@ export const files = pgTable("files", {
   position: integer("position").notNull().default(0),
   metadata: jsonb("metadata").notNull().default(sql`'{}'::jsonb`),
   image: jsonb("image"),
+  // Set only for the files of a hidden chat message (apps/api/src/lib/chat-files.ts): the move to a new address that
+  // is under way, old key -> new key, and when it was done. Never served.
+  relocation: jsonb("relocation"),
+  relocatedAt: timestamp("relocated_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 }, (t) => [
@@ -72,6 +76,7 @@ export const files = pgTable("files", {
   index("files_comment_idx").on(t.commentId),
   index("files_chat_idx").on(t.chatMessageId),
   index("files_event_idx").on(t.eventId),
+  index("files_chat_unmoved_idx").on(t.updatedAt).where(sql`${t.chatMessageId} is not null and ${t.relocatedAt} is null`),
 ]);
 
 export const appNotifications = pgTable("app_notifications", {

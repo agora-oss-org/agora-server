@@ -533,6 +533,13 @@
 			"when": 1798605783000,
 			"tag": "0075_soft_deleted_conversations",
 			"breakpoints": true
+		},
+		{
+			"idx": 76,
+			"version": "7",
+			"when": 1798605784000,
+			"tag": "0076_deleted_chat_files_move",
+			"breakpoints": true
 		}
 	]
 }

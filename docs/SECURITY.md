@@ -185,24 +185,34 @@ How Agora is *designed* to be secure — useful context for both operators and r
   only route that serves them, or a chat message's content after its author deleted it
   (`apps/api/src/lib/reports.ts`), and the RLS self-read of `reports` leaves those columns out (`0071`).
 - **A deleted chat message is hidden, not erased.** Standard chat only, whatever `CONTENT_DELETE_MODE` says: the
-  row, its words and its files are kept for moderation review, for as long as any other message
-  (`docs/PRIVACY-POSTURE.md` §5). `shapeChatMessage` blanks it for everyone, its author included; the search
+  row and its words are kept for moderation review, for as long as any other message
+  (`docs/PRIVACY-POSTURE.md` §5), and its files at a new address (next point). `shapeChatMessage` blanks it for everyone, its author included; the search
   embedding and queued text go with the delete; RLS hides the row and its file rows (`0073`), and those of a
   message a moderator removed (`0074`). It can still be reported by someone who has access now and joined
   before the delete: in a space's chat their current stay counts, which leaving, a ban or a join request
   restarts; in a group, someone removed and added back still counts as having been there. The reported words
   of a space's chat are shown to its moderators and project admins; those of a direct or group message in no
-  API view, only in the database. The stored files stay fetchable by anyone who already has their address.
-  Editing a message overwrites its words, with no history, but a report filed before the edit keeps the old ones.
+  API view, only in the database. Editing a message overwrites its words, with no history, but a report filed before the edit keeps the old ones.
+- **A hidden chat message's files move to an address nobody is told.** The bucket is public-read, so an address is a
+  file's only lock. When a message is deleted, removed by a moderator, or goes with its chat, every stored object of it
+  moves to a key of 256 random bits (`apps/api/src/lib/chat-files.ts`, `0076`). `loadMessageFiles` serves no file of
+  such a message to anyone, project admins and the report view included, from the moment it is hidden; keys are never
+  logged, and the store requests are left out of traces. The move runs after the delete has answered. What fails, or a
+  restart cuts short, is finished by `POST /internal/cron/relocate-chat-files`, every 5 minutes in `apps/api/crontab`:
+  **if you don't run the bundled `cron` service, schedule it or `apps/api/scripts/relocate-chat-files.mjs` yourself.**
+  Limits: a CDN, a browser or a reader may hold a copy; a store with object versioning keeps the old version; a file
+  also attached to a post, comment, space or event stays, because it is shown there; deleting a **space** hides its
+  chat but moves nothing. If the API logs that a file was not in storage, look whether it is in a store you no longer
+  configure: it is not moved there.
 - **A deleted standard chat is closed to everyone, not erased.** `DELETE /chat/conversations/:id` (the creator of a
   direct or group chat, or a space's owner or admin) sets `conversations.deleted_at` (`0075`) and keeps every row and
-  file. Every path then answers as for a conversation that does not exist, to project admins too: the access rule
+  file (at a new address). Every path then answers as for a conversation that does not exist, to project admins too: the access rule
   (`apps/api/src/lib/conversation-access.ts`) and its SQL twin `space_chat_open_to` refuse it, so the routes, the
   inbox, socket joins, live events, push, search and the RLS reads all do, and a send that was under way announces
   nothing. Any new query that reads `conversations` or `chat_messages` without that rule must leave deleted ones out
   itself (`isNull(conversations.deletedAt)`, `inLiveConversation()`). The one exception is `lib/reports.ts`: those
   handling a report filed before the deletion still see and act on the reported message. A new report is refused, no
-  route restores the chat, and the stored files stay fetchable by address.
+  route restores the chat, and its files move as above.
 - **Who muted a conversation is known only to them.** The shaper leaves mute state out unless it is told the
   viewer is the row's own user (`shapeConversationMember`), so events and rosters carry none, and the RLS
   roster read leaves the columns out (`0072`).

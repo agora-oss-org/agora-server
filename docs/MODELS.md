@@ -117,7 +117,8 @@ there is none and when the message list would not show it to this viewer: a mode
 null for everyone but project admins, one in a deleted conversation is null in the report view, and a deleted one has the same blanked shape as in the list.
 A message its author deleted has `userDeletedAt` set and `content` and `gif` null, `mentions` `[]`, `metadata`
 `{}` and no `files`, for everyone, its author included. The row keeps them all; only
-`GET /reports/moderated` serves them.
+`GET /reports/moderated` serves them, except `files`. A message its author deleted, one a moderator removed, and one in
+a deleted chat never have `files`, for any viewer: they have moved to an address nobody is told.
 `userReactions` is the viewer's own, and `[]` in socket events and webhooks. Built by
 `hydrateMessages` (`apps/api/src/lib/chat-messages.ts`) for the list, send, edit, `lastMessage` and the report
 view. The `moderat*` fields are set only on a removed message, which only project admins, stewards with a case
@@ -128,7 +129,7 @@ on it and those handling a report on it receive.
 userReports[{ id, userId?, reason, details?, createdAt, snapshot? }], status(pending|on-hold|escalated|dismissed|actioned),
 actionTaken?, target?, targetState?, snapshot?, space?, createdAt, updatedAt, deletedAt?`, from `GET /reports/moderated`. One item is
 one target's reports that are open together, or were handled together. `target` is the reported ChatMessage,
-also when its author deleted it or a moderator removed it, with `content` and `gif` **as first reported**;
+also when its author deleted it or a moderator removed it (then without `files`), with `content` and `gif` **as first reported**;
 null for entities and comments, and when the message is gone. `snapshot` is `{ content?, gif?, takenAt }`, the
 words at filing: the first report's on the item, each person's own in `userReports`. `targetState` is
 `{ edited, deleted, removed, gone, content?, gif? }`, what became of the message and its words now. None of them says
@@ -156,6 +157,8 @@ type(image|video|document|other), originalPath, originalSize, originalMimeType, 
 metadata(jsonb), image?(FileImage), createdAt, updatedAt`
 FileImage: `fileId, originalWidth, originalHeight, variants(Record), processingStatus, processingError?,
 format, quality, exifStripped, createdAt, updatedAt`
+The row also has `relocation` and `relocated_at` (migration `0076`), never served: where a hidden chat message's stored
+objects are moving, and when they had moved (`apps/api/src/lib/chat-files.ts`).
 
 ## Mention
 Union: `{type:"user", id, foreignId?, username}` | `{type:"space", id, slug}`

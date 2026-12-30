@@ -23,6 +23,7 @@ import { stewardCases, stewardCaseEvents, reports, entities, comments, chatMessa
 import { readPagination, paginate } from "../http/envelope.js";
 import { shapeCase, shapeCaseEvent, shapeEntity, shapeComment, shapeChatMessage, shapeConversation, loadUsers } from "../lib/shape.js";
 import { emitToConversation } from "../realtime/socket.js";
+import { relocateHiddenFilesAsync } from "../lib/chat-files.js";
 import { inLiveConversation } from "../lib/conversation-access.js";
 import { notifyStewardCaseEvent } from "../lib/notifications.js";
 import { getStewardConfig } from "../lib/steward-config.js";
@@ -285,6 +286,7 @@ export const stewardRoutes = new Hono<{ Variables: Variables }>()
       msgConversationId = u?.conversationId;
     }
     if (!removed) throw Errors.notFound("steward/subject-not-found", "Case subject content not found");
+    if (msgConversationId) relocateHiddenFilesAsync({ projectId: c.var.projectId, messageId: row.subjectId });
 
     const [updated] = await getDb().update(stewardCases).set({
       outcome: "escalated", state: "closed", closedAt: new Date(), resolutionNote: reason, updatedAt: new Date(),

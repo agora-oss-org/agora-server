@@ -132,21 +132,26 @@ holds:
   its graph edges, its moderation row, or its counts behind.
 - **The deliberate exception: a deleted standard chat message is hidden, not erased.** Deleting one takes it
   from every member at once, its author included: no chat route, event, search or direct database read
-  returns its words, mentions, metadata or files. But the row and its files are **kept for moderation review**,
+  returns its words, mentions, metadata or files. But the row and its words are **kept for moderation review**,
   so that someone who writes something abusive can't make it unreviewable by deleting it. This holds whatever
   `CONTENT_DELETE_MODE` says. It is kept for **exactly as long as a message that was not deleted**: there is no
   separate retention rule, and whatever later removes old messages removes deleted ones with them. Who can
   still read it: if it was in a space's chat and someone reports it, that space's moderators (its owner
   included) and the project admins, in `GET /reports/moderated`. For a direct or group message no API view
   shows the words, reported or not: only someone who can read the database can.
-  A file's address is public to anyone who already has it, before and after the delete. Tell your members
-  this. Secure chat is not affected: there the server never had the words.
+  **Its files leave their address.** Stored files are public to anyone who has the address, so when a message is
+  deleted, or removed by a moderator, or its whole chat is deleted, each file moves to a new, random address that
+  no route or event ever tells anyone, moderators included; only someone who can read the database or the storage
+  finds it. This happens moments after the delete, not in the same instant, and is retried every few minutes if
+  storage fails. It can't reach a copy that exists already: a CDN or a browser cache may go on serving the old
+  address for a while, and whoever opened the file may have saved it. A file also attached to a post stays where it
+  is. Tell your members all this. Secure chat is not affected: there the server never had the words.
 - **Deleting a whole standard chat hides it too, and erases nothing.** The creator of a direct or group chat may
   do it (`DELETE /chat/conversations/:id`), and a space's owner and admins for its chat. From then on it is open
   to nobody, project admins included, and answers as if it had never existed; no route brings it back. Its
   messages, reactions, member list and files **stay in the database and in storage**, for as long as any other
-  message, whatever `CONTENT_DELETE_MODE` says, and a file's address still opens for anyone who has it. A message
-  reported before the deletion can still be reviewed, in full, by those named above; nobody can file a new report,
+  message, whatever `CONTENT_DELETE_MODE` says; the files move to a new address, as above. A message
+  reported before the deletion can still be reviewed, without its files, by those named above; nobody can file a new report,
   so everything else in it is readable only in the database. Its search embeddings and queued text are removed.
   A space, or the same two people, can start a new chat, which has nothing of the old one. Tell your members.
 - **What is not kept.** Editing a message overwrites its words; no history is kept, but a report filed before the

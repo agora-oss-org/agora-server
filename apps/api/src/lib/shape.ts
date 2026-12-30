@@ -4,7 +4,7 @@
 // and nests included relations. The reusable contract surface every domain copies.
 import { randomBytes } from "node:crypto";
 import type { Context } from "hono";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, isNull, not } from "drizzle-orm";
 import { getDb } from "../db/index.js";
 import {
   reactions, profiles, spaces, spaceRules, collections, appNotifications, reports,
@@ -14,6 +14,7 @@ import {
 } from "../db/schema/index.js";
 import { REACTION_TYPES, safeGif } from "@agora-server/contract";
 import type { ReactionType, ReactionCounts, User, Entity, Comment, AuthUser, Report } from "@agora-server/contract";
+import { isHiddenMessage } from "./moderation-visibility.js";
 
 // ─── Shared contract surface (re-exported from @agora-server/contract) ──────────────
 // The reaction taxonomy + API model interfaces now live in @agora-server/contract (shared with the
@@ -602,7 +603,7 @@ export function shapeChatMessage(
   opts: {
     userReactions?: string[]; user?: User | null; localId?: string; files?: unknown[];
     quotedMessage?: Record<string, unknown> | null; parentMessage?: Record<string, unknown> | null;
-    /** Keep a deleted message's content, mentions, metadata and files. ONLY for the report view (lib/reports.ts). */
+    /** Keep a deleted message's content, mentions and metadata; it never has files. ONLY for the report view (lib/reports.ts). */
     review?: boolean;
   } = {},
 ) {
@@ -632,7 +633,7 @@ export function shapeChatMessage(
     updatedAt: iso(row.updatedAt)!,
   };
   if (opts.user !== undefined) msg.user = opts.user;
-  if (opts.files !== undefined && !deleted) msg.files = opts.files;
+  if (opts.files !== undefined && !row.userDeletedAt) msg.files = opts.files;
   if (opts.quotedMessage !== undefined) msg.quotedMessage = opts.quotedMessage;
   if (opts.parentMessage !== undefined) msg.parentMessage = opts.parentMessage;
   // Echo the client's optimistic-message token so the SDK can reconcile (replace) its
@@ -644,6 +645,10 @@ export function shapeChatMessage(
 /**
  * Batch-load the file associations (uploaded images/files) for a set of chat messages.
  * Returns a Map keyed by chatMessageId; messages with no files are absent from the map.
+ *
+ * A deleted or removed message, or one in a deleted chat, has none, for any viewer and in the report view: its files
+ * are moving to an address nobody may learn (lib/chat-files.ts). Decided in the query that reads the address, so a
+ * message hidden a moment ago can't slip through.
  */
 export async function loadMessageFiles(
   projectId: string,
@@ -653,10 +658,12 @@ export async function loadMessageFiles(
   const ids = [...new Set(messageIds.filter((x): x is string => !!x))];
   if (ids.length === 0) return map;
   const rows = await getDb()
-    .select()
+    .select({ file: files })
     .from(files)
-    .where(and(eq(files.projectId, projectId), inArray(files.chatMessageId, ids)));
-  for (const r of rows.sort((a, b) => (a.position ?? 0) - (b.position ?? 0))) {
+    .innerJoin(chatMessages, eq(chatMessages.id, files.chatMessageId))
+    .innerJoin(conversations, eq(conversations.id, chatMessages.conversationId))
+    .where(and(eq(files.projectId, projectId), inArray(files.chatMessageId, ids), isNull(files.relocatedAt), not(isHiddenMessage())));
+  for (const r of rows.map((x) => x.file).sort((a, b) => (a.position ?? 0) - (b.position ?? 0))) {
     if (!r.chatMessageId) continue;
     const arr = map.get(r.chatMessageId) ?? [];
     arr.push(shapeFile(r));

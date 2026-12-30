@@ -16,6 +16,7 @@ import {
   findMessage, forEveryone, hydrateMessages, isUnread, markRead, messageCursors, softDeleteMessage, toggleMessageReaction,
   type MessageViewer, type ShapedMessage,
 } from "../lib/chat-messages.js";
+import { relocateHiddenFilesAsync } from "../lib/chat-files.js";
 import { storeUpload } from "../lib/images.js";
 import { muteDurationToState } from "../lib/mute.js";
 import {
@@ -91,6 +92,7 @@ async function assertLinkable(c: any, conversationId: string, messageId: string 
   const msg = await findMessage(c.var.projectId, conversationId, messageId);
   const visible = !!msg && !msg.userDeletedAt && !shouldHide(policy, msg.moderationStatus);
   if (visible && (kind === "quote" || msg.parentMessageId === null)) return;
+  await getConversation(c); // a 404 when the whole conversation went meanwhile, taking the message with it
   if (kind === "parent") throw Errors.badRequest("chat/invalid-parent", "Parent message not found in this conversation, deleted, or is itself a reply", "parentMessageId");
   throw Errors.badRequest("chat/invalid-quote", "Quoted message not found in this conversation, or deleted", "quotedMessageId");
 }
@@ -482,6 +484,8 @@ export const chatRoutes = new Hono<{ Variables: Variables }>()
     for (const file of attachedFiles) {
       await storeUpload({ projectId: c.var.projectId, userId: c.var.auth!.userId, file, assoc: { chatMessageId: stored.id } });
     }
+    // Hidden while they were uploading: the move that followed did not see these files. Does nothing otherwise.
+    if (attachedFiles.length > 0) relocateHiddenFilesAsync({ projectId: c.var.projectId, messageId: stored.id });
     const recipients = await conversationRecipientIds(convo.id);
     // The message is in the list since the insert, and uploads take a while: if its author has deleted it
     // meanwhile (from another device), the broadcast below must not carry its words. Read as late as possible.

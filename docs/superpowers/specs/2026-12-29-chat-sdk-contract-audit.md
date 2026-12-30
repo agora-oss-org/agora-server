@@ -324,19 +324,24 @@ gone answered success (`df7d89e`). Section 7's documentation errors are correcte
 Decided by the owner on 2026-12-30 and done: deleting a whole conversation is a soft delete (migration `0075`). It
 erased the messages, a way round "kept for review". Everything is kept, the chat is open to nobody, and a new one can
 take its place. With it, a send whose conversation was deleted meanwhile announces nothing, and the delete removes the
-embeddings and queued text itself; stored files are kept on purpose.
+embeddings and queued text itself.
+
+Decided by the owner on 2026-12-30 and done: the files of a deleted or removed message, and of a deleted chat, move to a
+new address that nobody is told (migration `0076`, `apps/api/src/lib/chat-files.ts`). No view shows them any more, the
+report view included. Neither store's move has run against a real bucket.
 
 ### Not fixed here
 
 **Needs the owner's decision**
 
 - **An edit keeps no history.** Editing the words away before anyone reports leaves nothing to review.
-- **A deleted message's files stay open at their public address** to anyone who has it; with the default `hard` they
-  used to be removed. Moving them to a new address on delete would close it; the storage layer has no move yet.
+- **A moderator can't see the files of a deleted or removed message**, not even that there were any. Showing them needs
+  a way to serve a file without giving its address away.
+- **Deleting a space leaves its chat's files at their address.** The chat is hidden, but it was not in the decision.
 - **Reports on direct and group messages have no moderator view.** The report stores the words, no screen or route
   shows them. Who may read a private chat's words is a policy question.
 - **Report snapshots have no retention limit** and outlive the message and the author's account.
-- **Attached files are not in a report's snapshot.** They go when the message row does.
+- **Attached files are not in a report's snapshot.** They go when the message row does, and are not shown once the message is deleted or removed.
 - **Someone who was there may report any deleted message**, and a moderator who does reads its words through their own
   report. It follows from the decision to keep them; it is worth confirming.
 - **When a space's only moderator is the one reported**, the report reaches project admins alone, and nobody is told.

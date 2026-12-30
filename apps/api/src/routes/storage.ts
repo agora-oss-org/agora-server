@@ -8,6 +8,7 @@ import { requireAuth } from "../middleware/auth.js";
 import { getDb } from "../db/index.js";
 import { chatMessages, files } from "../db/schema/index.js";
 import { uploadBytes, inferFileType, assertUploadSize } from "../lib/storage.js";
+import { relocateHiddenFilesAsync } from "../lib/chat-files.js";
 import { findConversationAccess } from "../lib/conversation-access.js";
 import { shapeFile } from "../lib/shape.js";
 import { storeImageFromUpload } from "../lib/images.js";
@@ -26,6 +27,11 @@ async function assertCanAttachToMessage(c: any, messageId: string): Promise<void
     : [];
   if (msg && (await findConversationAccess(projectId, msg.conversationId, userId))) return;
   throw Errors.forbidden("storage/message-not-yours", "You can only attach files to your own message in a chat you are in");
+}
+
+/** The message may have been deleted while its file was uploading; the move that followed did not see the file. */
+function moveIfHidden(projectId: string, messageId: string | null): void {
+  if (messageId) relocateHiddenFilesAsync({ projectId, messageId });
 }
 
 // Pull the uploaded File + optional associations (+ the raw body for image options) out of multipart.
@@ -61,6 +67,7 @@ export const storageRoutes = new Hono<{ Variables: Variables }>()
       type: inferFileType(file.type), originalPath: url, originalSize: bytes.length,
       originalMimeType: file.type || null, ...assoc,
     }).returning();
+    moveIfHidden(projectId, assoc.chatMessageId);
     return c.json(shapeFile(row!), 201);
   })
   .post("/images", requireAuth, async (c) => {
@@ -69,6 +76,7 @@ export const storageRoutes = new Hono<{ Variables: Variables }>()
     const { fileRow, imageResponse } = await storeImageFromUpload({
       projectId, userId: c.var.auth!.userId, file, optionsBody: body, assoc,
     });
+    moveIfHidden(projectId, assoc.chatMessageId);
     // Image response shape (MODELS.md): fileId + original + variants + metadata + file.
     return c.json({ ...imageResponse, file: shapeFile(fileRow) }, 201);
   });

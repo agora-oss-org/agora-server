@@ -26,6 +26,14 @@ export class SupabaseStorageProvider implements StorageProvider {
     return getSupabase().storage.from(BUCKET).getPublicUrl(key).data.publicUrl;
   }
 
+  async move(from: string, to: string): Promise<boolean> {
+    const { error } = await getSupabase().storage.from(BUCKET).move(from, to);
+    // A missing bucket is a 404 as well, so the message decides.
+    if (error && /^object not found$/i.test(error.message)) return false;
+    if (error) throw error;
+    return true;
+  }
+
   async remove(keys: string[]): Promise<void> {
     if (!keys.length) return;
     const { error } = await getSupabase().storage.from(BUCKET).remove(keys);

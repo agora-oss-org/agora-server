@@ -151,8 +151,8 @@ describe("a deleted chat", () => {
     const original = env.CONTENT_DELETE_MODE;
     const s = await scene();
     const removedObjects: string[] = [];
-    setStorageForTest({ put: async () => "", publicUrl: () => "", remove: async (keys) => { removedObjects.push(...keys); } });
-    await getDb().insert(files).values({ projectId, userId: s.member.id, chatMessageId: s.messageId, type: "document", originalPath: "https://api.test/cruelfile.pdf" });
+    setStorageForTest({ put: async () => "", publicUrl: () => "", move: async () => true, remove: async (keys) => { removedObjects.push(...keys); } });
+    await getDb().insert(files).values({ projectId, userId: s.member.id, chatMessageId: s.messageId, type: "document", originalPath: `https://api.test/${projectId}/cruelfile.pdf` });
     await api("POST", `${C(s.convo)}/messages/${s.messageId}/reactions`, { token: s.owner.token, body: { emoji: "🔥" } });
     const stored = async () => [
       await getDb().select().from(chatMessages).where(eq(chatMessages.conversationId, s.convo)),
@@ -166,7 +166,9 @@ describe("a deleted chat", () => {
     expect(await read()).toEqual([1, 3, 1, 1, 1]);
     setMode(mode);
     try { expect((await deleteChat(s.owner, s.convo)).status).toBe(200); } finally { setMode(original); }
-    expect(await stored()).toEqual(before);
+    // The file's row stays as well, but moves to a new address (chat-file-move.test.ts).
+    await vi.waitFor(async () => expect((await stored())[3]).toMatchObject([{ relocatedAt: expect.any(Date) }]));
+    expect((await stored()).slice(0, 3)).toEqual(before.slice(0, 3));
     expect(removedObjects).toEqual([]);
     expect(await read()).toEqual([0, 0, 0, 0, 0]);
     const [row] = await getDb().select().from(conversations).where(eq(conversations.id, s.convo));
@@ -367,14 +369,14 @@ describe("a send whose chat is deleted meanwhile", () => {
     try {
       await hook(`http://127.0.0.1:${(receiver.address() as AddressInfo).port}/`);
       vi.mocked(dispatchChatMessagePush).mockClear();
-      setStorageForTest({ put: async () => "https://api.test/f", publicUrl: () => "", remove: async () => {} });
+      setStorageForTest({ put: async () => "https://api.test/f", publicUrl: () => "", move: async () => true, remove: async () => {} });
       expect((await multipart(s.convo)).status).toBe(201); // the control: all three do go out
       await settle();
       expect([watcher.named("message:created").length, hooks.length, vi.mocked(dispatchChatMessagePush).mock.calls.length]).toEqual([1, 1, 2]);
 
       setStorageForTest({
         put: async () => { expect((await deleteChat(s.owner, s.convo)).status).toBe(200); return "https://api.test/f"; },
-        publicUrl: () => "", remove: async () => {},
+        publicUrl: () => "", move: async () => true, remove: async () => {},
       });
       voyage.VOYAGE_API_KEY = "test";
       const provider = vi.spyOn(globalThis, "fetch");

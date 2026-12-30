@@ -19,6 +19,7 @@ import { Errors } from "../http/errors.js";
 import { getDb } from "../db/index.js";
 import { chatMessages, conversationMembers, conversations, reports, spaceMembers, spaces } from "../db/schema/index.js";
 import { emitToConversation } from "../realtime/socket.js";
+import { relocateHiddenFilesAsync } from "./chat-files.js";
 import { findConversationAccess, inLiveConversation } from "./conversation-access.js";
 import { endSpaceMembership, type Tx } from "./conversation-membership.js";
 import { hydrateMessages, type MessageViewer, type ShapedMessage } from "./chat-messages.js";
@@ -156,8 +157,9 @@ const snapshotOf = (r: ReportRow): ReportSnapshot | null =>
 interface ReportedMessage { target: ShapedMessage | null; state: ReportTargetState }
 
 /** By report id, the reported messages: as first reported, and what became of them. With the snapshots, the
- *  ONLY read that serves a deleted message's content. The message must be in the chat of the report's own
- *  space, a deleted chat included; one that isn't, or no longer exists, is `gone`. */
+ *  ONLY read that serves a deleted message's content; its files are served nowhere (lib/chat-files.ts). The
+ *  message must be in the chat of the report's own space, a deleted chat included; one that isn't, or no
+ *  longer exists, is `gone`. */
 async function loadReportedMessages(projectId: string, rows: ReportRow[], viewer: MessageViewer): Promise<Map<string, ReportedMessage>> {
   const ofMessages = rows.filter((r) => r.targetType === "message" && r.spaceId);
   if (ofMessages.length === 0) return new Map();
@@ -255,7 +257,7 @@ export async function listModeratedReports(o: {
 // ─── handling ────────────────────────────────────────────────────────────────
 
 /** Mark a message removed. False when it already was: the first removal's record is kept. The caller
- *  sends `message:removed` after its commit. */
+ *  calls announceMessageRemoved after its commit. */
 async function removeMessage(tx: Tx, projectId: string, messageId: string, actorId: string, reason: string | null): Promise<boolean> {
   const rows = await tx.update(chatMessages).set({
     moderationStatus: "removed", moderationReason: reason, moderatedAt: new Date(), moderatedById: actorId, moderatedByType: "user",
@@ -265,8 +267,11 @@ async function removeMessage(tx: Tx, projectId: string, messageId: string, actor
   return rows.length > 0;
 }
 
-const announceMessageRemoved = (msg: Pick<MessageRow, "id" | "conversationId">): void =>
+/** After the commit: tell the room, and move the message's files (lib/chat-files.ts). */
+function announceMessageRemoved(msg: Pick<MessageRow, "id" | "projectId" | "conversationId">): void {
   emitToConversation(msg.conversationId, "message:removed", { messageId: msg.id, conversationId: msg.conversationId });
+  relocateHiddenFilesAsync({ projectId: msg.projectId, messageId: msg.id });
+}
 
 /**
  * A space moderator acts on a report of a message in the space's chat. The caller has checked that they
@@ -348,7 +353,7 @@ export async function handleChatReport(o: {
  * can't be removed, so its report stays open until it is dismissed, as on the space route.
  */
 export async function resolveMessageReport(projectId: string, report: ReportRow, actorId: string, remove: boolean, reason: string | null): Promise<void> {
-  const [msg] = await getDb().select({ id: chatMessages.id, conversationId: chatMessages.conversationId }).from(chatMessages)
+  const [msg] = await getDb().select({ id: chatMessages.id, projectId: chatMessages.projectId, conversationId: chatMessages.conversationId }).from(chatMessages)
     .where(and(eq(chatMessages.projectId, projectId), eq(chatMessages.id, report.targetId))).limit(1);
   if (!msg && remove) throw Errors.notFound("chat/message-not-found", "Message not found");
   const removed = await getDb().transaction(async (tx) => {

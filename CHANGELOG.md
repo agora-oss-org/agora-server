@@ -16,10 +16,16 @@ For operators:
 - **Deploy the API first, then the admin app at once.** `GET /reports/moderated` changed meaning, and the list it
   used to answer is at `GET /reports/resolved`. An older admin app on the new API shows open reports as handled ones
   and can't act on a space's chat reports; the new admin app needs the new API.
-- **Run migrations `0068` to `0075` before starting the new API** (`node scripts/migrate.mjs`, as for every release).
+- **Run migrations `0068` to `0076` before starting the new API** (`node scripts/migrate.mjs`, as for every release).
   `0068` detaches duplicate chats of one space (nothing is deleted) and blocks message sends while it runs. `0071`
   stores with each existing chat report the message as it is at the upgrade; what it said before an earlier edit is
   not known.
+- **Files of deleted chat messages move, those deleted before the upgrade too.** The new cron job
+  `/internal/cron/relocate-chat-files` does the older ones, up to 500 files a run, every 5 minutes. It is in the bundled
+  `cron` service; without that service, schedule the endpoint or `apps/api/scripts/relocate-chat-files.mjs` yourself.
+  On S3 the credentials need `GetObject`, `PutObject` and `DeleteObject`, and
+  `ListBucket`, without which a file that is missing from the bucket is reported as denied and tried for ever. If you cache media in a CDN,
+  its copy of an old address lives until it expires there.
 - **If you register a DB resolver** (`setDbResolver`), throw a 4xx `ApiError` for a project you refuse. While a socket
   connects, any other error is now taken for a server failure, and the client retries instead of being refused.
 - **A deleted chat message is always kept, with its files, and so is everything in a deleted chat**, whatever
@@ -58,6 +64,13 @@ For client authors:
   route, in search, over the socket and over RLS; nothing restores it. A report filed before the deletion can still
   be reviewed and handled, and no new one can be filed. Opening the space's chat, or a direct chat with the same
   person, starts a new, empty one. Chats deleted before the upgrade are not brought back.
+- **A deleted chat message's files leave their address** (migration `0076`). The bucket is public, so everyone who had
+  seen the file could still open it. When a message is deleted by its author or removed by a moderator, or its chat is
+  deleted, each file and every image variant now moves to a random address that no route or event gives anyone. So a
+  removed message has no `files` for project admins any more, and `GET /reports/moderated` shows a deleted or removed
+  message without them. The delete does not wait for storage; a move that fails is retried by the new
+  `POST /internal/cron/relocate-chat-files` (every 5 minutes in `apps/api/crontab`; also
+  `scripts/relocate-chat-files.mjs`). Posts and comments are not touched, nor is a file that is also attached to one.
 - **A deleted chat message can be reported**, by someone who was in the chat before it was deleted, so posting
   and deleting is no way around a report. The reporter gets none of its words back.
 - **A deleted chat message can't be quoted, replied to, reacted to or given a file.** Existing quotes and

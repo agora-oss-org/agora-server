@@ -380,7 +380,7 @@ describe("multipart send", () => {
   };
 
   it("a file-only message carries files and author, in the event too", async () => {
-    setStorageForTest({ put: async () => "https://api.test/f.txt", publicUrl: () => "https://api.test/f.txt", remove: async () => {} });
+    setStorageForTest({ put: async () => "https://api.test/f.txt", publicUrl: () => "https://api.test/f.txt", move: async () => true, remove: async () => {} });
     const r = await post({ files: new File(["hello"], "f.txt", { type: "text/plain" }), localId: "L2" });
     expect(r.status).toBe(201);
     const expected = { localId: "L2", user: { id: alice.id }, files: [{ chatMessageId: r.body.id }] };
