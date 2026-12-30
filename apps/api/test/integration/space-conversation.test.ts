@@ -7,7 +7,8 @@ import { randomUUID } from "node:crypto";
 import postgres from "postgres";
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { and, eq } from "drizzle-orm";
-import { getDb } from "../../src/db/index.js";
+import { getDb, runWithDb } from "../../src/db/index.js";
+import { getOrCreateSpaceConversation } from "../../src/lib/space-conversation.js";
 import { conversations, conversationMembers, spaceMembers, spaces } from "../../src/db/schema/index.js";
 import { api, createProject, createUser, deleteProject, base } from "./helpers.js";
 import { normalizeConnString } from "./db-url.js";
@@ -142,6 +143,54 @@ describe("space conversation (integration)", () => {
     }
   });
 
+  describe("when the winning conversation is deleted before the loser reads it", () => {
+    // The real window is between two statements. This handle opens it on purpose: around each of the
+    // first `losses` inserts it adds a rival row, lets the real insert lose to it, then deletes it.
+    const losingDb = (losses: number) => {
+      const real = getDb();
+      const state = { inserts: 0 };
+      const db = new Proxy(real, {
+        get(target, prop) {
+          if (prop !== "insert") return Reflect.get(target, prop, target);
+          return (table: typeof conversations) => ({
+            values: (v: typeof conversations.$inferInsert) => ({
+              onConflictDoNothing: () => ({
+                returning: async () => {
+                  const attempt = () => real.insert(table).values(v).onConflictDoNothing().returning();
+                  if (++state.inserts > losses) return attempt();
+                  const [rival] = await attempt();
+                  const lost = await attempt();
+                  await real.delete(conversations).where(eq(conversations.id, rival!.id));
+                  return lost;
+                },
+              }),
+            }),
+          });
+        },
+      });
+      return { db, state };
+    };
+    const open = async (losses: number) => {
+      const spaceId = await newSpace();
+      const [space] = await getDb().select().from(spaces).where(eq(spaces.id, spaceId));
+      const { db, state } = losingDb(losses);
+      return { spaceId, state, result: runWithDb(db, () => getOrCreateSpaceConversation(space!, owner.id)) };
+    };
+
+    it("tries once more and creates it", async () => {
+      const { spaceId, state, result } = await open(1);
+      expect((await result).created).toBe(true);
+      expect(state.inserts).toBe(2);
+      expect(await rowsFor(spaceId)).toHaveLength(1);
+    });
+
+    it("answers a conflict when that happens twice", async () => {
+      const { state, result } = await open(2);
+      await expect(result).rejects.toMatchObject({ status: 409, code: "chat/space-conversation-changed" });
+      expect(state.inserts).toBe(2);
+    });
+  });
+
   it("refuses to create a space conversation through POST /chat/conversations", async () => {
     const spaceId = await newSpace();
     for (const u of [stranger, owner]) {
@@ -155,15 +204,20 @@ describe("space conversation (integration)", () => {
   it("the database refuses a second space conversation, but not a group tied to the space", async () => {
     const spaceId = await newSpace();
     await getDb().insert(conversations).values({ projectId, type: "space", spaceId });
-    await expect(getDb().insert(conversations).values({ projectId, type: "space", spaceId })).rejects.toThrow();
+    const err = await getDb().insert(conversations).values({ projectId, type: "space", spaceId }).then(() => null, (e) => e);
+    // Drizzle wraps the driver's error and keeps it as `cause`.
+    expect(err?.cause).toMatchObject({ code: "23505", constraint_name: "conversations_space_unique" });
     await getDb().insert(conversations).values({ projectId, type: "group", spaceId });
     expect(await rowsFor(spaceId)).toHaveLength(2);
   });
 
   describe("migration 0067 over existing duplicates", () => {
-    it("keeps the busiest chat, detaches the others, and deletes nothing", async () => {
+    it("keeps the busiest chat made by someone in the space, detaches the others, and deletes nothing", async () => {
       const spaceId = await newSpace();
       const untouchedSpaceId = await newSpace();
+      const memberSpaceId = await newSpace();
+      await join(alice, memberSpaceId);
+      await getDb().insert(spaceMembers).values({ projectId, spaceId: memberSpaceId, userId: bob.id, role: "member", status: "banned" });
       const statements = readFileSync("drizzle/0067_one_conversation_per_space.sql", "utf8").split("--> statement-breakpoint");
       const sql = postgres(normalizeConnString(process.env.TEST_DATABASE_URL!), { max: 1, prepare: false, onnotice: () => {} });
       const ROLLBACK = new Error("rollback");
@@ -171,38 +225,50 @@ describe("space conversation (integration)", () => {
         // All inside one rolled-back transaction, so the index is never really dropped.
         await sql.begin(async (tx) => {
           await tx`drop index conversations_space_unique`;
-          const plant = async (space: string, createdAt: string) => {
-            const [row] = await tx`insert into conversations (project_id, type, space_id, created_at, metadata)
-              values (${projectId}, 'space', ${space}, ${createdAt}, '{"kept":true}') returning id`;
+          const plant = async (space: string, createdAt: string, creator: TestUser) => {
+            const [row] = await tx`insert into conversations (project_id, type, space_id, created_at, created_by_id, metadata)
+              values (${projectId}, 'space', ${space}, ${createdAt}, ${creator.id}, '{"kept":true}') returning id`;
             await tx`insert into conversation_members (project_id, conversation_id, user_id, role)
               values (${projectId}, ${row!.id}, ${alice.id}, 'member')`;
             return row!.id as string;
           };
           const say = (convo: string) => tx`insert into chat_messages (project_id, conversation_id, user_id, content)
             values (${projectId}, ${convo}, ${alice.id}, 'hi')`;
-          const oldest = await plant(spaceId, "2026-01-01");
-          const busiest = await plant(spaceId, "2026-01-02");
-          const empty = await plant(spaceId, "2026-01-03");
-          const single = await plant(untouchedSpaceId, "2026-01-04");
+          const oldest = await plant(spaceId, "2026-01-01", owner);
+          const busiest = await plant(spaceId, "2026-01-02", owner);
+          const empty = await plant(spaceId, "2026-01-03", owner);
+          // A stranger's plant: older and busier than every real one, and it still loses.
+          const planted = await plant(spaceId, "2025-12-01", stranger);
+          // The same where the real creator is an active member and the other one is banned.
+          const byMember = await plant(memberSpaceId, "2026-01-02", alice);
+          const byBanned = await plant(memberSpaceId, "2026-01-01", bob);
+          const single = await plant(untouchedSpaceId, "2026-01-04", stranger);
           await say(oldest); await say(busiest); await say(busiest);
+          for (let i = 0; i < 3; i++) await say(planted);
+          await say(byBanned);
+          const all = [oldest, busiest, empty, planted, byMember, byBanned, single];
 
           // Twice: the repo's custom migrations are idempotent.
           for (let run = 0; run < 2; run++) for (const s of statements) await tx.unsafe(s);
 
-          const rows = await tx`select id, type, space_id, metadata from conversations where id in ${tx([oldest, busiest, empty, single])}`;
+          const rows = await tx`select id, type, space_id, metadata from conversations where id in ${tx(all)}`;
           const byId = new Map(rows.map((r) => [r.id as string, r]));
           expect(byId.get(busiest)).toMatchObject({ space_id: spaceId, metadata: { kept: true } });
           expect(byId.get(single)).toMatchObject({ space_id: untouchedSpaceId, metadata: { kept: true } });
-          for (const id of [oldest, empty]) {
+          expect(byId.get(byMember)).toMatchObject({ space_id: memberSpaceId, metadata: { kept: true } });
+          expect(byId.get(byBanned)).toMatchObject({
+            space_id: null, metadata: { duplicateSpaceConversation: { spaceId: memberSpaceId, keptConversationId: byMember } },
+          });
+          for (const id of [oldest, empty, planted]) {
             expect(byId.get(id)).toMatchObject({
               type: "space", space_id: null,
               metadata: { kept: true, duplicateSpaceConversation: { spaceId, keptConversationId: busiest } },
             });
           }
           const [{ messages, members } = {} as any] = await tx`select
-            (select count(*)::int from chat_messages where conversation_id in ${tx([oldest, busiest, empty])}) as messages,
-            (select count(*)::int from conversation_members where conversation_id in ${tx([oldest, busiest, empty])}) as members`;
-          expect({ messages, members }).toEqual({ messages: 3, members: 3 });
+            (select count(*)::int from chat_messages where conversation_id in ${tx(all)}) as messages,
+            (select count(*)::int from conversation_members where conversation_id in ${tx(all)}) as members`;
+          expect({ messages, members }).toEqual({ messages: 7, members: 7 });
           throw ROLLBACK;
         }).catch((err) => { if (err !== ROLLBACK) throw err; });
       } finally {

@@ -39,24 +39,27 @@ async function findSpaceConversation(space: SpaceRow): Promise<ConversationRow |
 }
 
 /** Two people can open the chat first at once: `conversations_space_unique` lets one insert through,
- *  and the other waits for it, inserts nothing, and reads the winner's row. */
-async function getOrCreateSpaceConversation(space: SpaceRow, userId: string): Promise<{ convo: ConversationRow; created: boolean }> {
-  const existing = await findSpaceConversation(space);
-  if (existing) return { convo: existing, created: false };
+ *  and the other waits for it, inserts nothing, and reads the winner's row. That row can be gone again
+ *  if the winning conversation was deleted in between, so the whole step gets one retry (the SDK's
+ *  hook does not retry by itself). Exported for its test. */
+export async function getOrCreateSpaceConversation(space: SpaceRow, userId: string): Promise<{ convo: ConversationRow; created: boolean }> {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const existing = await findSpaceConversation(space);
+    if (existing) return { convo: existing, created: false };
 
-  const [inserted] = await getDb().insert(conversations).values({
-    projectId: space.projectId, type: "space", spaceId: space.id, createdById: userId,
-    postingPermission: space.postingPermission === "admins" ? "admins" : "members",
-  }).onConflictDoNothing().returning();
-  if (inserted) {
-    logger.debug({ projectId: space.projectId, conversationId: inserted.id, spaceId: space.id, userId }, "chat: space conversation created");
-    return { convo: inserted, created: true };
+    const [inserted] = await getDb().insert(conversations).values({
+      projectId: space.projectId, type: "space", spaceId: space.id, createdById: userId,
+      postingPermission: space.postingPermission === "admins" ? "admins" : "members",
+    }).onConflictDoNothing().returning();
+    if (inserted) {
+      logger.debug({ projectId: space.projectId, conversationId: inserted.id, spaceId: space.id, userId }, "chat: space conversation created");
+      return { convo: inserted, created: true };
+    }
+
+    const winner = await findSpaceConversation(space);
+    if (winner) return { convo: winner, created: false };
   }
-
-  const winner = await findSpaceConversation(space);
-  // Only if the winning conversation was deleted in between; the next request creates a new one.
-  if (!winner) throw Errors.conflict("chat/space-conversation-changed", "The space's chat just changed, try again");
-  return { convo: winner, created: false };
+  throw Errors.conflict("chat/space-conversation-changed", "The space's chat just changed, try again");
 }
 
 /** Answer the space's conversation for the caller, creating it and joining them as needed. Mount

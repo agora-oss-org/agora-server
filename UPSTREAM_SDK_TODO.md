@@ -24,8 +24,8 @@ Earlier syncs: [docs/SDK-V7.6.2-SERVER-SPEC.md](docs/SDK-V7.6.2-SERVER-SPEC.md),
       body.
 - [x] **`GET /spaces/:spaceId/conversation`** (built 2026-12-29, both paths served) — upstream moved the space-chat lookup
       (`useFetchSpaceConversation`) here from `/chat/spaces/:spaceId/conversation`. The server
-      only has the old path (`routes/chat.ts`), so opening a space's chat now 404s. Serve both
-      paths, at least until every app is on the new SDK.
+      only had the old path (`routes/chat.ts`), so opening a space's chat was a 404. The old path
+      stays for apps on an older SDK.
 - [ ] **Suspension error code** — the SDK turns a **403 with `code: "user/suspended"`** into a
       typed `SuspendedError` carrying `reason` and `endDate` from the body. The server answers a
       suspended account with `auth/suspended` and no `reason` / `endDate`

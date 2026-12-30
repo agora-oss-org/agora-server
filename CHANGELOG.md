@@ -10,7 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - **One conversation per space** (migration `0067`, a unique index). Two people opening a space's chat
   first at the same moment could each create one and split it; now one is created and both get it.
-  **On upgrade**, a space that already has several keeps the one with the most messages. The others are
+  **On upgrade**, a space that already has several keeps one: a conversation created by the space's
+  owner or an active member comes first, then the one with the most messages. The others are
   detached, not deleted: `space_id` becomes null and `metadata.duplicateSpaceConversation` records the
   space and the conversation kept. Find them with
   `select id, metadata from conversations where metadata ? 'duplicateSpaceConversation'`.

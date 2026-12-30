@@ -7,9 +7,11 @@
 -- The key includes project_id because the old POST never checked that the space belonged to the
 -- caller's project: keyed on space_id alone, such a row would block the real project's chat.
 --
--- Rows that already break the rule are DETACHED, never deleted. The conversation with the most
--- messages stays the space's (then the oldest, then the lowest id); each other one gets
--- space_id = NULL and metadata.duplicateSpaceConversation = { spaceId, keptConversationId }. It keeps
+-- Rows that already break the rule are DETACHED, never deleted. One conversation stays the space's: a
+-- conversation whose creator belongs to the space (its owner, or an active member) comes before any
+-- other, then the one with the most messages, then the oldest, then the lowest id. The creator comes
+-- first because a planter controls both the message count and the age. It is a heuristic (a real
+-- creator may have left since), but it only orders duplicates. Each other one gets space_id = NULL and metadata.duplicateSpaceConversation = { spaceId, keptConversationId }. It keeps
 -- type 'space', its messages and its members, and that key is enough to undo it or merge it by hand.
 -- They are not merged here: a planted conversation can hold people who were never in the space, and
 -- merging would show each group's messages to the other.
@@ -30,7 +32,14 @@ BEGIN
       SELECT count(*) AS n FROM "chat_messages" m WHERE m.conversation_id = c.id
     ) msgs ON true
     WHERE c.type = 'space' AND c.space_id IS NOT NULL
-    WINDOW w AS (PARTITION BY c.project_id, c.space_id ORDER BY msgs.n DESC, c.created_at, c.id)
+    WINDOW w AS (
+      PARTITION BY c.project_id, c.space_id
+      ORDER BY (
+        EXISTS (SELECT 1 FROM "spaces" s WHERE s.id = c.space_id AND s.user_id = c.created_by_id)
+        OR EXISTS (SELECT 1 FROM "space_members" sm
+                   WHERE sm.space_id = c.space_id AND sm.user_id = c.created_by_id AND sm.status = 'active')
+      ) DESC, msgs.n DESC, c.created_at, c.id
+    )
   )
   UPDATE "conversations" c
   SET space_id = NULL,
