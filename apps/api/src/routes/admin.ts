@@ -31,8 +31,11 @@ import {
 } from "../db/schema/index.js";
 import { moderatedSpaceIds, notAboutOwnMessage } from "../lib/reports.js";
 import { isProjectAdmin, requireProjectAdmin, assertSettingsWritable } from "../lib/project-roles.js";
+import { adminSecurityRoutes } from "./admin-security.js";
 
 export const adminRoutes = new Hono<{ Variables: Variables }>()
+  // /admin/security/* — the signal-ledger read API (own, stricter gate: requireLedgerReader).
+  .route("/security", adminSecurityRoutes)
   // GET /admin/dashboard/metrics — role-scoped aggregate for the dashboard cards.
   .get("/dashboard/metrics", requireAuth, async (c) => {
     const projectId = c.var.projectId;

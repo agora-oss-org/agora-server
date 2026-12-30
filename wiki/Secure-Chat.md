@@ -22,8 +22,11 @@ messaging-layer-security standard, the same family of guarantees as Signal but d
 dynamic groups.
 
 - **The server is blind.** It stores and relays only **opaque ciphertext**. It enforces *who* may post
-  and the *order* of group changes, but never sees *what* — it learns social-graph + timing metadata
-  only (the Signal-server model). All cryptography is client-side; the server depends on no crypto library.
+  and the *order* of group changes, but never sees *what*. It does learn metadata: the social
+  graph, timing, and — recorded in the security ledger — the account, IP address and hourly request counts
+  of REST requests (CORS preflights excluded). Realtime `/secure-socket/` connections and events are not
+  counted, and counts can be lost at the ledger's memory cap or in a crash or restart. See [[Security]].
+  All cryptography is client-side; the server depends on no crypto library.
 - **No AI in your DMs — on purpose.** Secure chat runs **no** LLM moderation, embeddings, or semantic
   search. Those require reading content, which is exactly what we refuse to do. That trade is the point.
 - **A separate path *and* a separate process.** It lives at `/v7/:projectId/secure-chat/*`, entirely

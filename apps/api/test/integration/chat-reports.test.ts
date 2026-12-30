@@ -299,13 +299,13 @@ describe("a report outlives what is done to the message", () => {
     expect(JSON.stringify(seen)).not.toMatch(/cruel words|napshot/);
   });
 
-  it("migration 0070 fills in reports filed before it, and leaves newer ones alone", async () => {
+  it("migration 0071 fills in reports filed before it, and leaves newer ones alone", async () => {
     const s = await scene();
     const old = (await report(s.member, s.messageId)).body.id;
     await getDb().update(reports).set({ targetUserId: null, snapshotContent: null, snapshotAt: null }).where(eq(reports.id, old));
     const recent = (await report(s.owner, s.messageId)).body.id;
     await getDb().update(chatMessages).set({ content: "edited" }).where(eq(chatMessages.id, s.messageId));
-    const file = readFileSync(new URL("../../drizzle/0070_report_snapshot.sql", import.meta.url), "utf8");
+    const file = readFileSync(new URL("../../drizzle/0071_report_snapshot.sql", import.meta.url), "utf8");
     const backfill = file.split("--> statement-breakpoint").find((q) => q.includes('UPDATE "reports"'))!;
     await getDb().execute(sql.raw(backfill));
     const byId = new Map((await rowsFor(s.messageId)).map((r) => [r.id, r]));

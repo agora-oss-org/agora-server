@@ -1,4 +1,4 @@
--- apps/api/drizzle/0068_space_chat_access.sql
+-- apps/api/drizzle/0069_space_chat_access.sql
 -- A space's chat is open to the people in the space, in SQL too. The chat routes and the socket enforce
 -- it in lib/conversation-access.ts; semantic search (match_content) and the RLS self-access policies
 -- (0017) read conversation_members alone, so a row that outlived the space membership still returned

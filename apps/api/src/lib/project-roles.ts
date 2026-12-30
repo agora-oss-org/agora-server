@@ -25,8 +25,9 @@ export function requireProjectOwner(c: Ctx): void {
 export function requireProjectAdmin(c: Ctx): void {
   if (!isProjectAdmin(c.var.auth!)) throw Errors.forbidden("roles/admin-only", "Project admin access required");
 }
-/** Block a settings-read-only principal (the demo login) from persisting settings. Call AFTER
- *  requireProjectAdmin — the caller is already a confirmed admin; this is the narrowest final gate. */
+/** Block a settings-read-only principal (the demo login) from persisting settings or granting/revoking
+ *  roles. Call AFTER requireProjectAdmin/requireProjectOwner — the caller is already confirmed; this is
+ *  the narrowest final gate. */
 export function assertSettingsWritable(c: Ctx): void {
   if (c.var.auth!.settingsReadonly) throw Errors.forbidden("settings/read-only", "This account cannot change settings");
 }

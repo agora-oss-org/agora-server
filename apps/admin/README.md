@@ -159,7 +159,7 @@ restricts via `OPERATOR_RO_EMAILS`; **never** a real operator account.
 **`AGORA_ADMIN_SETTINGS_READ_ONLY` is a UI guard, not a security boundary.** It disables the Save
 controls; it does not stop anyone from calling the API directly with the same operator token. Real
 enforcement is server-side `OPERATOR_RO_EMAILS` → the `settingsReadonly` JWT claim →
-`assertSettingsWritable`. Set that too, and treat this flag purely as the matching UI.
+`assertSettingsWritable` (which also refuses role and steward grants/revokes). Set that too, and treat this flag purely as the matching UI.
 
 **Umami analytics are browser-side only.** The admin loads Umami's script and posts events straight
 from the browser to your Umami instance — the `@agora/api` server has no analytics code and never sees

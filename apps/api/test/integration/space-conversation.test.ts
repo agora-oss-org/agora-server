@@ -1,7 +1,7 @@
 // Integration: a space's one conversation. Served at the SDK's path (GET /spaces/:id/conversation,
 // useFetchSpaceConversation) and at the older /chat/spaces/:id/conversation, with the same gates;
 // one row per space however many people open it first; and nobody can plant one through
-// POST /chat/conversations. The last block runs migration 0067 over rows that break the rule.
+// POST /chat/conversations. The last block runs migration 0068 over rows that break the rule.
 import { readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import postgres from "postgres";
@@ -211,14 +211,14 @@ describe("space conversation (integration)", () => {
     expect(await rowsFor(spaceId)).toHaveLength(2);
   });
 
-  describe("migration 0067 over existing duplicates", () => {
+  describe("migration 0068 over existing duplicates", () => {
     it("keeps the busiest chat made by someone in the space, detaches the others, and deletes nothing", async () => {
       const spaceId = await newSpace();
       const untouchedSpaceId = await newSpace();
       const memberSpaceId = await newSpace();
       await join(alice, memberSpaceId);
       await getDb().insert(spaceMembers).values({ projectId, spaceId: memberSpaceId, userId: bob.id, role: "member", status: "banned" });
-      const statements = readFileSync("drizzle/0067_one_conversation_per_space.sql", "utf8").split("--> statement-breakpoint");
+      const statements = readFileSync("drizzle/0068_one_conversation_per_space.sql", "utf8").split("--> statement-breakpoint");
       const sql = postgres(normalizeConnString(process.env.TEST_DATABASE_URL!), { max: 1, prepare: false, onnotice: () => {} });
       const ROLLBACK = new Error("rollback");
       try {

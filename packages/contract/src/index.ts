@@ -11,3 +11,4 @@ export * from "./events.js";
 export * from "./push.js";
 export * from "./mentions.js";
 export * from "./gif.js";
+export * from "./security.js";

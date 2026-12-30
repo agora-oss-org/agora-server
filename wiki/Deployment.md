@@ -86,8 +86,14 @@ A few deploy-significant knobs beyond the data plane:
   enable Web Push dispatch (unset → push is a no-op); FCM/APNs providers are credential-gated. See
   [[API & Contract|API-Contract]].
 - **Settings-read-only operator** — `OPERATOR_RO_EMAILS` (comma-separated emails) marks accounts
-  that get the full operator/admin view but a `403 settings/read-only` on the five settings-save
-  endpoints. Powers a shared demo login without risking the deployment's own config. Unset = off.
+  that get the operator/admin view but can't save settings or grant/revoke roles
+  (`403 settings/read-only`) or read the security ledger (`403 security/ledger-denied`). Powers a shared
+  demo login without risking the deployment's own config. Unset = off.
+- **Security ledger** — Agora always records sign-in/account events (IP, user agent, attempted email) and
+  hourly request counts per account and IP; there is no off switch. `SECURITY_EVENT_RETENTION_DAYS`
+  (default 180) and `SECURITY_ACTIVITY_RETENTION_DAYS` (default 90) set how long rows are kept, applied by
+  a daily job in the bundled `cron` service — which needs `CRON_SECRET`, or nothing expires. Reflect this
+  in your privacy notice. See [[Security]].
 
 ## The front door (Caddy)
 
@@ -95,7 +101,8 @@ The `proxy` service is a **Caddy** front door — the single public entrypoint. 
 **automatic Let's Encrypt** certs (auto-renewed), serves the admin SPA (baked into its image), routes
 every service, and adds HSTS + security headers, a body-size cap, and an authoritative
 `X-Forwarded-For`. For a real domain set `SERVER_NAME=your.domain` (DNS → this host so ACME can
-validate on `:80`) and `RATE_LIMIT_TRUSTED_HOPS=1`.
+validate on `:80`) and `RATE_LIMIT_TRUSTED_HOPS=1` (the same value for the API and secure-chat: it also
+decides which IP the security ledger records).
 
 - ⚠️ **ACME defaults to Let's Encrypt _staging_** (untrusted certs, but safe against prod rate limits
   while you validate DNS/firewall). Set `ACME_CA=https://acme-v02.api.letsencrypt.org/directory` for

@@ -6,6 +6,7 @@
 // Trade-off: a crash loses the unflushed window (≤ FLUSH_INTERVAL_MS of counts) — acceptable for
 // usage metrics. On flush failure the snapshot is merged back so nothing is dropped on transient errors.
 import { sql } from "drizzle-orm";
+import { isForeignKeyViolation } from "@agora/core/db/errors";
 import { resolveDbFor } from "../db/index.js";
 import { logger } from "./logger.js";
 
@@ -51,14 +52,6 @@ function mergeBack(snapshot: [string, Bucket][]): void {
 }
 
 let flushing = false;
-
-/** Postgres `foreign_key_violation`. Drizzle wraps the driver error, so walk the cause chain. */
-function isForeignKeyViolation(e: unknown): boolean {
-  for (let cur = e; cur != null; cur = (cur as { cause?: unknown }).cause) {
-    if ((cur as { code?: unknown }).code === "23503") return true;
-  }
-  return false;
-}
 
 /** Flush accumulated deltas to `api_usage`. Safe to call concurrently (guarded). */
 export async function flushMetrics(): Promise<void> {

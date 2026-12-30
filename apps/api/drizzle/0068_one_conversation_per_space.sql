@@ -1,4 +1,4 @@
--- apps/api/drizzle/0067_one_conversation_per_space.sql
+-- apps/api/drizzle/0068_one_conversation_per_space.sql
 -- One `type = 'space'` conversation per space. The get-or-create was a select followed by an insert
 -- with nothing underneath, so two people opening a space's chat first could each create one; and
 -- POST /chat/conversations let any account create one for any space. Mirrored in the Drizzle schema

@@ -75,7 +75,7 @@ The honest picture is a **gradient**, coherent at every tier. Read it as "who ca
 | Observer | Square (feeds / Spaces / plaintext chat / social graph) | Secure-chat (MLS) |
 |---|---|---|
 | **Outside world** (with self-host + Tor) | **Nothing** — can't even find the door | **Nothing** — metadata + content both hidden |
-| **The host / operator** | *Can* read it — it's their box, and the features require it | **Blind — relays opaque ciphertext** (no plaintext columns; full E2E completes w/ Phase 2/3 client crypto); on self-host, metadata stays with you (exceeds Signal) |
+| **The host / operator** | *Can* read it — it's their box, and the features require it | **Blind — relays opaque ciphertext** (no plaintext columns; full E2E completes w/ Phase 2/3 client crypto); on self-host, metadata stays with you (exceeds Signal). That metadata **is** recorded: account, IP and hourly request counts ([`SECURITY.md`](./SECURITY.md#-what-agora-records-about-requests)) |
 | **Other members** | Per Space read-permissions ([`lib/space-access.ts`](../apps/api/src/lib/space-access.ts)); social-graph surfaces are k-anonymized / dyadic ([`SOCIAL-GRAPH.md`](./SOCIAL-GRAPH.md)) | Only their own MLS group |
 
 The two key reads:
@@ -170,6 +170,12 @@ square can be" goes from aspiration to defensible fact.
       cleanup** on content/account deletion — so a hard delete removes the plaintext row while its
       embedding, moderation analysis, and graph edges persist. "Delete means gone" requires propagating
       deletion to all derived stores.
+- [ ] **Shrink the signal ledger's footprint.** The server always records sign-in/account events (IP, user
+      agent, attempted email; 180 days by default) and hourly request counts per account + IP (90 days),
+      **secure-chat REST traffic included** (counts only, never content). It survives account deletion until
+      retention removes it, and only if the purge cron runs. A deliberate trade of privacy for abuse
+      protection: whoever obtains the database learns who connected, from where and how often. Details:
+      [`SECURITY.md`](./SECURITY.md#-what-agora-records-about-requests).
 - [ ] **Operator least-privilege** — scope DB-admin roles, lock down backups, audit that **logs never
       carry content**. (Agora's logging discipline already enforces this: `info`/`error` are
       message-only, raw payloads only on `debug` which is off in production — see `CLAUDE.md` →

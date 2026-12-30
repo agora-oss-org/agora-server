@@ -16,14 +16,14 @@ For operators:
 - **Deploy the API first, then the admin app at once.** `GET /reports/moderated` changed meaning, and the list it
   used to answer is at `GET /reports/resolved`. An older admin app on the new API shows open reports as handled ones
   and can't act on a space's chat reports; the new admin app needs the new API.
-- **Run migrations `0067` to `0073` before starting the new API** (`node scripts/migrate.mjs`, as for every release).
-  `0067` detaches duplicate chats of one space (nothing is deleted) and blocks message sends while it runs. `0070` copies the reported words onto existing chat reports.
+- **Run migrations `0068` to `0074` before starting the new API** (`node scripts/migrate.mjs`, as for every release).
+  `0068` detaches duplicate chats of one space (nothing is deleted) and blocks message sends while it runs. `0071` copies the reported words onto existing chat reports.
 - **A deleted chat message is always kept, with its files**, whatever `CONTENT_DELETE_MODE` says. If you promised your
   members that deleting a chat message erases it, change that promise. Deleting a whole conversation still erases it.
 - **Direct database reads (RLS) that change:** `select *` on `reports` and on `conversation_members` now fails with
-  permission denied, because only listed columns are readable (`0070`, `0071`); a deleted or moderator-removed message,
-  its reactions and its file rows are no longer returned (`0072`, `0073`); a space's chat is returned only to people
-  in the space (`0068`). A column added to those two tables later is unreadable there until it is granted.
+  permission denied, because only listed columns are readable (`0071`, `0072`); a deleted or moderator-removed message,
+  its reactions and its file rows are no longer returned (`0073`, `0074`); a space's chat is returned only to people
+  in the space (`0069`). A column added to those two tables later is unreadable there until it is granted.
 
 For client authors:
 - **Refused where it used to work:** a reply to a reply (`chat/invalid-parent`); an edit that leaves nothing
@@ -66,9 +66,9 @@ For client authors:
   returned resolved reports only, so a moderator's app never saw an open one. It now honours `spaceId`,
   `targetType`, `status` and `sortBy`, returns open and handled reports, and groups them by target
   (`userReports`, `reporterCount`, `status`, `actionTaken`, `target`, `space`). The old list, one row per
-  resolved report, is `GET /reports/resolved`; the admin app uses it, so deploy it right after the API. Migration `0069` adds
+  resolved report, is `GET /reports/resolved`; the admin app uses it, so deploy it right after the API. Migration `0070` adds
   `reports.resolution` and `reports.action_taken`; reports resolved earlier read as `actioned`.
-- **One conversation per space** (migration `0067`, a unique index). Two people opening a space's chat
+- **One conversation per space** (migration `0068`, a unique index). Two people opening a space's chat
   first at the same moment could each create one and split it; now one is created and both get it.
   **On upgrade**, a space that already has several keeps one: a conversation created by the space's
   owner or an active member comes first, then the one with the most messages. The others are
@@ -78,13 +78,6 @@ For client authors:
 - **A deleted space's chat is no longer opened**, and a private space answers a non-member
   `404 spaces/not-found` instead of `403`, as `GET /spaces/:id` does. A malformed space id is
   the same `404` instead of a `500`.
-- **Space member routes accept the membership id as well as the user id.** `:memberId` on
-  `DELETE /spaces/:id/members/:memberId` and `PATCH …/role|approve|decline|ban|unban` was always
-  read as the member's **user** id, while the SDK's upstream docs (and `membershipId` in the member
-  list) describe the **membership record's** id — an app following the docs got a 404. The value is
-  now resolved after the role check: a membership row of that space with that id wins, otherwise it
-  is taken as a user id, so existing callers are unaffected. A membership id from another space
-  never resolves, and a non-UUID is `404 spaces/member-not-found` instead of a `500`.
 
 ### Added
 - **`POST /chat/conversations` answers the creator's inbox row**: `currentMember`, `unreadCount`, `lastMessage` and
@@ -104,7 +97,7 @@ For client authors:
 - **`PATCH /spaces/:id/chat/reports/:reportId`**, the route the SDK's `useHandleSpaceChatReport` calls:
   a space's moderators remove the message, ban its author from the space, or dismiss. A moderator sees the
   reported message in full even after its author deleted it.
-- **A chat report keeps the words that were reported** (migration `0070`), so editing or deleting the message
+- **A chat report keeps the words that were reported** (migration `0071`), so editing or deleting the message
   no longer hides them from the moderator, who also sees what became of it (`snapshot`, `targetState`). The
   admin app's review dialog shows them. Existing reports get the message as it is at the upgrade. **Client impact:**
   the new columns are closed to a reporter reading their own report directly (RLS), so `select *` on `reports` now
@@ -119,27 +112,17 @@ For client authors:
 - **`GET /spaces/:id/conversation`** — the path the SDK's `useFetchSpaceConversation` calls; without it a
   space's chat never opened. `GET /chat/spaces/:id/conversation` stays for older clients, and both
   run the same handler (`lib/space-conversation.ts`).
-- **`PATCH /spaces/:id/members/:memberId/ban`** — the route the SDK's `useBanMember` (v7.13.5) calls.
-  Sets the member's row to `banned`, creating it if they had none (a pre-emptive ban), and resets
-  their role to `member` so an unban never restores moderator powers. A banned row is not a
-  membership, so they are out of the space and `membersCount` drops. Gated to active
-  admins/moderators, the space owner and project admins, on a strict ladder — you can only ban
-  someone **below** you (`lib/space-member-transitions.ts` `banRefusal`): a moderator can't ban a
-  moderator or admin, an admin can't ban an admin (`403 spaces/insufficient-role`). The owner can
-  never be banned (`403 spaces/cannot-ban-owner`); nobody bans themselves
-  (`400 spaces/cannot-ban-self`); an id that isn't an account in the project is
-  `404 spaces/member-not-found`. Idempotent. Returns `{ message, membership: { id, status } }`.
 
 ### Security
 - **A deleted chat message no longer leaves its words behind elsewhere.** Its mentions and metadata were still
   served after a soft delete; a direct database read by a member (RLS) returned the whole row, and its author
   the addresses of its files; its search embedding, and its text while queued for one, stayed. Migration
-  `0072` closes the reads and removes what earlier deletes left.
+  `0073` closes the reads and removes what earlier deletes left.
 - **A moderator-removed chat message can no longer be read directly from the database by a member** (RLS,
-  migration `0073`), nor its files' addresses by its author. The API already left it out.
+  migration `0074`), nor its files' addresses by its author. The API already left it out.
 - **Other people no longer see that you muted a conversation.** `mutedUntil` / `mutedForever` were on every row
   of `GET /chat/conversations/:id/members`, so any member could see who had muted it. They are now only on your
-  own row. Migration `0071` closes the same read over RLS. **Client impact:** both fields are absent, not
+  own row. Migration `0072` closes the same read over RLS. **Client impact:** both fields are absent, not
   null, on other members. Reading the table directly, `select *` on `conversation_members` and reading your
   own mute now fail with a permission error; list the columns, and take your mute from the API.
 - **A chat message can be reported only by someone who can see it.** The conversation route stored whatever
@@ -167,7 +150,7 @@ For client authors:
   open sockets leave the room), and every chat route, the socket's room join, the inbox, unread
   counts, live events, push and message search check the space membership too, so rows left over from
   before this release grant nothing. Deleting a space closes its chat. A duplicate detached by
-  migration `0067` is open to nobody. Migration `0068` applies the rule to `match_content` and the RLS
+  migration `0068` is open to nobody. Migration `0069` applies the rule to `match_content` and the RLS
   self-access policies. Rejoining and opening the chat restores access.
 - **Admin rights in a space's chat come from the space.** Whoever opened the chat first was its creator and
   could delete it, and a demoted space admin kept admin rights in it. Update, delete, and adding and
@@ -189,6 +172,41 @@ For client authors:
   be its admin. The type is now refused (`400`); a space's conversation comes only from opening it,
   which requires an active membership. A conversation planted before this, if it is the space's only one, is not detected and
   stays the space's chat; whoever planted it has no rights in it unless the space gives them.
+
+### Fixed
+- **A server failure while a socket connects no longer strands the client.** A database or Redis error in the
+  handshake was answered `unauthorized`, on which the socket client gives up, so someone with a valid token got no
+  live events until it rotated (up to 30 minutes). The server now closes the connection after 2 to 5 seconds and
+  the client reconnects by itself; it is never let in unchecked. A bad token and a suspension are refused as
+  before. If you register a DB resolver (`setDbResolver`), throw a 4xx `ApiError` for a project you refuse; any
+  other error is taken for a failure and retried.
+- **Reacting to a chat message no longer drops your own highlight.** The toggle answered only
+  `reactionCounts`; it now also answers `userReactions` and `delta`, which the SDK reads. Two toggles at
+  once no longer fail or leave the counts wrong. **Client impact:** adding a reaction takes exactly one
+  visible character, at most 10 code points (`400 chat/invalid-emoji`). Older, longer ones can be taken back.
+- **A reply to a reply is refused** (`400 chat/invalid-parent`). Threads are one level deep in the SDK, so such a
+  message was counted on the reply and never shown in the thread. Ones already stored stay readable.
+- **An edit can't leave a chat message empty** (`400 chat/empty-message`): no content, gif or file.
+- **Editing a chat message keeps its files, author and your reactions** in the response, which the SDK stores
+  as the whole message.
+- **Sending a chat message with `parentMessageId: null` or `quotedMessageId: null` works**; it was a `400`.
+- **A multipart chat send follows the same rules as a JSON one** (content length, id format, mentions and
+  metadata shape). Broken JSON in a field is a `400` instead of being dropped, a malformed id a `400`
+  instead of a `500`.
+
+## [0.24.0] - 2026-12-29
+
+### Security
+- **Remove-member now has a rank check.** `DELETE /spaces/:id/members/:memberId` let any moderator
+  remove an admin, a fellow moderator, or the owner's own membership row. It now follows the ban
+  ladder (`removeRefusal`): only someone **below** the caller can be removed
+  (`403 spaces/insufficient-role`), and the space owner never (`403 spaces/cannot-remove-owner`).
+  Removing yourself stays allowed — it is leaving.
+- **A shared read-only owner login could hand out admin rights.** The settings-read-only cap follows the
+  account's email and covered only settings saves, so anyone signed in as the public demo owner could grant
+  `admin` to an account of their own and escape it. Role and steward grants/revokes are now refused.
+  **Existing grants are not removed:** if you ran such a login, audit `project_roles` for rows whose
+  `granted_by_id` is that account, and for grants made by those grantees (`docs/SECURITY.md` → *Upgrading*).
 - **A ban can no longer be shed by leaving and rejoining.** `DELETE /spaces/:id/leave` deleted the
   caller's membership row whatever its status, so a banned member could leave and `POST …/join`
   again with a clean row. Leave now keeps a `banned` row (same `200` reply); a rejoin returns the
@@ -227,26 +245,74 @@ For client authors:
   can't reach a client either. **Client impact:** a non-GIPHY GIF source (Tenor, self-hosted) is now
   rejected, and `altText`/`aspectRatio` must match the SDK's `GifData` (`aspectRatio` a decimal string).
 
+### Changed
+- **⚠️ Behaviour change: settings-read-only logins can no longer grant or revoke roles.** Accounts in
+  `OPERATOR_RO_EMAILS` (the shared demo login) now get `403 settings/read-only` from `POST /roles`,
+  `DELETE /roles/:userId/:role`, `POST /steward/stewards` and `DELETE /steward/stewards/:userId`, on top of
+  the settings saves already blocked. They can still list grants. See **Security** below for why, and for
+  the audit to run if you shared such a login.
+- **`clientIp` moved to `@agora/core/lib/client-ip`** so both services share it; `apps/api`'s
+  `lib/rate-limit.ts` re-exports it. Rate limiting behaves as before.
+- **`docker-compose.prod.yml` passes `RATE_LIMIT_TRUSTED_HOPS` to `secure-chat`** (default `1`), which now
+  needs it to record the right client IP.
+- **Space member routes accept the membership id as well as the user id.** `:memberId` on
+  `DELETE /spaces/:id/members/:memberId` and `PATCH …/role|approve|decline|ban|unban` was always
+  read as the member's **user** id, while the SDK's upstream docs (and `membershipId` in the member
+  list) describe the **membership record's** id — an app following the docs got a 404. The value is
+  now resolved after the role check: a membership row of that space with that id wins, otherwise it
+  is taken as a user id, so existing callers are unaffected. A membership id from another space
+  never resolves, and a non-UUID is `404 spaces/member-not-found` instead of a `500`.
+
+### Added
+- **Signal ledger: Agora now records who made security-relevant requests.** Migration
+  `0067_security_ledger` (needs Postgres 15+) adds `security_events` — one row per sign-in/account event
+  with IP address, user agent and, where relevant, the attempted email — and `security_activity_hourly`,
+  request totals per hour, account, IP, area and read/write. Always on, with no off switch; rows outlive
+  the account they describe; a ledger failure never fails a request. The OAuth provider stored on
+  `oauth_login` is the one Supabase confirmed for the account, or empty. It never holds passwords, tokens,
+  request bodies or message content. **Deployers: update your privacy notice** from `docs/SECURITY.md` →
+  *What Agora records about requests*, which also lists the known limits.
+- **Ledger rows mark new accounts and linked providers.** `external_login` and `oauth_login` store
+  `newAccount` (whether that sign-in created the account), and `oauth_login` also stores `flow`: `signin`, or
+  `link` when a provider was added to an existing account.
+- **What the ledger leaves empty or out.** The IP comes only from `X-Forwarded-For`, never from the forgeable
+  `X-Real-IP`: with fewer forwarded entries than `RATE_LIMIT_TRUSTED_HOPS` it is empty, which is what happens
+  behind a CDN unless the bundled Caddy is given `trusted_proxies` (`deploy/proxy/README.md`). A token from
+  another project is recorded without its account. An anonymous sign-out that ended no session adds no row.
+- **`@agora/secure-chat` now records activity counts.** Its REST requests are counted by account, IP and
+  hour, under the single label `secure-chat`; CORS preflights are excluded and realtime `/secure-socket/`
+  traffic is not counted. Content, ciphertext and conversation/group/device ids are never recorded.
+- **`GET /v7/:projectId/admin/security/events` and `…/activity`** — filterable, paginated ledger reads for
+  project admins and operators; settings-read-only logins are refused (`403 security/ledger-denied`).
+- **`POST /internal/cron/purge-security-ledger`** (and `scripts/purge-security-ledger.mjs`) deletes rows past
+  retention: `SECURITY_EVENT_RETENTION_DAYS` (default 180) and `SECURITY_ACTIVITY_RETENTION_DAYS` (default
+  90). Scheduled daily in the bundled `agora-cron` image, so deploy the new cron image too and make sure
+  `CRON_SECRET` is set, or nothing expires.
+- **`agora_security_activity_dropped_total`** (API) — requests left out of the hourly counts because the
+  in-memory cap was reached; charted on the Grafana Overview dashboard.
+- **`PATCH /spaces/:id/members/:memberId/ban`** — the route the SDK's `useBanMember` (v7.13.5) calls.
+  Sets the member's row to `banned`, creating it if they had none (a pre-emptive ban), and resets
+  their role to `member` so an unban never restores moderator powers. A banned row is not a
+  membership, so they are out of the space and `membersCount` drops. Gated to active
+  admins/moderators, the space owner and project admins, on a strict ladder — you can only ban
+  someone **below** you (`lib/space-member-transitions.ts` `banRefusal`): a moderator can't ban a
+  moderator or admin, an admin can't ban an admin (`403 spaces/insufficient-role`). The owner can
+  never be banned (`403 spaces/cannot-ban-owner`); nobody bans themselves
+  (`400 spaces/cannot-ban-self`); an id that isn't an account in the project is
+  `404 spaces/member-not-found`. Idempotent. Returns `{ message, membership: { id, status } }`.
+- **`bootstrap-gotrue-role.sql` — GoTrue's database role on a Postgres that isn't `supabase/postgres`.**
+  `deploy/db/init-auth-role.sql` only covers the `supabase/postgres` image (whose `supabase_auth_admin`
+  role pre-exists). On a plain Postgres the naive `CREATE ROLE` + `GRANT` still crash-loops GoTrue
+  twice (`permission denied for schema public` — its `schema_migrations` table follows `search_path`;
+  `must be owner of function uid` — it ships its own `auth.uid()`). The new idempotent script pins
+  `search_path`, transfers `auth` schema + function ownership, and takes the password as a psql
+  variable; verified on `postgres:17` (16 tables in `auth`, nothing in `public`, RLS's `auth.uid()`
+  still callable). `docs/SELF-HOSTING.md` gained a "GoTrue on your own Postgres" section, a
+  production deployment checklist, and a troubleshooting table of real failures; `docs/SECURITY.md`
+  gained the GoTrue/SSO posture (§10); the stale "OAuth is unavailable without Supabase" statements in
+  SELF-HOSTING and the cheat-sheet's `DEFAULT_AUTH_PROVIDER=native` default were corrected.
+
 ### Fixed
-- **A server failure while a socket connects no longer strands the client.** A database or Redis error in the
-  handshake was answered `unauthorized`, on which the socket client gives up, so someone with a valid token got no
-  live events until it rotated (up to 30 minutes). The server now closes the connection after 2 to 5 seconds and
-  the client reconnects by itself; it is never let in unchecked. A bad token and a suspension are refused as
-  before. If you register a DB resolver (`setDbResolver`), throw a 4xx `ApiError` for a project you refuse; any
-  other error is taken for a failure and retried.
-- **Reacting to a chat message no longer drops your own highlight.** The toggle answered only
-  `reactionCounts`; it now also answers `userReactions` and `delta`, which the SDK reads. Two toggles at
-  once no longer fail or leave the counts wrong. **Client impact:** adding a reaction takes exactly one
-  visible character, at most 10 code points (`400 chat/invalid-emoji`). Older, longer ones can be taken back.
-- **A reply to a reply is refused** (`400 chat/invalid-parent`). Threads are one level deep in the SDK, so such a
-  message was counted on the reply and never shown in the thread. Ones already stored stay readable.
-- **An edit can't leave a chat message empty** (`400 chat/empty-message`): no content, gif or file.
-- **Editing a chat message keeps its files, author and your reactions** in the response, which the SDK stores
-  as the whole message.
-- **Sending a chat message with `parentMessageId: null` or `quotedMessageId: null` works**; it was a `400`.
-- **A multipart chat send follows the same rules as a JSON one** (content length, id format, mentions and
-  metadata shape). Broken JSON in a field is a `400` instead of being dropped, a malformed id a `400`
-  instead of a `500`.
 - **The compose `demo` service passed only 7 of the demo image's 11 runtime knobs.** Three of the four
   it dropped default to values that are wrong for any self-hosted deployment:
   `AGORA_DEMO_BASE_PATH` (image default `/`, but the front door serves the demo under `/demo/` via
@@ -270,19 +336,6 @@ For client authors:
   `.env.*.example` templates now ship `/**` globs and list the API origin alongside the front ends;
   `docs/SELF-HOSTING.md` (with a browser-free `state`-JWT verification snippet), `docs/CHEAT-SHEET.md`
   and `wiki/Deployment.md` document the trap.
-
-### Added
-- **`bootstrap-gotrue-role.sql` — GoTrue's database role on a Postgres that isn't `supabase/postgres`.**
-  `deploy/db/init-auth-role.sql` only covers the `supabase/postgres` image (whose `supabase_auth_admin`
-  role pre-exists). On a plain Postgres the naive `CREATE ROLE` + `GRANT` still crash-loops GoTrue
-  twice (`permission denied for schema public` — its `schema_migrations` table follows `search_path`;
-  `must be owner of function uid` — it ships its own `auth.uid()`). The new idempotent script pins
-  `search_path`, transfers `auth` schema + function ownership, and takes the password as a psql
-  variable; verified on `postgres:17` (16 tables in `auth`, nothing in `public`, RLS's `auth.uid()`
-  still callable). `docs/SELF-HOSTING.md` gained a "GoTrue on your own Postgres" section, a
-  production deployment checklist, and a troubleshooting table of real failures; `docs/SECURITY.md`
-  gained the GoTrue/SSO posture (§10); the stale "OAuth is unavailable without Supabase" statements in
-  SELF-HOSTING and the cheat-sheet's `DEFAULT_AUTH_PROVIDER=native` default were corrected.
 
 ## [0.23.0] - 2026-08-25
 
@@ -2728,7 +2781,8 @@ cloud Supabase — no stubbed endpoints remain.
   (`@agora/*`), a repointed fork of `@replyke/core`.
 - Backlog: rate limiting, refresh-token cleanup sweep, RLS write policies, turnkey deploy guide.
 
-[Unreleased]: https://github.com/jenova-marie/agora/compare/v0.23.0...HEAD
+[Unreleased]: https://github.com/jenova-marie/agora/compare/v0.24.0...HEAD
+[0.24.0]: https://github.com/jenova-marie/agora/compare/v0.23.0...v0.24.0
 [0.23.0]: https://github.com/jenova-marie/agora/compare/v0.22.1...v0.23.0
 [0.22.1]: https://github.com/jenova-marie/agora/compare/v0.22.0...v0.22.1
 [0.22.0]: https://github.com/jenova-marie/agora/compare/v0.21.0...v0.22.0

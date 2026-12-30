@@ -1,7 +1,7 @@
-// Unit tests for isDbConnectionError — the classifier that decides whether a thrown DB error is a
+// Unit tests for the DB error classifiers. isDbConnectionError — the classifier that decides whether a thrown DB error is a
 // *reachability* failure (→ retryable 503) or a query/constraint error (→ 500, a real bug). No DB.
 import { describe, expect, it } from "vitest";
-import { isDbConnectionError } from "./errors.js";
+import { isDbConnectionError, isForeignKeyViolation } from "./errors.js";
 
 describe("isDbConnectionError", () => {
   // postgres.js (pinned ^3.4.9) connection-lifecycle codes — src/errors.js `Errors.connection`.
@@ -44,5 +44,21 @@ describe("isDbConnectionError", () => {
     expect(isDbConnectionError(null)).toBe(false);
     expect(isDbConnectionError(undefined)).toBe(false);
     expect(isDbConnectionError("ECONNREFUSED")).toBe(false);
+  });
+});
+
+describe("isForeignKeyViolation", () => {
+  const driverError = (code: string) => Object.assign(new Error("driver"), { code });
+
+  it("matches the driver error, bare or wrapped (Drizzle puts it under .cause)", () => {
+    expect(isForeignKeyViolation(driverError("23503"))).toBe(true);
+    expect(isForeignKeyViolation(new Error("Failed query", { cause: driverError("23503") }))).toBe(true);
+    expect(isForeignKeyViolation(new Error("a", { cause: new Error("b", { cause: driverError("23503") }) }))).toBe(true);
+  });
+
+  it("rejects everything else", () => {
+    for (const e of [driverError("23505"), driverError("ECONNRESET"), new Error("plain"), null, undefined, "23503"]) {
+      expect(isForeignKeyViolation(e)).toBe(false);
+    }
   });
 });

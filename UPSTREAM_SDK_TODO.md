@@ -92,7 +92,7 @@ Source: `packages/core/src/hooks/relationships/blocks/`.
 - [x] `PATCH /spaces/:spaceId/chat/reports/:reportId` — `useHandleSpaceChatReport`. Body read:
       `{ messageId, actions, summary, userId, reason, actingUserId }`. The server has the
       matching routes for entity and comment reports (`/spaces/:id/reports/entity/:entityId`,
-      `…/comment/:commentId`) and, since migration `0069`, this one.
+      `…/comment/:commentId`) and, since migration `0070`, this one.
 
 ### Auth
 

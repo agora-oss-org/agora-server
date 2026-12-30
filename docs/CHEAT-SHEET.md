@@ -129,7 +129,7 @@ Postgres works too — see the bootstrap scripts in [`docs/SELF-HOSTING.md`](SEL
 | Var | | Value & where to get it |
 |---|---|---|
 | `SERVER_NAME` | ◻️ | Your **domain** (e.g. `agora.example.com`) → auto-HTTPS via Let's Encrypt (DNS must point here; `:80`+`:443` reachable). · `:80` → **plain HTTP**, no TLS/ACME (behind your own terminator/CDN, or local dev). · *unset* → `localhost` with Caddy's internal CA. |
-| `RATE_LIMIT_TRUSTED_HOPS` | ◻️ | `1` (default) — one hop = the bundled Caddy. Use `2` only if a CDN/LB sits **in front of** Caddy. |
+| `RATE_LIMIT_TRUSTED_HOPS` | ◻️ | `1` (default) — one hop = the bundled Caddy. Use `2` only if a CDN/LB sits **in front of** Caddy; this also needs Caddy `servers { trusted_proxies static <ranges> }`, without which the forwarded chain has one entry and the ledger IP is recorded as empty ([how](../deploy/proxy/README.md#plain-http--behind-an-external-tls-terminator)). Same value for `agora` **and** `secure-chat`: it also decides which IP the security ledger records. |
 | `ACME_CA` | ◻️ | ACME directory. **Defaults to Let's Encrypt _staging_** (untrusted certs — browsers warn — but no prod rate-limit risk while you validate DNS/firewall). ⚠️ **Going live:** set `https://acme-v02.api.letsencrypt.org/directory` for real, trusted certs. Only affects a real-domain `SERVER_NAME` (`localhost`/`:80` never hit ACME). |
 | `ACME_EMAIL` | ◻️ | Let's Encrypt expiry notices. Certs issue fine without it (also uncomment `email` in the Caddyfile to use). |
 | `CADDYFILE` / `CADDY_CERTS_DIR` | ◻️ | **Onion / static-cert mode only:** `./deploy/proxy/Caddyfile.onion` + a dir holding `site.pem`/`site.key`. See [`deploy/proxy/README.md`](../deploy/proxy/README.md). |
@@ -167,8 +167,9 @@ Postgres works too — see the bootstrap scripts in [`docs/SELF-HOSTING.md`](SEL
 | Semantic search (embeddings) | `VOYAGE_API_KEY` | ◻️ | [dashboard.voyageai.com](https://dashboard.voyageai.com) → *API Keys*. Unset → search falls back to ILIKE. |
 | RAG `/search/ask` | `ANTHROPIC_API_KEY` | ◻️ | [console.anthropic.com](https://console.anthropic.com). |
 | Operators (god-view) | `OPERATOR_EMAILS` / `OPERATOR_USER_IDS` | ◻️ | **You choose** — your admin email(s) / profile UUID(s), comma-separated. Unset → no operators. |
-| Settings-read-only operator (shared demo login) | `OPERATOR_RO_EMAILS` | ◻️ | **You choose** — comma-separated emails that get full operator view but a `403 settings/read-only` on the five settings-save endpoints. Unset → feature off. |
-| Cron jobs | `CRON_SECRET` | ◻️ | Gates `POST /internal/cron/*` (503 until set). `openssl rand -base64 32`. |
+| Settings-read-only operator (shared demo login) | `OPERATOR_RO_EMAILS` | ◻️ | **You choose** — comma-separated emails that get the operator view but can't save settings or grant/revoke roles (`403 settings/read-only`) or read the security ledger (`403 security/ledger-denied`). Unset → feature off. |
+| Cron jobs | `CRON_SECRET` | ◻️ | Gates `POST /internal/cron/*` (503 until set). `openssl rand -base64 32`. Set it: without it the security ledger is never purged. |
+| Security ledger retention | `SECURITY_EVENT_RETENTION_DAYS` / `SECURITY_ACTIVITY_RETENTION_DAYS` | ◻️ | Days to keep recorded sign-in/account events (`180`) and hourly request counts (`90`). Recording has no off switch — see [`SECURITY.md`](SECURITY.md#-what-agora-records-about-requests). |
 | Content-delete semantics | `CONTENT_DELETE_MODE` | ◻️ | `hard` (default) → deleting an entity/comment/event truly `DELETE`s the row (FK cascade) **and** removes its media from storage. `soft` → recoverable tombstone, media kept. A standard chat message is always hidden and kept, in either mode. |
 | OAuth callbacks behind a proxy | `PUBLIC_BASE_URL` | ◻️ | Your public origin, e.g. `https://api.example.com` — used to build absolute OAuth callback URLs. |
 | Tracing/metrics (bundled LGTM) | `OTEL_SDK_DISABLED`, `OTEL_*_ENDPOINT` | ◻️ | `--profile observability` brings up Alloy + Tempo/Mimir/Loki/Grafana; the apps already point their OTLP at `alloy`, so just set `OTEL_SDK_DISABLED=false`. Or point `OTEL_*_ENDPOINT` at your own collector. Off by default. |

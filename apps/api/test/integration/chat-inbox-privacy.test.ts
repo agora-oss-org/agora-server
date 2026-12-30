@@ -240,7 +240,7 @@ describe("mute state is private", () => {
     expect(JSON.stringify(r.body)).not.toMatch(MUTE);
   });
 
-  it("is not readable over RLS either (migration 0071, safe to run again)", async () => {
+  it("is not readable over RLS either (migration 0072, safe to run again)", async () => {
     const [bob, carol] = [await createUser(projectId), await createUser(projectId)];
     const g = await group(bob, carol);
     const authUserId = crypto.randomUUID();
@@ -262,7 +262,7 @@ describe("mute state is private", () => {
       }
     };
     await check(); // as the migrations left it
-    const file = readFileSync(new URL("../../drizzle/0071_private_mute_state.sql", import.meta.url), "utf8");
+    const file = readFileSync(new URL("../../drizzle/0072_private_mute_state.sql", import.meta.url), "utf8");
     for (const s of file.split("--> statement-breakpoint")) if (s.trim()) await getDb().execute(sql.raw(s));
     await check();
   });

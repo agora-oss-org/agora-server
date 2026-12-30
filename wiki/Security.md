@@ -41,6 +41,16 @@ underneath as a verified backstop.
   policies were revoked in migration `0064`); `authenticated` still denies any private-space, removed,
   or draft row directly.
 
+## What is recorded about requests
+
+Agora keeps an always-on **signal ledger** for investigating abuse: sign-in and account events (time,
+outcome, account, IP address, user agent, attempted email) for 180 days by default, and hourly request
+counts per account and IP address for 90. Secure chat adds request counts only, never content. Only the
+project's owners and admins and the platform operator can read it; settings-read-only demo logins cannot.
+It never holds passwords, tokens or message content. Deployers should reflect it in their privacy notice —
+exact fields, retention and known limits:
+[`docs/SECURITY.md`](https://github.com/agora-oss-org/agora-server/blob/root/docs/SECURITY.md#-what-agora-records-about-requests).
+
 ## Principles enforced in every change
 
 - Validate **and authorize** on the server for every request; fail **closed**.

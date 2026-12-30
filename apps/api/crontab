@@ -28,6 +28,10 @@
 # lazy-expiry hides expired blobs on read regardless, so a missed sweep only delays storage reclamation.
 */5 * * * * sh -c '[ -n "$SECURE_CHAT_URL" ] && curl -fsS -m 30 -X POST -H "X-Cron-Secret: $CRON_SECRET" "$SECURE_CHAT_URL/internal/cron/purge-restore-blobs" || true'
 
+# Daily (03:30 UTC): delete signal-ledger rows past retention (SECURITY_EVENT_RETENTION_DAYS /
+# SECURITY_ACTIVITY_RETENTION_DAYS, read by the API). Without this job recorded IPs and emails never expire.
+30 3 * * * sh -c 'curl -fsS -m 300 -X POST -H "X-Cron-Secret: $CRON_SECRET" "$AGORA_URL/internal/cron/purge-security-ledger"'
+
 # Weekly (Sunday 04:00 UTC): re-materialize the Constellation snapshot. The endpoint's ~6-week per-project
 # epoch gate makes most runs a cheap no-op (and self-heals a missed week); the long timeout covers GDS
 # Louvain over the whole graph. §12 keeps this deliberately slow ("seasonal", never per-load).

@@ -268,13 +268,15 @@ OTEL_TRACES_ENDPOINT=http://localhost:4318/v1/traces
 OTEL_METRICS_ENDPOINT=http://localhost:4318/v1/metrics
 OTEL_LOGS_ENDPOINT=http://localhost:4318/v1/logs
 # OTEL_SDK_DISABLED=true                        # turn OpenTelemetry off entirely (no collector needed)
-CRON_SECRET=                                   # gates the POST /internal/cron/* triggers (digests, recompute, token purge)
+CRON_SECRET=                                   # gates the POST /internal/cron/* triggers (digests, recompute, token purge, security-ledger purge, …)
 
 # Edge rate limiting (optional; off unless a max is set). Behind a proxy — client IP from X-Forwarded-For.
 RATE_LIMIT_WINDOW_SECONDS=60                    # window length
 RATE_LIMIT_MAX=                                # general per-IP cap per window (unset = no general limit)
 RATE_LIMIT_AUTH_MAX=                           # stricter cap for /auth/* (unset = falls back to RATE_LIMIT_MAX)
 RATE_LIMIT_TRUSTED_HOPS=1                       # trusted proxies in front; client IP = this many hops from the RIGHT of XFF
+SECURITY_EVENT_RETENTION_DAYS=180              # signal ledger: days to keep sign-in/account events
+SECURITY_ACTIVITY_RETENTION_DAYS=90            # signal ledger: days to keep hourly request counts (purge cron applies both)
 REDIS_URL=                                     # optional shared store for multi-replica limits (see "Redis ACL" below)
 
 # Semantic search — Voyage AI (optional)
@@ -445,7 +447,9 @@ from the right** of `X-Forwarded-For` — i.e. the entries your trusted proxies 
 a client-supplied left-most value. Set it to the number of trusted proxies in front of the app: **1**
 for a single edge — the bundled Caddy front door (`docker compose --profile supabase`) or one CDN/LB; **2**
 when you chain two proxies (e.g. a CDN in front of the Caddy front door). Falls back to `X-Real-IP` then
-`"unknown"`.
+`"unknown"`. The parser (`clientIp`) lives in `@agora/core/lib/client-ip`; the signal ledger reads
+the same `X-Forwarded-For` hop but never `X-Real-IP`, and records no address when the chain is short or the
+entry isn't a valid IP ([docs/SECURITY.md](../../docs/SECURITY.md#-what-agora-records-about-requests)).
 
 **Multi-replica (optional Redis).** The default store is in-process, so behind **N** replicas the
 ceiling is ~N×limit. Set **`REDIS_URL`** to count in a shared store instead, so the cap holds across

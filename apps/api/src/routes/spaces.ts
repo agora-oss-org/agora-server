@@ -21,7 +21,7 @@ import { isProjectAdmin } from "../lib/project-roles.js";
 import { spaceRepGate } from "../middleware/space-rep.js";
 import { enrichSpaceReputation } from "../lib/space-reputation-enrich.js";
 import { resolveMemberListStatuses } from "../lib/space-member-list.js";
-import { MEMBER_TRANSITIONS, memberTransitionError, type BanActor, type MemberAction } from "../lib/space-member-transitions.js";
+import { MEMBER_TRANSITIONS, memberTransitionError, removeRefusal, type BanActor, type MemberAction } from "../lib/space-member-transitions.js";
 import { discoverableSpacesSql, assertSpaceVisible, assertSpaceVisibleById, spaceVisibleToViewer } from "../lib/space-visibility.js";
 import { announcePostingRule, respondWithSpaceConversation } from "../lib/space-conversation.js";
 import { assertMayBan, writeBan } from "../lib/space-bans.js";
@@ -456,11 +456,20 @@ export const spaceRoutes = new Hono<{ Variables: Variables }>()
   })
   .delete("/:id/members/:memberId", requireAuth, async (c) => {
     const space = await getSpace(c);
-    await requireSpaceRole(c, space, ["admin", "moderator"]);
+    const actorRole = await requireSpaceRole(c, space, ["admin", "moderator"]);
     // Removing a member must never erase a ban: the banned row is the record that keeps them out, and
     // deleting it would let them rejoin clean. Lifting a ban is its own action (…/unban). The status
     // guard is in the DELETE itself, so a ban landing mid-request is still kept.
     const targetId = await memberUserId(c, space);
+    // Same ladder as ban: only someone BELOW the caller can be removed (a moderator can't remove an
+    // admin or a fellow moderator), and never the space owner. Removing yourself is just leaving.
+    const uid = c.var.auth!.userId;
+    const refusal = removeRefusal({
+      actor: banActor(c, space, actorRole),
+      isSelf: targetId === uid, targetIsSpaceOwner: space.userId === targetId,
+      target: await membershipOf(c.var.projectId, space.id, targetId),
+    });
+    if (refusal) throw refusal;
     const removed = await endSpaceMembership(c.var.projectId, space.id, targetId, (tx) => tx.delete(spaceMembers).where(and(
       eq(spaceMembers.projectId, c.var.projectId), eq(spaceMembers.spaceId, space.id),
       eq(spaceMembers.userId, targetId), ne(spaceMembers.status, "banned"),

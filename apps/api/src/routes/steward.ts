@@ -1,7 +1,8 @@
 // /v7/:projectId/steward/*  — conflict-resolution caseload + steward grant management.
 //
 // Gating: every route requires auth; case routes need steward / project-admin / operator
-// (requireSteward), grant management needs project owner / operator (requireProjectOwner). Steward
+// (requireSteward), grant management needs project owner / operator (requireProjectOwner), and
+// granting/revoking is also denied to settings-read-only principals (see routes/roles.ts). Steward
 // privilege is SCOPED HERE — the case-detail
 // endpoint fetches the subject content directly (the route is already gated) rather than threading an
 // isSteward bypass through the global moderation/space gates, keeping blast radius small.
@@ -29,7 +30,7 @@ import { listStewardIds, grantSteward, revokeSteward } from "../lib/stewards.js"
 import { notAboutOwnMessage } from "../lib/reports.js";
 import { parseBody } from "../lib/validation.js";
 import { Errors } from "../http/errors.js";
-import { isProjectAdmin, requireProjectOwner } from "../lib/project-roles.js";
+import { isProjectAdmin, requireProjectOwner, assertSettingsWritable } from "../lib/project-roles.js";
 
 type Ctx = Context<{ Variables: Variables }>;
 type CaseRow = typeof stewardCases.$inferSelect;
@@ -348,7 +349,7 @@ export const stewardRoutes = new Hono<{ Variables: Variables }>()
     logger.info({ projectId: c.var.projectId, caseId: row.id, stewardId, kind: body.kind, channels: opened.length }, "steward: mediation channel(s) opened");
     return c.json({ channels: opened.map(shapeChannel) }, 201);
   })
-  // ── Steward grant management (project owner / operator).
+  // ── Steward grant management (project owner / operator; settings-read-only principals may only list).
   .get("/stewards", requireAuth, async (c) => {
     requireProjectOwner(c);
     const ids = await listStewardIds(c.var.projectId);
@@ -357,6 +358,7 @@ export const stewardRoutes = new Hono<{ Variables: Variables }>()
   })
   .post("/stewards", requireAuth, async (c) => {
     requireProjectOwner(c);
+    assertSettingsWritable(c);
     const body = parseBody(grantSchema, await c.req.json().catch(() => ({})), "steward");
     const [p] = await getDb().select({ id: profiles.id }).from(profiles)
       .where(and(eq(profiles.projectId, c.var.projectId), eq(profiles.id, body.userId))).limit(1);
@@ -367,6 +369,7 @@ export const stewardRoutes = new Hono<{ Variables: Variables }>()
   })
   .delete("/stewards/:userId", requireAuth, async (c) => {
     requireProjectOwner(c);
+    assertSettingsWritable(c);
     await revokeSteward(c.var.projectId, c.req.param("userId"));
     logger.info({ projectId: c.var.projectId, profileId: c.req.param("userId"), revokedBy: c.var.auth!.userId }, "steward: revoked");
     return c.json({ success: true });

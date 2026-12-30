@@ -12,7 +12,7 @@ FROM "chat_messages" m
 WHERE r."target_type" = 'message' AND r."snapshot_at" IS NULL AND m."id" = r."target_id" AND m."project_id" = r."project_id";--> statement-breakpoint
 
 -- A reporter may read their own report's row over RLS (0017). Not these columns: the snapshot is for those
--- handling the report, and so are the author link and the moderator's note (0069). A column added later
+-- handling the report, and so are the author link and the moderator's note (0070). A column added later
 -- is not readable there until it is granted.
 REVOKE SELECT ON "reports" FROM anon, authenticated;--> statement-breakpoint
 GRANT SELECT ("id", "project_id", "reporter_id", "target_type", "target_id", "space_id", "reason", "details", "resolved_at", "resolved_by_id", "created_at") ON "reports" TO authenticated;

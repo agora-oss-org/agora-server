@@ -57,19 +57,8 @@ export function startRateLimitSweep(intervalMs = 60_000): void {
 }
 
 // ─── client-IP derivation (spoof-resistant) ────────────────────────────────────
-/**
- * Real client IP for limiting. Trusted proxies append the peer to the RIGHT of X-Forwarded-For, so we
- * read `trustedHops` from the right — never the client-controlled left-most value. Falls back to
- * X-Real-IP, then "unknown", when XFF has fewer hops than expected (don't trust a short/forged chain).
- */
-export function clientIp(xff: string | undefined, realIp: string | undefined, trustedHops: number): string {
-  const hops = Math.max(1, Math.trunc(trustedHops) || 1);
-  if (xff) {
-    const parts = xff.split(",").map((s) => s.trim()).filter(Boolean);
-    if (parts.length >= hops) return parts[parts.length - hops]!;
-  }
-  return realIp?.trim() || "unknown";
-}
+// Lives in the @agora/core kernel (the signal ledger needs it too); re-exported so import sites are unchanged.
+export { clientIp } from "@agora/core/lib/client-ip";
 
 // ─── pluggable store (in-memory default, optional Redis) ────────────────────────
 export interface RateLimitStore {

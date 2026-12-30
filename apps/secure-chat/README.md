@@ -19,6 +19,22 @@ plaintext.
 - **Isn't:** the Replyke-compatible plaintext chat (`@agora/api`'s `chat.ts`) — that's a separate
   surface with separate tables. Secure chat is **not** in the SDK's Replyke contract.
 
+## What it records
+
+The service is blind to message **content**, not to who connects and how often. There is no product
+metering (`api_usage`), but REST requests are counted (CORS preflights excluded) in the platform's security
+ledger (`security_activity_hourly`): the account, the IP address, and the number of requests per hour, split
+into reads and writes, with counts of refused and failed requests. Requests without a valid sign-in are
+counted with no account.
+
+The ledger never holds message content, ciphertext, or any conversation, group or device id; every
+secure-chat request is filed under the single label `secure-chat`. Realtime (`/secure-socket/`) connections and
+events are not counted. Counts can be lost at the bucket cap (50,000 distinct buckets between flushes) or in
+a crash or restart, which loses whatever has not been written yet: normally up to about 10 seconds, more if the
+database has been unreachable, because unwritten counts are kept in memory until a write succeeds. There is no off switch. See
+[`docs/SECURE_CHAT.md` §2](../../docs/SECURE_CHAT.md#2-threat-model--guarantees) and
+[`docs/SECURITY.md`](../../docs/SECURITY.md#-what-agora-records-about-requests) (retention, who can read it).
+
 ## Architecture (v1)
 
 ```
@@ -102,6 +118,7 @@ pnpm --filter @agora/secure-chat db:clean:secure-chat # dry-run wipe of the 7 se
 | `SECURE_CHAT_PORT` | — | Listen port (default `4002`). |
 | `CORS_ORIGIN` | — | Allowed origin(s) for REST + socket. |
 | `CRON_SECRET` | — | Gates `POST /internal/cron/sync-suspensions`. |
+| `RATE_LIMIT_TRUSTED_HOPS` | — | Which `X-Forwarded-For` hop (from the right) the security ledger records as the client IP (default `1`). Must match the proxy count, and `@agora/api`'s value. |
 | `AGORA_SOURCE_URL` | — | AGPL §13 corresponding-source link. |
 
 ### Docker

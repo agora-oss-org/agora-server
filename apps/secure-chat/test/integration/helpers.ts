@@ -12,11 +12,11 @@ import { projects, profiles } from "@agora/core/db/schema";
 const app = createSecureApp();
 const secret = new TextEncoder().encode(process.env.ACCESS_TOKEN_SECRET);
 
-type Init = { token?: string; body?: unknown };
+type Init = { token?: string; body?: unknown; headers?: Record<string, string> };
 
 /** Drive the secure app in-process; returns parsed status + body. */
 export async function api(method: string, path: string, init: Init = {}) {
-  const headers: Record<string, string> = {};
+  const headers: Record<string, string> = { ...init.headers };
   if (init.body !== undefined) headers["content-type"] = "application/json";
   if (init.token) headers["authorization"] = `Bearer ${init.token}`;
   const res = await app.request(path, {

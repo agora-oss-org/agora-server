@@ -6,5 +6,8 @@ export type { AuthContext };
 export type Variables = {
   projectId: string;
   auth: AuthContext | null;   // null when route is unauthenticated / token absent
+  /** ledger-only: the VERIFIED profile id of a request the auth layer rejected for an active
+   *  suspension; NEVER an authentication signal — handlers must not read it. */
+  ledgerProfileId?: string;
   spaceRep?: SpaceReputationDirective | null; // resolved space-reputation directive (v7.8.2 #6)
 };

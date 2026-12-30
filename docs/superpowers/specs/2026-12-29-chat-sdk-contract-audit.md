@@ -395,10 +395,10 @@ gone answered success (`df7d89e`). Section 7's documentation errors are correcte
   get none of its words.
 - **A project admin who is a plain space member is told `canPost: false` but may post**, in the feed as in chat. It errs
   towards hiding the composer.
-- **A chat planted before `0067` that is a space's only one stays the space's.** It gives whoever planted it nothing,
+- **A chat planted before `0068` that is a space's only one stays the space's.** It gives whoever planted it nothing,
   but whatever they wrote in it is there.
-- **`0067` does not match the project when it asks who belongs to a space.** It only orders duplicates.
-- **Reports whose message was gone before `0070` have no author or words**, so the own-message rule can't cover them.
+- **`0068` does not match the project when it asks who belongs to a space.** It only orders duplicates.
+- **Reports whose message was gone before `0071` have no author or words**, so the own-message rule can't cover them.
 - **A ban's `reason` is not stored.** There is no ban log.
 - **Messages in search results have no `user`.**
 - **A failed insert logs the database error at debug**, which can include the values. Debug is off in production.

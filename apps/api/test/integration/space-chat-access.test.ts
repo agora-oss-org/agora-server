@@ -233,7 +233,7 @@ describe("a chat member row that outlived the space membership", () => {
   });
 });
 
-// The rule is written twice: lib/conversation-access.ts for the app, space_chat_open_to() (migration 0068)
+// The rule is written twice: lib/conversation-access.ts for the app, space_chat_open_to() (migration 0069)
 // for search and RLS. Every case goes through both.
 describe("the TypeScript and SQL access rules agree", () => {
   type Case = { type?: "group"; row?: "inactive" | "absent"; owns?: true; status?: "active" | "pending" | "banned" | "rejected"; deleted?: true; detached?: true; open: boolean };

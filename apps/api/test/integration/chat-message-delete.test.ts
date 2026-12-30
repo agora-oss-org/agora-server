@@ -327,12 +327,12 @@ describe("a deleted message", () => {
     expect(JSON.stringify(after)).not.toMatch(LEAK);
   });
 
-  it("deleted before migration 0072, loses its embedding and queued text there; a live one keeps them", async () => {
+  it("deleted before migration 0073, loses its embedding and queued text there; a live one keeps them", async () => {
     const s = await scene();
     const [id, kept, gone] = [await fullMessage(s), await fullMessage(s), crypto.randomUUID()];
     await getDb().update(chatMessages).set({ userDeletedAt: new Date() }).where(eq(chatMessages.id, id));
     const entity = crypto.randomUUID(); // not a message, so not the purge's business
-    const purge = readFileSync(new URL("../../drizzle/0072_deleted_messages_stay_private.sql", import.meta.url), "utf8")
+    const purge = readFileSync(new URL("../../drizzle/0073_deleted_messages_stay_private.sql", import.meta.url), "utf8")
       .split("--> statement-breakpoint").filter((q) => /^delete from/m.test(q));
     expect(purge).toHaveLength(2);
     const undo = new Error("undo"); // it reaches every project, so nothing of it is kept

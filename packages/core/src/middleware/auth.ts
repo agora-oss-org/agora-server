@@ -6,6 +6,7 @@
 //
 // NOTE: token MINTING + refresh rotation/reuse-detection lives in services/tokens.ts
 // (the hard part — see docs/MANIFEST.md §1). This middleware only VERIFIES.
+import type { Context } from "hono";
 import { createMiddleware } from "hono/factory";
 import { jwtVerify } from "jose";
 import type { Variables, AuthContext } from "../http/context.js";
@@ -49,11 +50,16 @@ export const optionalAuth = createMiddleware<{ Variables: Variables }>(async (c,
 /** Verified, non-suspended auth or throw: 401 anonymous/invalid; 403 suspended.
  *  Operators AND project owners bypass the suspension check — operators hold the deployment
  *  god-view and lift suspensions, and an owner can't be locked out of their own project. */
-async function enforceAuthed(c: { req: { header: (n: string) => string | undefined } }): Promise<AuthContext> {
+async function enforceAuthed(c: Context<{ Variables: Variables }>): Promise<AuthContext> {
   const token = bearer(c);
   const auth = token ? await verify(token) : null;
   if (!auth) throw Errors.unauthorized();
   if (!(auth.isOperator || auth.isProjectOwner) && (await hasActiveSuspension(auth.userId))) {
+    // Let the signal ledger attribute the rejected request; `auth` stays unset. Not for another
+    // project's token: that account is not this project's to see.
+    if (!auth.projectId || !c.var.projectId || auth.projectId === c.var.projectId) {
+      c.set("ledgerProfileId", auth.userId);
+    }
     throw Errors.forbidden("auth/suspended", "Account suspended");
   }
   return auth;
