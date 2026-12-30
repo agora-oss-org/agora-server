@@ -492,7 +492,8 @@ default user — fine for a trusted internal network; add the ACL when Redis is 
 The api ships a multi-stage `Dockerfile` (`node:22-slim`; **built from the repo root** since it
 depends on the `@agora-server/contract` workspace package — `pnpm deploy` bundles a prod-only standalone,
 run as a non-root user with a `/health` healthcheck). Postgres/Auth/Storage are on Supabase, so
-there's no local DB to run — the container just needs your `.env`.
+there's no local DB to run — the container just needs your `.env`. `/health` returns `build` (the release,
+e.g. `"0.24.2"`) beside `version` (the API contract version, always `"v7"`).
 
 ```bash
 # build context = repo root

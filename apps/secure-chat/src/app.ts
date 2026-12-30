@@ -14,6 +14,7 @@ import { logger } from "@agora/core/lib/logger";
 import { requestLog } from "@agora/core/middleware/request-log";
 import { countActivity } from "@agora/core/middleware/security-activity";
 import { resolveProject } from "@agora/core/middleware/project";
+import { readBuildVersion } from "@agora/core/lib/build-version";
 import { hydrateSuspensionIndex } from "@agora/core/lib/suspensions";
 import { suspensionIndexReady } from "@agora/core/lib/suspension-index";
 import { getDb, isDbConnectionError } from "@agora/core/db";
@@ -30,6 +31,10 @@ function safeEqual(a: string, b: string): boolean {
 // AGPL-3.0 §13: advertise the corresponding source. Repoint at your fork via AGORA_SOURCE_URL.
 const SOURCE_URL =
   (process.env.AGORA_SOURCE_URL || "").trim() || "https://github.com/jenova-marie/agora-server";
+
+// The release this process was built from (apps/secure-chat/package.json), reported by /health.
+// `version` there is the API contract version and stays "v7".
+const BUILD = readBuildVersion(import.meta.url);
 
 export function createSecureApp() {
   const app = new Hono<{ Variables: Variables }>();
@@ -48,8 +53,8 @@ export function createSecureApp() {
   // index.ts hydrates BEFORE listening, so in practice this only guards the brief boot window / probes.
   app.get("/health", (c) => {
     if (!suspensionIndexReady())
-      return c.json({ ok: false, service: "agora-secure-chat", reason: "suspension-index-hydrating" }, 503);
-    return c.json({ ok: true, service: "agora-secure-chat", version: "v7", source: SOURCE_URL });
+      return c.json({ ok: false, service: "agora-secure-chat", build: BUILD, reason: "suspension-index-hydrating" }, 503);
+    return c.json({ ok: true, service: "agora-secure-chat", version: "v7", build: BUILD, source: SOURCE_URL });
   });
   app.get("/source", (c) => c.redirect(SOURCE_URL, 302));
 

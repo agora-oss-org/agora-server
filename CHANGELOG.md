@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`/health` reports the release a service is running.** `@agora/api` and `@agora/secure-chat` add
+  `build` (their own `package.json` version, e.g. `"0.24.2"`) beside the existing `version`, which is
+  the API contract version and stays `"v7"`. Secure-chat includes it in its 503 "still hydrating" body
+  too. Until now neither service said which release it was, so a service left behind on an old image
+  could only be told apart by its behaviour. `/health` is not routed by the bundled proxy, so this is
+  readable from inside the deployment only.
+
 ## [0.24.1] - 2026-12-30
 
 ### Added
