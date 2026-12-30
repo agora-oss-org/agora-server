@@ -89,12 +89,29 @@ The SDK source is at `/Users/jenova/projects/jenova-marie/agora-sdk/packages/cor
   reach a member's own room as the SDK's inbox handlers expect.
 - Tests for each, with the mute negative.
 
-## Task 6: deleting a message (audit 5) — WAITS for Jenova's decision
+## Task 6: deleting a message (audit 5)
 
-- A chat message's delete keeps a scrubbed row (content, gif, mentions, metadata cleared, files
-  deleted, `user_deleted_at` set) so replies and quotes keep their place; the shaper blanks the
-  same fields. This changes `docs/PRIVACY-POSTURE.md`; do not start until the ledger records the
-  decision.
+Decided by Jenova, 2026-12-29: "I want soft delete, so if a user is inappropriate their words can
+be reviewed later. we are changing the server's privacy first for public chat." Standard chat is
+the public chat; secure chat is not touched.
+
+- A standard chat message's delete is ALWAYS soft, whatever `CONTENT_DELETE_MODE` says: the row
+  stays with its content, gif, mentions, metadata and files as stored, and `user_deleted_at` set.
+  Posts and comments keep following the setting.
+- Nothing of a deleted message is served through the ordinary chat routes or socket events, to
+  anyone, its author included: `content` and `gif` null, `mentions` empty, `metadata` empty, no
+  files. The audit found soft mode still serving mentions, metadata and files; that is a leak to
+  close. The row keeps its place, so replies and quotes keep theirs (a quote of a deleted message
+  shows the same blanked shape).
+- The stored words are for review: a moderator handling a report on the message (Task 4's route)
+  sees the original content even after its author deleted it. No other route serves it. A project
+  operator can read the row in the database.
+- `docs/PRIVACY-POSTURE.md` says so plainly: deleting a standard chat message hides it and does
+  not erase it; it is kept for moderation review; how long is not yet decided (record that as
+  open). `SECURITY.md` if it states the old rule.
+- Integration tests: after a delete the list, a quote of it and the socket event carry none of the
+  content, mentions, metadata or files, for the author and for another member; the row still
+  holds the content; a moderator's report view shows it; a plain member's does not.
 
 ## Task 7: record and check
 
