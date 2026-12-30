@@ -23,6 +23,7 @@ import { stewardCases, stewardCaseEvents, reports, entities, comments, chatMessa
 import { readPagination, paginate } from "../http/envelope.js";
 import { shapeCase, shapeCaseEvent, shapeEntity, shapeComment, shapeChatMessage, shapeConversation, loadUsers } from "../lib/shape.js";
 import { emitToConversation } from "../realtime/socket.js";
+import { inLiveConversation } from "../lib/conversation-access.js";
 import { notifyStewardCaseEvent } from "../lib/notifications.js";
 import { getStewardConfig } from "../lib/steward-config.js";
 import { openCaucusChannels, openJointChannel, listCaseChannels, closeMediationForCase } from "../lib/mediation.js";
@@ -102,7 +103,7 @@ async function loadSubject(projectId: string, type: CaseRow["subjectType"], id: 
     const user = cm.userId ? (await loadUsers(projectId, [cm.userId])).get(cm.userId) ?? null : null;
     return { type, id, comment: shapeComment(cm, { user }) };
   }
-  const [m] = await getDb().select().from(chatMessages).where(and(eq(chatMessages.projectId, projectId), eq(chatMessages.id, id))).limit(1);
+  const [m] = await getDb().select().from(chatMessages).where(and(eq(chatMessages.projectId, projectId), eq(chatMessages.id, id), inLiveConversation())).limit(1);
   if (!m) return { type, id, message: null };
   const user = m.userId ? (await loadUsers(projectId, [m.userId])).get(m.userId) ?? null : null;
   return { type, id, message: shapeChatMessage(m, { user }) };

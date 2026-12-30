@@ -193,11 +193,16 @@ How Agora is *designed* to be secure — useful context for both operators and r
   restarts; in a group, someone removed and added back still counts as having been there. The reported words
   of a space's chat are shown to its moderators and project admins; those of a direct or group message in no
   API view, only in the database. The stored files stay fetchable by anyone who already has their address.
-  Deleting a whole conversation (`DELETE /chat/conversations/:id`, which the creator of a direct or group chat,
-  or a space's owner or admin, may do) still erases its messages and file rows. Report snapshots stay, and so
-  do the stored files (open to anyone who has their address), the search embeddings (never returned) and text
-  queued for one, until the queue is next drained. Editing a message overwrites
-  its words, with no history, but a report filed before the edit keeps the old ones.
+  Editing a message overwrites its words, with no history, but a report filed before the edit keeps the old ones.
+- **A deleted standard chat is closed to everyone, not erased.** `DELETE /chat/conversations/:id` (the creator of a
+  direct or group chat, or a space's owner or admin) sets `conversations.deleted_at` (`0075`) and keeps every row and
+  file. Every path then answers as for a conversation that does not exist, to project admins too: the access rule
+  (`apps/api/src/lib/conversation-access.ts`) and its SQL twin `space_chat_open_to` refuse it, so the routes, the
+  inbox, socket joins, live events, push, search and the RLS reads all do, and a send that was under way announces
+  nothing. Any new query that reads `conversations` or `chat_messages` without that rule must leave deleted ones out
+  itself (`isNull(conversations.deletedAt)`, `inLiveConversation()`). The one exception is `lib/reports.ts`: those
+  handling a report filed before the deletion still see and act on the reported message. A new report is refused, no
+  route restores the chat, and the stored files stay fetchable by address.
 - **Who muted a conversation is known only to them.** The shaper leaves mute state out unless it is told the
   viewer is the row's own user (`shapeConversationMember`), so events and rosters carry none, and the RLS
   roster read leaves the columns out (`0072`).

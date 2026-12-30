@@ -141,12 +141,16 @@ holds:
   shows the words, reported or not: only someone who can read the database can.
   A file's address is public to anyone who already has it, before and after the delete. Tell your members
   this. Secure chat is not affected: there the server never had the words.
-- **What is not kept.** Deleting a whole conversation (`DELETE /chat/conversations/:id`, which the creator of a
-  direct or group chat may do, and a space's owner and admins for its chat) still erases its messages and file
-  rows, deleted ones included. The words stored with reports already filed stay. So do things no reader is
-  shown: the stored files, still open to anyone who has their address, the messages' search embeddings, and
-  text queued for one until the queue is next drained. Editing a message overwrites its words; no history is kept,
-  but a report filed before the edit keeps the old ones.
+- **Deleting a whole standard chat hides it too, and erases nothing.** The creator of a direct or group chat may
+  do it (`DELETE /chat/conversations/:id`), and a space's owner and admins for its chat. From then on it is open
+  to nobody, project admins included, and answers as if it had never existed; no route brings it back. Its
+  messages, reactions, member list and files **stay in the database and in storage**, for as long as any other
+  message, whatever `CONTENT_DELETE_MODE` says, and a file's address still opens for anyone who has it. A message
+  reported before the deletion can still be reviewed, in full, by those named above; nobody can file a new report,
+  so everything else in it is readable only in the database. Its search embeddings and queued text are removed.
+  A space, or the same two people, can start a new chat, which has nothing of the old one. Tell your members.
+- **What is not kept.** Editing a message overwrites its words; no history is kept, but a report filed before the
+  edit keeps the old ones.
 
 ---
 
@@ -162,9 +166,9 @@ square can be" goes from aspiration to defensible fact.
 - [ ] **Retention limits + true deletion of derived data.** *Verified gap:* the primary content row is
       handled — `CONTENT_DELETE_MODE` now defaults to **`hard`**, so by default deleting an
       entity/comment truly `DELETE`s the row, FK-cascades its dependents, and removes its uploaded media
-      from storage (`soft` keeps the recoverable `deletedAt` tombstone). A deleted standard chat message is
-      kept on purpose ([§5](#5-what-as-private-as-possible-means-beyond-the-floors)), and its embedding and
-      queued text are removed. But for the rest the **derived stores still
+      from storage (`soft` keeps the recoverable `deletedAt` tombstone). A deleted standard chat message, or whole
+      chat, is kept on purpose ([§5](#5-what-as-private-as-possible-means-beyond-the-floors)), and its embeddings
+      and queued text are removed. But for the rest the **derived stores still
       orphan**: `content_embeddings` and `moderation_analyses` have **no FK to the content row** (only to
       `projects`/`spaces`) and the delete handlers don't touch them, and **Neo4j graph edges get no
       cleanup** on content/account deletion — so a hard delete removes the plaintext row while its
@@ -214,7 +218,7 @@ square can be" goes from aspiration to defensible fact.
 > operator-trusted surface.
 
 **"Chat" above means secure chat.** Standard chat is part of the square: the operator can read it, and a
-message deleted there is hidden from members but kept for moderation review.
+message or a whole chat deleted there is hidden from members but kept for moderation review.
 
 "Signal w/ community" is the banner. **This table is the fine print.** Keep them both true.
 

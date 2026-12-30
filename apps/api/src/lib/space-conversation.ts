@@ -16,7 +16,7 @@ import { conversations, conversationMembers, spaces, spaceMembers } from "../db/
 import { shapeConversation, shapeConversationMember } from "./shape.js";
 import { assertSpaceVisible } from "./space-visibility.js";
 import { enrichSpaceReputation } from "./space-reputation-enrich.js";
-import { chatPostingPermission, countConversationMembers, withPostingRule } from "./conversation-access.js";
+import { chatPostingPermission, countConversationMembers, isConversationLive, withPostingRule } from "./conversation-access.js";
 import { announceMemberJoined } from "./conversation-membership.js";
 import { emitToConversation } from "../realtime/socket.js";
 import { logger } from "./logger.js";
@@ -39,9 +39,10 @@ export async function activeSpaceRole(projectId: string, spaceId: string | null,
   return m?.status === "active" ? m.role : null;
 }
 
+/** The space's chat. A deleted one is not it: opening the chat then starts a new one. */
 async function findSpaceConversation(space: SpaceRow): Promise<ConversationRow | undefined> {
   const [row] = await getDb().select().from(conversations)
-    .where(and(eq(conversations.projectId, space.projectId), eq(conversations.spaceId, space.id), eq(conversations.type, "space"))).limit(1);
+    .where(and(eq(conversations.projectId, space.projectId), eq(conversations.spaceId, space.id), eq(conversations.type, "space"), isNull(conversations.deletedAt))).limit(1);
   return row;
 }
 
@@ -94,14 +95,13 @@ async function joinSpaceConversation(projectId: string, conversationId: string, 
     [joined] = await getDb().update(conversationMembers).set({ role, isActive: true, leftAt: null })
       .where(and(mine, eq(conversationMembers.isActive, false))).returning();
   }
-  if (joined) {
-    await announceMemberJoined(joined);
-    return joined;
+  const [row] = joined ? [joined] : await getDb().update(conversationMembers).set({ role }).where(mine).returning();
+  // Deleted in between: a retry opens the space's new chat.
+  if (!row || !(await isConversationLive(projectId, conversationId))) {
+    throw Errors.conflict("chat/space-conversation-changed", "The space's chat just changed, try again");
   }
-  const [already] = await getDb().update(conversationMembers).set({ role }).where(mine).returning();
-  // Gone only if the conversation was deleted in between.
-  if (!already) throw Errors.conflict("chat/space-conversation-changed", "The space's chat just changed, try again");
-  return already;
+  if (joined) await announceMemberJoined(joined);
+  return row;
 }
 
 /** Answer the space's conversation for the caller, creating it and joining them as needed. Mount

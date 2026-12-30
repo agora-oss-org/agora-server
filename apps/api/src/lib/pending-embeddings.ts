@@ -4,7 +4,7 @@
 // so the backfill can never re-blow Voyage even while the live path is still tripped.
 import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import { getDb, resolveDbFor, type Db } from "../db/index.js";
-import { chatMessages, contentEmbeddings, pendingEmbeddings } from "../db/schema/index.js";
+import { chatMessages, contentEmbeddings, conversations, pendingEmbeddings } from "../db/schema/index.js";
 import { embedText, embeddingsEnabled, type SourceType } from "./embeddings.js";
 import { env } from "./env.js";
 import { logger } from "./logger.js";
@@ -44,16 +44,21 @@ export async function enqueuePending(
     });
 }
 
-/** Not deleted by its author. `for share` waits for a delete that is under way, so the answer is never one
- *  that delete is about to change after it has already cleared the embeddings (lib/chat-messages.ts). */
+/** Not deleted by its author, nor its whole conversation. `for share` waits for a delete that is under way, so
+ *  the answer is never one that delete is about to change after it has already cleared the embeddings
+ *  (lib/chat-messages.ts, lib/conversation-membership.ts). Two statements, not a join: a send locks the
+ *  conversation and then its parent message, and holding both here in the other order could deadlock. */
 async function isLiveMessage(db: Db, id: string): Promise<boolean> {
-  const [row] = await db.select({ id: chatMessages.id }).from(chatMessages)
+  const [msg] = await db.select({ conversationId: chatMessages.conversationId }).from(chatMessages)
     .where(and(eq(chatMessages.id, id), isNull(chatMessages.userDeletedAt))).for("share");
-  return !!row;
+  if (!msg) return false;
+  const [convo] = await db.select({ id: conversations.id }).from(conversations)
+    .where(and(eq(conversations.id, msg.conversationId), isNull(conversations.deletedAt))).for("share");
+  return !!convo;
 }
 
 /** Call after storing an embedding of a message, or its text: both happen in the background, and the message
- *  may have been deleted meanwhile, after which nothing else would take them away. */
+ *  or its chat may have been deleted meanwhile, after which nothing else would take them away. */
 export async function dropIfMessageDeleted(db: Db, id: string): Promise<void> {
   if (await isLiveMessage(db, id)) return;
   for (const t of [contentEmbeddings, pendingEmbeddings]) {

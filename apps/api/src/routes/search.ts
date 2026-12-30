@@ -12,6 +12,7 @@ import { Errors } from "../http/errors.js";
 import { getDb } from "../db/index.js";
 import { logger } from "../lib/logger.js";
 import { entities, comments, chatMessages, spaces, profiles, events } from "../db/schema/index.js";
+import { inLiveConversation } from "../lib/conversation-access.js";
 import { shapeEntity, shapeComment, shapeChatMessage, shapeSpace, shapeUser, shapeEvent } from "../lib/shape.js";
 import { loadHostIds, loadRsvpCounts } from "./events.js";
 import { embedText, embeddingsEnabled, type SourceType } from "../lib/embeddings.js";
@@ -127,7 +128,7 @@ async function retrieveContent(
   const msgIds = idsByType("message");
   if (msgIds.length) {
     for (const r of await getDb().select().from(chatMessages)
-      .where(and(eq(chatMessages.projectId, projectId), inArray(chatMessages.id, msgIds), isNull(chatMessages.userDeletedAt))))
+      .where(and(eq(chatMessages.projectId, projectId), inArray(chatMessages.id, msgIds), isNull(chatMessages.userDeletedAt), inLiveConversation())))
       record.set(r.id, shapeChatMessage(r));
   }
   const evtIds = idsByType("event");

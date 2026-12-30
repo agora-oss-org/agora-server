@@ -1,7 +1,8 @@
 // Who may use a conversation. The one rule behind the chat routes, the socket's room join, the inbox,
 // unread counts and every fan-out (live events and push).
 //
-// Everyone needs an ACTIVE conversation_members row. A `type = 'space'` conversation needs more: its
+// A deleted conversation (deleted_at set) is open to nobody, and every answer about it is the one for a
+// conversation that does not exist. Otherwise everyone needs an ACTIVE conversation_members row. A `type = 'space'` conversation needs more: its
 // space exists, is not deleted, and the person owns it or has an ACTIVE space_members row. So a
 // conversation_members row that outlived the space membership grants nothing, and neither does any row
 // in a space conversation with no space_id (a duplicate detached by migration 0068).
@@ -9,13 +10,13 @@
 // Admin rights in a space's conversation come from the space (its owner or admins), never from
 // conversation_members.role or created_by_id: whoever opened the chat first gains nothing from it.
 //
-// The same rule exists in SQL as space_chat_open_to() (migration 0069) for semantic search and RLS.
+// The same rule exists in SQL as space_chat_open_to() (migrations 0069, 0075) for semantic search and RLS.
 // Change both together.
 //
 // This file must not import realtime/socket.ts, which imports it.
-import { and, count, eq, sql, type SQL } from "drizzle-orm";
+import { and, count, eq, isNull, sql, type SQL } from "drizzle-orm";
 import { getDb, type Db } from "../db/index.js";
-import { conversations, conversationMembers, spaces } from "../db/schema/index.js";
+import { chatMessages, conversations, conversationMembers, spaces } from "../db/schema/index.js";
 
 export type ConversationRow = typeof conversations.$inferSelect;
 export type ConversationMemberRow = typeof conversationMembers.$inferSelect;
@@ -44,7 +45,20 @@ const inSpace = (adminOnly: boolean): SQL => sql`exists (
 /** WHERE condition for any query that reads conversation_members. The query MUST join
  *  `conversations`. Keeps the rows that grant access today. */
 export const hasConversationAccess = (): SQL =>
-  sql`(${conversationMembers.isActive} and (${conversations.type} <> 'space' or ${inSpace(false)}))`;
+  sql`(${conversations.deletedAt} is null and ${conversationMembers.isActive} and (${conversations.type} <> 'space' or ${inSpace(false)}))`;
+
+/** WHERE condition for any query that reads chat_messages on its own: the message's conversation is not
+ *  deleted. Says nothing about who may read it. */
+export const inLiveConversation = (): SQL =>
+  sql`exists (select 1 from conversations live where live.id = ${chatMessages.conversationId} and live.deleted_at is null)`;
+
+/** Whether the conversation exists and is not deleted, now. For looking again after a write: with a soft
+ *  delete no foreign key fails when the conversation went away in between. */
+export async function isConversationLive(projectId: string, conversationId: string): Promise<boolean> {
+  const [row] = await getDb().select({ id: conversations.id }).from(conversations)
+    .where(and(eq(conversations.projectId, projectId), eq(conversations.id, conversationId), isNull(conversations.deletedAt))).limit(1);
+  return !!row;
+}
 
 /** The role a member row really carries: derived from the space for a space's conversation, the
  *  stored one otherwise. Same join requirement as {@link hasConversationAccess}. */

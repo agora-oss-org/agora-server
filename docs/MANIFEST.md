@@ -334,12 +334,12 @@ lock). Removing the last host is rejected (`400 events/last-host`); a hidden gue
 |---|---|---|
 | GET | `/chat/conversations` (`limit` (default 20, max 100), `types` csv, `cursor` / `cursorCreatedAt`; newest activity first → `{ conversations: ConversationPreview[], hasMore }`) | ✅ |
 | POST | `/chat/conversations` (`{ type?, name?, description?, spaceId?, memberIds?, postingPermission? }`; `type`: `group` only; `"space"` is a `400`, a space's conversation comes from `GET /spaces/:id/conversation`. The SDK's `metadata` is dropped. → `201` with the creator's `ConversationPreview`, what `/preview` would answer them) | ✅ |
-| POST | `/chat/conversations/direct` (get-or-create → `Conversation` with `memberCount` + `currentMember`) | ✅ |
+| POST | `/chat/conversations/direct` (get-or-create, a deleted one not counting → `Conversation` with `memberCount` + `currentMember`) | ✅ |
 | GET | `/chat/conversations/:id` (→ `Conversation` with `memberCount` + `currentMember`) | ✅ |
 | GET | `/chat/conversations/:id/preview` (`ConversationPreview`, as in the list; `unreadCount` follows the unread rule below) | ✅ |
 | GET | `/chat/conversations/unread-count` (authoritative badge source → `{ totalUnread, unreadConversationCount }` aggregated across all member conversations; declared above `/:id` so the static segment wins) | ✅ |
 | PATCH | `/chat/conversations/:id` (`{ name?, description? }`; the SDK's `postingPermission` and `avatarFileId` are dropped, and a `400` on their own. `403 chat/not-admin` unless admins; in a space's chat, the space's owner or admins → `Conversation` with `memberCount` + `currentMember`) | ✅ |
-| DELETE | `/chat/conversations/:id` (admins or the creator; in a space's chat, only the space's owner or admins: `403 chat/not-admin`. **Erases** the conversation and its messages, unlike deleting one message → `{ success: true }`) | ✅ |
+| DELETE | `/chat/conversations/:id` (admins or the creator; in a space's chat, only the space's owner or admins: `403 chat/not-admin`. Always soft, whatever `CONTENT_DELETE_MODE` says: everything in it is kept for moderation review, it answers `404 chat/conversation-not-found` to everyone from then on, as an unknown id does, and nothing restores it. Opening the space's chat, or `/direct` with the same person, then starts a new one → `{ success: true }`) | ✅ |
 | DELETE | `/chat/conversations/:id/leave` (→ `{ success: true }`; someone still in the space is back in its chat when they open it) | ✅ |
 | POST | `/chat/conversations/:id/read` (body `{ messageId? }`: the read position moves to that message's `createdAt`, never backwards; with an empty body, to now; a body that is not JSON is `400 chat/invalid-body`. `404 chat/message-not-found` unless the message is in this conversation → `{ success: true }`) | ✅ |
 | POST | `/chat/conversations/:id/mute` (self only; body `{ duration: "8h"\|"24h"\|"1w"\|"forever"\|null }`, `null` clears the mute → `{ currentMember }` carrying the caller's own `mutedUntil`/`mutedForever`) | 🔶 |
@@ -467,7 +467,8 @@ is unconditionally `[]`. The real engine is a separate future spec.
 > role: it names the reporter.
 >
 > **`PATCH /reports/:id/resolve`** on a chat message: `removed` removes it, `approved` and `dismiss` both keep
-> it and dismiss the report (neither restores a removed message; no route does). All its open reports close
+> it and dismiss the report (neither restores a removed message; no route does). A report filed before its whole
+> chat was deleted is listed and handled as before; a new one on a message there is `404 chat/message-not-found`. All its open reports close
 > together, as they do when a steward escalates a case about the message. `removed` on a message that is gone is
 > `404 chat/message-not-found` and leaves the report open, as on the space route.
 > Dismissing a report already actioned is `409 reports/already-handled`, here and on the space route.

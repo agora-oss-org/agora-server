@@ -19,7 +19,7 @@ import { Errors } from "../http/errors.js";
 import { getDb } from "../db/index.js";
 import { chatMessages, conversationMembers, conversations, reports, spaceMembers, spaces } from "../db/schema/index.js";
 import { emitToConversation } from "../realtime/socket.js";
-import { findConversationAccess } from "./conversation-access.js";
+import { findConversationAccess, inLiveConversation } from "./conversation-access.js";
 import { endSpaceMembership, type Tx } from "./conversation-membership.js";
 import { hydrateMessages, type MessageViewer, type ShapedMessage } from "./chat-messages.js";
 import { shouldHide } from "./moderation-visibility.js";
@@ -86,7 +86,8 @@ async function wasInChatBeforeDelete(tx: Tx, messageId: string, userId: string):
  * Report a chat message. The reporter must have access to its conversation now, and the message must not be
  * removed by a moderator. One its author has deleted can still be reported, or posting, being read and
  * deleting would escape every report, but only by someone who was there before the delete
- * (wasInChatBeforeDelete). The snapshot takes the stored words; the reporter is never answered them. With
+ * (wasInChatBeforeDelete). When the whole conversation is deleted nobody can: its messages are not found, and
+ * the reports filed before stay with whoever handles them. The snapshot takes the stored words; the reporter is never answered them. With
  * `conversationId` (the older route) the message must also be in that conversation.
  *
  * Someone who already has an OPEN report on the message gets that one back, `created: false`. Once it is
@@ -100,7 +101,7 @@ export async function fileMessageReport(o: {
   const [target] = await getDb().select({ conversationId: chatMessages.conversationId, type: conversations.type, spaceId: conversations.spaceId })
     .from(chatMessages).innerJoin(conversations, eq(conversations.id, chatMessages.conversationId))
     .where(and(
-      eq(chatMessages.projectId, o.projectId), eq(chatMessages.id, o.messageId),
+      eq(chatMessages.projectId, o.projectId), eq(chatMessages.id, o.messageId), isNull(conversations.deletedAt),
       ...(o.conversationId ? [eq(chatMessages.conversationId, o.conversationId)] : []),
     )).limit(1);
   if (!target) throw notFound();
@@ -114,7 +115,7 @@ export async function fileMessageReport(o: {
   return getDb().transaction(async (tx) => {
     // The lock makes a double tap run one after the other, so the second finds the first's report.
     const [msg] = await tx.select().from(chatMessages)
-      .where(and(eq(chatMessages.projectId, o.projectId), eq(chatMessages.id, o.messageId))).limit(1).for("no key update");
+      .where(and(eq(chatMessages.projectId, o.projectId), eq(chatMessages.id, o.messageId), inLiveConversation())).limit(1).for("no key update");
     if (!msg || shouldHide(o.reporter.policy, msg.moderationStatus)) throw notFound();
     if (msg.userDeletedAt && !(await wasInChatBeforeDelete(tx, msg.id, o.reporter.userId))) throw notFound();
     if (msg.userId === o.reporter.userId) throw Errors.badRequest("reports/self-report", "You cannot report your own message");
@@ -156,7 +157,7 @@ interface ReportedMessage { target: ShapedMessage | null; state: ReportTargetSta
 
 /** By report id, the reported messages: as first reported, and what became of them. With the snapshots, the
  *  ONLY read that serves a deleted message's content. The message must be in the chat of the report's own
- *  space; one that isn't, or no longer exists, is `gone`. */
+ *  space, a deleted chat included; one that isn't, or no longer exists, is `gone`. */
 async function loadReportedMessages(projectId: string, rows: ReportRow[], viewer: MessageViewer): Promise<Map<string, ReportedMessage>> {
   const ofMessages = rows.filter((r) => r.targetType === "message" && r.spaceId);
   if (ofMessages.length === 0) return new Map();
@@ -298,6 +299,7 @@ export async function handleChatReport(o: {
   if (body.actions.includes("dismiss") && report.resolvedAt && report.resolution !== "dismissed") throw alreadyHandled();
 
   const remove = body.actions.includes("remove-message");
+  // Also in a chat that has been deleted since: its messages are kept to be reviewed.
   const ban = body.actions.includes("ban-user");
   const [found] = await getDb().select({ m: chatMessages }).from(chatMessages)
     .innerJoin(conversations, eq(conversations.id, chatMessages.conversationId))

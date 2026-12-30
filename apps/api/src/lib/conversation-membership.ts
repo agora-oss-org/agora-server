@@ -1,7 +1,7 @@
 // Starting and ending a person's place in a conversation: the row, the live event, and the rooms.
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { getDb, type Db } from "../db/index.js";
-import { conversations, conversationMembers, profiles, spaces, spaceMembers } from "../db/schema/index.js";
+import { chatMessages, contentEmbeddings, conversations, conversationMembers, pendingEmbeddings, profiles, spaces, spaceMembers } from "../db/schema/index.js";
 import { closeConversationRoom, emitConversationDeleted, emitMemberLeft, emitToConversation, evictFromConversation } from "../realtime/socket.js";
 import { conversationRecipientIds, type ConversationMemberRow } from "./conversation-access.js";
 import { shapeConversationMember, shapeUser } from "./shape.js";
@@ -41,9 +41,10 @@ export async function endConversationAccess(projectId: string, conversationId: s
   announceMemberLeft(projectId, conversationId, left?.userId ?? userId, !!left);
 }
 
+/** The space's chat, not a deleted one. */
 async function spaceConversationId(tx: Tx, projectId: string, spaceId: string): Promise<string | null> {
   const [convo] = await tx.select({ id: conversations.id }).from(conversations)
-    .where(and(eq(conversations.projectId, projectId), eq(conversations.spaceId, spaceId), eq(conversations.type, "space"))).limit(1);
+    .where(and(eq(conversations.projectId, projectId), eq(conversations.spaceId, spaceId), eq(conversations.type, "space"), isNull(conversations.deletedAt))).limit(1);
   return convo?.id ?? null;
 }
 
@@ -82,11 +83,40 @@ function announceConversationDeleted(projectId: string, conversationId: string, 
   closeConversationRoom(conversationId);
 }
 
-/** Delete a conversation. Who had access is read first: afterwards there is nothing left to read. */
+/**
+ * Delete a conversation: nobody can open it again, and a new one can take its place. Always soft, whatever
+ * CONTENT_DELETE_MODE says: its messages, reactions, members, files and reports stay as they are, so a
+ * moderator can still review what was said. What was derived from the words goes, as when one message is
+ * deleted (lib/chat-messages.ts). Deleting it again changes and announces nothing.
+ */
 export async function deleteConversation(projectId: string, conversationId: string): Promise<void> {
-  const recipientIds = await conversationRecipientIds(conversationId);
-  await getDb().delete(conversations).where(and(eq(conversations.projectId, projectId), eq(conversations.id, conversationId)));
-  announceConversationDeleted(projectId, conversationId, recipientIds);
+  const recipientIds = await getDb().transaction(async (tx) => {
+    // The lock comes first. A send that holds the row finishes before this, and one that comes later finds the
+    // conversation deleted (lockLiveConversation); it also keeps new members out until the list below is read.
+    const [live] = await tx.select({ id: conversations.id }).from(conversations)
+      .where(and(eq(conversations.projectId, projectId), eq(conversations.id, conversationId), isNull(conversations.deletedAt)))
+      .limit(1).for("update");
+    if (!live) return null;
+    // Before the write: a deleted conversation gives nobody access.
+    const ids = await conversationRecipientIds(conversationId, tx);
+    await tx.update(conversations).set({ deletedAt: sql`now()` }).where(eq(conversations.id, live.id));
+    const messageIds = tx.select({ id: chatMessages.id }).from(chatMessages).where(eq(chatMessages.conversationId, live.id));
+    for (const t of [contentEmbeddings, pendingEmbeddings]) {
+      await tx.delete(t).where(and(eq(t.projectId, projectId), eq(t.sourceType, "message"), inArray(t.sourceId, messageIds)));
+    }
+    return ids;
+  });
+  if (recipientIds) announceConversationDeleted(projectId, conversationId, recipientIds);
+}
+
+/** Before inserting a message, in the same transaction: false when the conversation is gone or deleted. Holds
+ *  off a delete until the message is stored. The insert's trigger takes the same lock (it sets
+ *  last_message_at), so sends wait for each other no more than they did. */
+export async function lockLiveConversation(tx: Tx, projectId: string, conversationId: string): Promise<boolean> {
+  const [row] = await tx.select({ id: conversations.id }).from(conversations)
+    .where(and(eq(conversations.projectId, projectId), eq(conversations.id, conversationId), isNull(conversations.deletedAt)))
+    .limit(1).for("no key update");
+  return !!row;
 }
 
 /** Soft-delete a space and end its chat: nobody has access to it any more. One transaction, because a

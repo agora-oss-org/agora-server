@@ -7,6 +7,7 @@ import { and, asc, eq, inArray, isNull, sql, type SQL } from "drizzle-orm";
 import { getDb } from "../db/index.js";
 import { chatMessages, chatMessageReactions, contentEmbeddings, conversationMembers, pendingEmbeddings } from "../db/schema/index.js";
 import { Errors } from "../http/errors.js";
+import { inLiveConversation } from "./conversation-access.js";
 import { excludeRemovedSql, shouldHide, type RemovedPolicy } from "./moderation-visibility.js";
 import { loadMessageFiles, loadUsers, shapeChatMessage } from "./shape.js";
 
@@ -21,7 +22,9 @@ export interface MessageViewer {
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+// A message of a deleted conversation is not found, whatever the caller checked before.
 const inConversation = (projectId: string, conversationId: string, messageId: string) => and(
+  inLiveConversation(),
   eq(chatMessages.projectId, projectId),
   eq(chatMessages.conversationId, conversationId),
   eq(chatMessages.id, messageId),
@@ -101,8 +104,8 @@ async function loadUserReactions(messageIds: string[], userId: string): Promise<
  * At most four queries however many rows there are. The rows may span conversations (the inbox).
  *
  * A quoted or parent message goes through the same shaper as any other, and is null when the list would
- * not show it to this viewer: removed by a moderator, gone, or (an id stored before ids were checked)
- * from another conversation.
+ * not show it to this viewer: removed by a moderator, gone, in a deleted conversation (which only `review`
+ * reads), or (an id stored before ids were checked) from another conversation.
  *
  * `review` keeps the content and files of the rows themselves when their author has deleted them. It is for the
  * report view alone (lib/reports.ts) and never reaches a quote or parent, which nobody reported.
@@ -116,6 +119,7 @@ export async function hydrateMessages(
     eq(chatMessages.projectId, projectId),
     inArray(chatMessages.id, linkedIds),
     inArray(chatMessages.conversationId, [...new Set(rows.map((r) => r.conversationId))]),
+    inLiveConversation(),
     excludeRemovedSql(viewer.policy, chatMessages),
   ));
   const linkedById = new Map(linked.map((r) => [r.id, r]));

@@ -60,6 +60,10 @@ async function expectCurrent(sql: ReturnType<typeof connect>) {
     to_regprocedure('public.space_chat_open_to(uuid, uuid)') is not null as space_rule,
     pg_get_functiondef('private.current_conversation_ids()'::regprocedure) like '%space_chat_open_to%' as rls_uses_it,
     pg_get_functiondef((select oid from pg_proc where proname = 'match_content')) like '%space_chat_open_to%' as search_uses_it,
+    pg_get_functiondef('public.space_chat_open_to(uuid, uuid)'::regprocedure) like '%c.deleted_at is null%' as deleted_chat_closed,
+    pg_get_functiondef((select oid from pg_proc where proname = 'match_content')) like '%join conversations c on%c.deleted_at is null%' as search_skips_deleted_chat,
+    pg_get_functiondef('private.is_hidden_chat_message(uuid)'::regprocedure) like '%c.deleted_at is not null%' as deleted_chat_files_hidden,
+    pg_get_indexdef(to_regclass('public.conversations_space_unique')) like '%deleted_at IS NULL%' as deleted_chat_makes_room,
     to_regprocedure('private.is_deleted_chat_message(uuid)') is null as old_helper_gone,
     not has_column_privilege('authenticated', 'public.reports', 'snapshot_content', 'select') as snapshot_private,
     not has_column_privilege('authenticated', 'public.conversation_members', 'muted_until', 'select') as mute_private`;

@@ -24,13 +24,17 @@ export const conversations = pgTable("conversations", {
   lastMessageAt: timestamp("last_message_at", { withTimezone: true }),
   postingPermission: text("posting_permission"),
   metadata: jsonb("metadata").notNull().default(sql`'{}'::jsonb`),
+  // Set when the whole chat is deleted (migration 0075). Everything in it is kept, for moderation review, and
+  // it is open to nobody: every read must leave it out, as if the row were gone. Nothing clears it.
+  deletedAt: timestamp("deleted_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 }, (t) => [
   index("conversations_recent_idx").on(t.projectId, t.lastMessageAt.desc()),
   index("conversations_space_idx").on(t.spaceId),
-  // One chat per space (migration 0068). A group may still carry a spaceId, hence the partial index.
-  uniqueIndex("conversations_space_unique").on(t.projectId, t.spaceId).where(sql`${t.type} = 'space'`),
+  // One chat per space (migrations 0068, 0075). A group may still carry a spaceId, and a deleted chat makes
+  // room for a new one, hence the partial index.
+  uniqueIndex("conversations_space_unique").on(t.projectId, t.spaceId).where(sql`${t.type} = 'space' and ${t.deletedAt} is null`),
   index("conversations_steward_case_idx").on(t.stewardCaseId),
   check("conversations_posting_perm", sql`${t.postingPermission} in ('members','admins')`),
 ]);

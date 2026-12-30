@@ -16,18 +16,19 @@ For operators:
 - **Deploy the API first, then the admin app at once.** `GET /reports/moderated` changed meaning, and the list it
   used to answer is at `GET /reports/resolved`. An older admin app on the new API shows open reports as handled ones
   and can't act on a space's chat reports; the new admin app needs the new API.
-- **Run migrations `0068` to `0074` before starting the new API** (`node scripts/migrate.mjs`, as for every release).
+- **Run migrations `0068` to `0075` before starting the new API** (`node scripts/migrate.mjs`, as for every release).
   `0068` detaches duplicate chats of one space (nothing is deleted) and blocks message sends while it runs. `0071`
   stores with each existing chat report the message as it is at the upgrade; what it said before an earlier edit is
   not known.
 - **If you register a DB resolver** (`setDbResolver`), throw a 4xx `ApiError` for a project you refuse. While a socket
   connects, any other error is now taken for a server failure, and the client retries instead of being refused.
-- **A deleted chat message is always kept, with its files**, whatever `CONTENT_DELETE_MODE` says. If you promised your
-  members that deleting a chat message erases it, change that promise. Deleting a whole conversation still erases it.
+- **A deleted chat message is always kept, with its files, and so is everything in a deleted chat**, whatever
+  `CONTENT_DELETE_MODE` says. If you promised your members that deleting a chat message or a whole chat erases it,
+  change that promise.
 - **Direct database reads (RLS) that change:** `select *` on `reports` and on `conversation_members` now fails with
   permission denied, because only listed columns are readable (`0071`, `0072`); a deleted or moderator-removed message,
   its reactions and its file rows are no longer returned (`0073`, `0074`); a space's chat is returned only to people
-  in the space (`0069`). A column added to those two tables later is unreadable there until it is granted.
+  in the space (`0069`); nothing of a deleted chat is returned (`0075`). A column added to those two tables later is unreadable there until it is granted.
 
 For client authors:
 - **Refused where it used to work:** a reply to a reply (`chat/invalid-parent`); an edit that leaves nothing
@@ -51,6 +52,12 @@ For client authors:
   erased and replies to it moved to the top level. **On upgrade**, messages deleted earlier in that mode are
   not brought back; if you promised your members that a deleted chat message is erased, change that promise.
   Entities, comments and events still follow `CONTENT_DELETE_MODE`.
+- **Deleting a whole chat hides it and keeps it** (migration `0075`, `conversations.deleted_at`), whatever
+  `CONTENT_DELETE_MODE` says. It erased every message, which was a way around keeping them for review. Who may
+  delete one has not changed. A deleted chat is open to nobody and answers what an unknown id answers, on every
+  route, in search, over the socket and over RLS; nothing restores it. A report filed before the deletion can still
+  be reviewed and handled, and no new one can be filed. Opening the space's chat, or a direct chat with the same
+  person, starts a new, empty one. Chats deleted before the upgrade are not brought back.
 - **A deleted chat message can be reported**, by someone who was in the chat before it was deleted, so posting
   and deleting is no way around a report. The reporter gets none of its words back.
 - **A deleted chat message can't be quoted, replied to, reacted to or given a file.** Existing quotes and
@@ -179,6 +186,10 @@ For client authors:
   stays the space's chat; whoever planted it has no rights in it unless the space gives them.
 
 ### Fixed
+- **A message sent while its chat was being deleted is no longer announced.** Its words could still go out in
+  `message:created` and the webhook, with a push. Now nothing goes out and the sender gets
+  `404 chat/conversation-not-found`; it was a `500` when the chat was gone before the message was stored.
+- **Deleting a chat removes the search embeddings of its messages, and their text queued for one.** They stayed behind.
 - **A server failure while a socket connects no longer strands the client.** A database or Redis error in the
   handshake was answered `unauthorized`, on which the socket client gives up, so someone with a valid token got no
   live events until it rotated (up to 30 minutes). The server now closes the connection after 2 to 5 seconds and

@@ -321,13 +321,15 @@ and someone added to a group was not told (`627690b`); removed messages were rea
 group's reply was not an inbox row, a steward's escalation left other reports open, and removing a message that is
 gone answered success (`df7d89e`). Section 7's documentation errors are corrected.
 
+Decided by the owner on 2026-12-30 and done: deleting a whole conversation is a soft delete (migration `0075`). It
+erased the messages, a way round "kept for review". Everything is kept, the chat is open to nobody, and a new one can
+take its place. With it, a send whose conversation was deleted meanwhile announces nothing, and the delete removes the
+embeddings and queued text itself; stored files are kept on purpose.
+
 ### Not fixed here
 
 **Needs the owner's decision**
 
-- **Deleting a whole conversation erases its messages.** The creator of a direct or group chat may do it, and a
-  space's owner or admins for its chat, which is a way round "kept for review". Its stored files and search embeddings
-  stay behind. The full fix is a soft delete for conversations.
 - **An edit keeps no history.** Editing the words away before anyone reports leaves nothing to review.
 - **A deleted message's files stay open at their public address** to anyone who has it; with the default `hard` they
   used to be removed. Moving them to a new address on delete would close it; the storage layer has no move yet.
@@ -391,14 +393,12 @@ gone answered success (`df7d89e`). Section 7's documentation errors are correcte
 - **Eviction has narrow gaps:** a chat first opened between the lookup and the commit; a process that dies, or loses the
   database's answer, between commit and eviction; Redis `socketsLeave` is not awaited. New requests are refused all the
   same, and a reconnect clears the room. Fan-out across replicas is not tested.
-- **The send and delete race is narrowed, not closed.** A delete that lands while a send is being shaped can still be
+- **The send and delete race is narrowed, not closed.** A delete, of the message or of the whole chat, that lands while a send is being shaped can still be
   followed by the words. The complete fix: hydrate first, then in a short transaction select the row `for share`, emit
   and commit; if it turns out deleted, hydrate again and send it blank. Don't hydrate inside the transaction, which
   would take a second pool connection.
-- **A send can still announce its words when the whole conversation was deleted meanwhile**: the `?? row` fallback
-  after the re-read in `routes/chat.ts`. Skip the broadcast when the row is gone.
-- **`deleteConversation` should remove the stored files, embeddings and queued text itself.** It deletes the row and
-  leaves the rest to the database, which knows of none of the three.
+- **The moderated-reports list does not say that a message's whole chat was deleted.** `targetState` shows the message as
+  kept. Saying so needs a new field and a line in the admin app.
 - **An upload already running when its author is banned completes.** Access is checked before it.
 - **Two edits at once can still empty a message**, one clearing the text and one the GIF. Only its author can.
 - **`conversation:updated` goes to the room only**, so a closed chat keeps its old name or posting rule in the inbox.

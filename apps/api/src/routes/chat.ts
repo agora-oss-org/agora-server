@@ -34,21 +34,25 @@ import { spaceRepGate } from "../middleware/space-rep.js";
 import { enrichSpaceReputation } from "../lib/space-reputation-enrich.js";
 import { activeSpaceRole, respondWithSpaceConversation } from "../lib/space-conversation.js";
 import {
-  conversationRecipientIds, countConversationMembers, effectiveRole, findConversationAccess, hasConversationAccess, withPostingRule,
+  conversationRecipientIds, countConversationMembers, effectiveRole, findConversationAccess, hasConversationAccess, inLiveConversation,
+  isConversationLive, withPostingRule,
   type ConversationRow,
 } from "../lib/conversation-access.js";
 import { spacePostingRefusal } from "../lib/space-access.js";
 import { fileMessageReport } from "../lib/reports.js";
-import { announceMemberJoined, deleteConversation, endConversationAccess } from "../lib/conversation-membership.js";
+import { announceMemberJoined, deleteConversation, endConversationAccess, lockLiveConversation } from "../lib/conversation-membership.js";
 
 type MemberRow = typeof conversationMembers.$inferSelect;
 type MessageRow = typeof chatMessages.$inferSelect;
 
+const conversationNotFound = () => Errors.notFound("chat/conversation-not-found", "Conversation not found");
+
+/** The conversation named in the path. 404 when it does not exist or is deleted: the two answer alike. */
 async function getConversation(c: any): Promise<ConversationRow> {
   const [row] = await getDb().select({ convo: conversations, spaceRule: spaces.postingPermission }).from(conversations)
     .leftJoin(spaces, eq(spaces.id, conversations.spaceId))
-    .where(and(eq(conversations.projectId, c.var.projectId), eq(conversations.id, c.req.param("id")))).limit(1);
-  if (!row) throw Errors.notFound("chat/conversation-not-found", "Conversation not found");
+    .where(and(eq(conversations.projectId, c.var.projectId), eq(conversations.id, c.req.param("id")), isNull(conversations.deletedAt))).limit(1);
+  if (!row) throw conversationNotFound();
   return withPostingRule(row.convo, row.spaceRule);
 }
 
@@ -241,12 +245,12 @@ export const chatRoutes = new Hono<{ Variables: Variables }>()
     const uid = c.var.auth!.userId;
     const { userId: other } = parseBody(directConversationSchema, await c.req.json().catch(() => ({})), "chat");
     if (other === uid) throw Errors.badRequest("chat/self-direct", "Cannot start a direct chat with yourself");
-    // Get-or-create the 1:1 direct conversation between the two users.
+    // Get-or-create the 1:1 direct conversation between the two users. A deleted one stays deleted.
     const existing = await getDb().execute(sql`
       select c.id from conversations c
       join conversation_members a on a.conversation_id = c.id and a.user_id = ${uid}::uuid
       join conversation_members b on b.conversation_id = c.id and b.user_id = ${other}::uuid
-      where c.project_id = ${projectId}::uuid and c.type = 'direct' limit 1`);
+      where c.project_id = ${projectId}::uuid and c.type = 'direct' and c.deleted_at is null limit 1`);
     const foundId = (existing as any)[0]?.id as string | undefined;
     if (foundId) {
       // Their row as it is, even inactive: a direct chat they left is still found here.
@@ -293,7 +297,8 @@ export const chatRoutes = new Hono<{ Variables: Variables }>()
     const [row] = await getDb().update(conversations).set({
       ...(body.name !== undefined ? { name: body.name } : {}),
       ...(body.description !== undefined ? { description: body.description } : {}),
-    }).where(eq(conversations.id, convo.id)).returning();
+    }).where(and(eq(conversations.id, convo.id), isNull(conversations.deletedAt))).returning();
+    if (!row) throw conversationNotFound(); // deleted meanwhile
     emitToConversation(convo.id, "conversation:updated", { id: convo.id, name: row!.name, description: row!.description } as any);
     return c.json(await shapeConversationFor({ ...row!, postingPermission: convo.postingPermission }, member));
   })
@@ -462,35 +467,43 @@ export const chatRoutes = new Hono<{ Variables: Variables }>()
     await assertLinkable(c, convo.id, body.quotedMessageId, viewer.policy, "quote");
     const check = await webhooks.validate(c.var.projectId, "message.created", { ...body, conversationId: convo.id, userId: c.var.auth!.userId });
     if (!check.valid) throw Errors.forbidden("chat/rejected", check.message ?? "Message rejected by validation webhook");
+    const mentions = await sanitizeMentions(c.var.projectId, body.mentions); // not in the transaction: it takes a connection of its own
     // Trigger (0002) bumps conversation.last_message_at + parent thread_reply_count.
-    let [row] = await getDb().insert(chatMessages).values({
-      projectId: c.var.projectId, conversationId: convo.id, userId: c.var.auth!.userId,
-      content: body.content, gif: body.gif, mentions: await sanitizeMentions(c.var.projectId, body.mentions), metadata: body.metadata ?? undefined,
-      parentMessageId: body.parentMessageId, quotedMessageId: body.quotedMessageId,
-    }).returning();
+    const stored = await getDb().transaction(async (tx) => {
+      if (!(await lockLiveConversation(tx, c.var.projectId, convo.id))) throw conversationNotFound(); // deleted meanwhile
+      const [inserted] = await tx.insert(chatMessages).values({
+        projectId: c.var.projectId, conversationId: convo.id, userId: c.var.auth!.userId,
+        content: body.content, gif: body.gif, mentions, metadata: body.metadata ?? undefined,
+        parentMessageId: body.parentMessageId, quotedMessageId: body.quotedMessageId,
+      }).returning();
+      return inserted!;
+    });
     // Upload any attached files (images → variants, others as-is), linked to this message.
     for (const file of attachedFiles) {
-      await storeUpload({ projectId: c.var.projectId, userId: c.var.auth!.userId, file, assoc: { chatMessageId: row!.id } });
+      await storeUpload({ projectId: c.var.projectId, userId: c.var.auth!.userId, file, assoc: { chatMessageId: stored.id } });
     }
     const recipients = await conversationRecipientIds(convo.id);
     // The message is in the list since the insert, and uploads take a while: if its author has deleted it
     // meanwhile (from another device), the broadcast below must not carry its words. Read as late as possible.
-    row = (await findMessage(c.var.projectId, convo.id, row!.id)) ?? row;
-    const [hydrated] = await hydrateMessages(c.var.projectId, [row!], viewer);
+    const row = await findMessage(c.var.projectId, convo.id, stored.id);
+    const [hydrated] = row ? await hydrateMessages(c.var.projectId, [row], viewer) : [];
+    // The whole conversation can go meanwhile too, and then nothing goes out: no event, push, webhook or
+    // embedding, and the sender gets what a missing conversation answers. The message stays stored with the rest.
+    if (!row || !(await isConversationLive(c.var.projectId, convo.id))) throw conversationNotFound();
     // localId lets the SDK replace its optimistic message; echoed, never stored.
     const shaped: ShapedMessage = { ...hydrated!, ...(body.localId !== undefined ? { localId: body.localId } : {}) };
     const broadcast = forEveryone(shaped);
-    if (!row!.userDeletedAt) indexContentAsync(c.var.projectId, "message", row!.id, row!.content);
-    logger.debug({ projectId: c.var.projectId, conversationId: convo.id, messageId: row!.id, userId: c.var.auth!.userId, parentMessageId: row!.parentMessageId ?? null, files: attachedFiles.length }, "chat: message created");
+    if (!row.userDeletedAt) indexContentAsync(c.var.projectId, "message", row.id, row.content);
+    logger.debug({ projectId: c.var.projectId, conversationId: convo.id, messageId: row.id, userId: c.var.auth!.userId, parentMessageId: row.parentMessageId ?? null, files: attachedFiles.length }, "chat: message created");
     emitMessageCreated(convo.id, c.var.projectId, recipients, broadcast);
     // Fan out background push to every OTHER member with access (fire-and-forget; honors mute + opt-out).
     for (const userId of recipients) {
       if (userId !== c.var.auth!.userId) dispatchChatMessagePush(c.var.projectId, userId, convo.id);
     }
     webhooks.broadcast(c.var.projectId, "message.created.complete", broadcast);
-    if (row!.parentMessageId) {
-      const [parent] = await getDb().select({ n: chatMessages.threadReplyCount }).from(chatMessages).where(eq(chatMessages.id, row!.parentMessageId)).limit(1);
-      emitToConversation(convo.id, "thread:reply_count", { messageId: row!.parentMessageId, conversationId: convo.id, threadReplyCount: parent?.n ?? 0 });
+    if (row.parentMessageId) {
+      const [parent] = await getDb().select({ n: chatMessages.threadReplyCount }).from(chatMessages).where(eq(chatMessages.id, row.parentMessageId)).limit(1);
+      emitToConversation(convo.id, "thread:reply_count", { messageId: row.parentMessageId, conversationId: convo.id, threadReplyCount: parent?.n ?? 0 });
     }
     return c.json(await enrichSpaceReputation(c, shaped), 201);
   })
@@ -517,7 +530,8 @@ export const chatRoutes = new Hono<{ Variables: Variables }>()
       ...(body.mentions !== undefined ? { mentions: await sanitizeMentions(c.var.projectId, body.mentions) } : {}),
       ...(body.metadata !== undefined ? { metadata: body.metadata ?? {} } : {}),
       editedAt: new Date(),
-    }).where(and(eq(chatMessages.id, msg.id), isNull(chatMessages.userDeletedAt), excludeRemovedSql({ privileged: false }, chatMessages))).returning();
+    }).where(and(eq(chatMessages.id, msg.id), isNull(chatMessages.userDeletedAt), excludeRemovedSql({ privileged: false }, chatMessages), inLiveConversation())).returning();
+    if (!row) await getConversation(c); // a 404 when the whole conversation went meanwhile
     if (!row) throw Errors.badRequest("chat/message-deleted", "Deleted messages cannot be edited"); // deleted or removed meanwhile
     emitToConversation(convo.id, "message:updated", {
       messageId: row!.id, conversationId: convo.id, content: row!.content, gif: safeGif(row!.gif),

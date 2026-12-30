@@ -79,7 +79,8 @@ joinedAt, createdAt`
 lastMessageAt?, postingPermission(members|admins|null), metadata(jsonb), createdAt, updatedAt,
 memberCount?, currentMember?, avatarFile?`
 `avatarFile` is in the SDK's type and never sent.
-A space has at most **one** `type: "space"` conversation (unique index, migration `0068`). A duplicate
+A space has at most **one** live `type: "space"` conversation (unique index, migrations `0068` and `0075`). A deleted
+conversation is never answered: its row stays, with `deleted_at` set, a column no response carries. A duplicate
 from before that index has `spaceId: null` and `metadata.duplicateSpaceConversation`
 (`{ spaceId, keptConversationId }`).
 In a `space` conversation `postingPermission` is the space's rule at that moment (`admins`, else `members`), not a stored copy.
@@ -113,7 +114,7 @@ sent whenever there are any. `/search/content` answers messages without `user`, 
 `user` is the public User, null when the author's account is gone. `quotedMessage` and `parentMessage` are
 ChatMessages one level deep (they carry `user` and `files`, not a quote or parent of their own), null when
 there is none and when the message list would not show it to this viewer: a moderator-removed message is
-null for everyone but project admins, and a deleted one has the same blanked shape as in the list.
+null for everyone but project admins, one in a deleted conversation is null in the report view, and a deleted one has the same blanked shape as in the list.
 A message its author deleted has `userDeletedAt` set and `content` and `gif` null, `mentions` `[]`, `metadata`
 `{}` and no `files`, for everyone, its author included. The row keeps them all; only
 `GET /reports/moderated` serves them.
@@ -130,7 +131,8 @@ one target's reports that are open together, or were handled together. `target` 
 also when its author deleted it or a moderator removed it, with `content` and `gif` **as first reported**;
 null for entities and comments, and when the message is gone. `snapshot` is `{ content?, gif?, takenAt }`, the
 words at filing: the first report's on the item, each person's own in `userReports`. `targetState` is
-`{ edited, deleted, removed, gone, content?, gif? }`, what became of the message and its words now. `on-hold` and `escalated` are never set. An item also carries the fields of the
+`{ edited, deleted, removed, gone, content?, gif? }`, what became of the message and its words now. None of them says
+that the whole chat was deleted: its messages are kept, so `deleted` and `gone` stay false. `on-hold` and `escalated` are never set. An item also carries the fields of the
 single report below, taken from its first report.
 `POST /reports`, `/reports/pending` and `/reports/resolved` use the single report: `id, projectId, reporterId?,
 targetType, targetId, spaceId?, reason, details?, resolvedAt?, resolvedById?, createdAt, author?, reporter?`.
