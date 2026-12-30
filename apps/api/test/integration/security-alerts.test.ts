@@ -329,6 +329,75 @@ describe("security alerts", () => {
       expect(await deliveries()).toEqual([expect.objectContaining({ status: "failed", attempts: 1, lastError: "target refused" })]);
     });
 
+    it("refuses a stored URL with credentials in it, which only the target check does", async () => {
+      await configure({ ...generic(), url: `${origin.replace("://", "://user:pass@")}/hook` });
+      await seed(1);
+      await run();
+      expect(captured).toEqual([]);
+      expect(await deliveries()).toEqual([expect.objectContaining({ status: "failed", lastError: "target refused" })]);
+    });
+
+    describe("a delivery left pending by a run that died", () => {
+      const strand = async (attempts: number, updatedAt: Date) => {
+        await configure(generic());
+        const [f] = await seed(1, { alertSeverity: "high" });
+        await getDb().insert(securityAlertDeliveries).values({
+          projectId, rule: "login_guessing_source", severity: "high", format: "generic", status: "pending",
+          attempts, flagCount: 1, flagIds: [f!.id], createdAt: after(-10 * MINUTE), updatedAt,
+        });
+      };
+
+      it.each([[0, 0], [1, -2 * MINUTE]])("is sent by the next run after %i attempts", async (attempts, age) => {
+        await strand(attempts, after(age));
+        await run();
+        expect(captured).toHaveLength(1);
+        expect(await deliveries()).toEqual([expect.objectContaining({ status: "sent", attempts: attempts + 1 })]);
+      });
+
+      it("is marked failed once its attempts are used up", async () => {
+        await strand(5, after(-2 * MINUTE));
+        await run();
+        expect(captured).toEqual([]);
+        expect(await deliveries()).toEqual([expect.objectContaining({ status: "failed", attempts: 5, lastError: "timed out" })]);
+      });
+
+      it("is left alone while its last attempt may still be running, and in other projects", async () => {
+        const other = await createProject();
+        try {
+          await strand(5, after(-30_000));
+          await getDb().insert(securityAlertDeliveries).values({
+            projectId: other, rule: "token_replay", severity: "high", format: "generic", status: "pending",
+            attempts: 5, flagCount: 1, updatedAt: after(-10 * MINUTE),
+          });
+          await run();
+          expect([...await deliveries(), ...await deliveries(other)].map((d) => d.status)).toEqual(["pending", "pending"]);
+        } finally {
+          await deleteProject(other);
+        }
+      });
+    });
+
+    it("leaves what doesn't fit the time budget for the next run", async () => {
+      await configure(generic());
+      await seed(1);
+      await seed(1, { rule: "scraper_reads" });
+      await seed(1, { rule: "token_replay" });
+      const slowRun = (ms: number) => sendAlertsForProject(projectId, after(ms), { budgetMs: 60 });
+      answer = { status: 500, delayMs: 120 };
+      await slowRun(0);
+      expect(payloads().map((p) => p.rule)).toEqual(["login_guessing_source"]);
+      expect((await flags()).filter((f) => f.alertSeverity === null)).toHaveLength(2);
+      expect(await deliveries()).toHaveLength(1);
+
+      answer = { status: 200, delayMs: 120 };
+      await slowRun(2 * MINUTE); // the retry uses it up
+      expect(captured).toHaveLength(2);
+      answer = { status: 200 };
+      await run(4 * MINUTE);
+      expect(payloads().slice(2).map((p) => p.rule)).toEqual(["scraper_reads", "token_replay"]);
+      expect((await deliveries()).map((d) => d.status)).toEqual(["sent", "sent", "sent"]);
+    });
+
     it("retries with the current settings", async () => {
       await configure(generic());
       await seed(1);
@@ -359,7 +428,7 @@ describe("security alerts", () => {
   });
 
   describe("POST /admin/security/alerts/test", () => {
-    const post = (token?: string) => api("POST", `${base(projectId)}/admin/security/alerts/test`, { token });
+    const post = (token?: string, id = projectId) => api("POST", `${base(id)}/admin/security/alerts/test`, { token });
     const token = async (over: { owner?: boolean; admin?: boolean; readonly?: boolean }) =>
       signToken((await createUser(projectId)).id, "visitor", false, false, over.owner, over.admin, projectId, over.readonly);
 
@@ -393,12 +462,20 @@ describe("security alerts", () => {
       const again = await post(owner);
       expect(again.status).toBe(429);
       expect(again.body.code).toBe("security/alert-test-too-soon");
+      // The same project, spelled differently, with a token that isn't bound to one spelling.
+      const unbound = await signToken((await createUser(projectId)).id, "visitor", false, false, true);
+      expect((await post(unbound, projectId.toUpperCase())).status).toBe(429);
       expect(captured).toHaveLength(1);
     });
 
-    it("says when no target is configured", async () => {
-      const res = await post(await token({ owner: true }));
-      expect([res.status, res.body]).toEqual([200, { status: "not-configured" }]);
+    it("says when no target is configured, and that doesn't count against the limit", async () => {
+      const owner = await token({ owner: true });
+      for (let i = 0; i < 2; i += 1) {
+        const res = await post(owner);
+        expect([res.status, res.body]).toEqual([200, { status: "not-configured" }]);
+      }
+      await configure(generic());
+      expect((await post(owner)).body).toEqual({ status: "sent" });
     });
 
     it("reports a failure without any network detail", async () => {

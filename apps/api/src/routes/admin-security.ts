@@ -30,7 +30,7 @@ const ALERT_TEST_INTERVAL_MS = 10_000;
 const lastAlertTest = new Map<string, number>();
 
 /** One test alert per project per 10 s in this process, so the button can't be used to hammer a target. */
-function assertAlertTestAllowed(projectId: string): void {
+function takeAlertTestSlot(projectId: string): void {
   const now = performance.now();
   for (const [id, at] of lastAlertTest) if (now - at >= ALERT_TEST_INTERVAL_MS) lastAlertTest.delete(id);
   if (lastAlertTest.has(projectId)) {
@@ -95,6 +95,9 @@ export const adminSecurityRoutes = new Hono<{ Variables: Variables }>()
     requireLedgerReader(c);
     requireProjectOwner(c);
     assertSettingsWritable(c);
-    assertAlertTestAllowed(c.var.projectId);
-    return c.json(await sendTestAlert(c.var.projectId));
+    const slot = c.var.projectId.toLowerCase(); // the id is as the URL spells it
+    takeAlertTestSlot(slot);
+    const result = await sendTestAlert(c.var.projectId);
+    if (result.status === "not-configured") lastAlertTest.delete(slot); // nothing was sent
+    return c.json(result);
   });

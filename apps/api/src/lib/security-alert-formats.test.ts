@@ -90,12 +90,13 @@ describe("buildAlertRequest generic", () => {
 });
 
 describe("buildAlertRequest slack", () => {
-  it("sends JSON text with automatic links off", () => {
+  it("sends JSON text with formatting and automatic links off", () => {
     const req = buildAlertRequest("slack", alert(many(2)), target);
     expect(req.url).toBe(target.url);
     expect(req.headers).toEqual({ "content-type": "application/json" });
     const body = JSON.parse(req.body);
-    expect(Object.keys(body).sort()).toEqual(["parse", "text"]);
+    expect(Object.keys(body).sort()).toEqual(["mrkdwn", "parse", "text"]);
+    expect(body.mrkdwn).toBe(false); // else *, _, ~ and ` in a subject restyle its line
     expect(body.parse).toBe("none");
     expect(body.text.split("\n")).toHaveLength(3);
     expect(body.text).toContain("Password guessing: 2 new flags (high)");

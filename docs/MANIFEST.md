@@ -618,7 +618,7 @@ addresses and attempted sign-in emails: never relay them to a member-facing surf
 |---|---|---|
 | GET | `/admin/security/events` (project-admin; newest first → `{ data: SecurityEvent[], pagination }`) | ✅ |
 | GET | `/admin/security/activity` (project-admin; newest hour first → `{ data: SecurityActivity[], pagination }`) | ✅ |
-| POST | `/admin/security/alerts/test` (project **owner**, not settings-read-only; no body; sends a marked sample to the saved alert target → `{ status: "sent" \| "not-configured" }` or `{ status: "failed", reason }`, all `200`; one per project per 10 s, else `429 security/alert-test-too-soon`) | ✅ |
+| POST | `/admin/security/alerts/test` (project **owner**, not settings-read-only; no body; sends a marked sample to the saved alert target → `{ status: "sent" \| "not-configured" }` or `{ status: "failed", reason }`, all `200`; one per project per 10 s unless `not-configured`, else `429 security/alert-test-too-soon`) | ✅ |
 
 **Gate.** Project admin, owner or platform operator, else `403`; a settings-read-only principal is refused
 even when it is an owner (`403 security/ledger-denied`). Results are always limited to the project in the
@@ -655,15 +655,13 @@ Events recorded before this was added have no reason.
 
 Response shapes: [`MODELS.md`](MODELS.md) → *SecurityEvent / SecurityActivity*.
 
----
-
 **Security alerts.** When the checker finds new `medium` or `high` flags, it sends the alert target from
 `/settings/security` one `POST` per rule, at most once per `alertCooldownMinutes`; flags raised meanwhile are
 counted in the next one. A flag is reported again only if its severity rises. Alerts carry the flags' subjects (IP
 addresses, emails, account ids) to whatever the target is.
 - `generic`: the JSON below, with `x-timestamp` (ms) and `x-signature`, the hex HMAC-SHA256 of
   `${x-timestamp}.${raw body}` under the alert secret (the same scheme as the project webhook).
-- `slack`: `{ text, parse: "none" }` for a Slack incoming webhook.
+- `slack`: `{ text, mrkdwn: false, parse: "none" }` for a Slack incoming webhook.
 - `ntfy`: plain text to the topic URL, with `Title`, `Priority` (`high` or `default`) and, if a token is set,
   `Authorization: Bearer`. The message is kept within 4,096 bytes, so it may list fewer than 20 flags.
 
@@ -679,6 +677,8 @@ Only a 2xx answer within 5 seconds counts as delivered, and redirects are not fo
 later runs, 5 attempts in all. The same alert can arrive twice if the server stops just after sending it. `reason` is
 one of `target refused` (also when the host doesn't resolve), `timed out`, `connection failed`, `http 4xx`,
 `http 5xx`, `redirect not followed`.
+
+---
 
 ## 3. Response object models (must match `@replyke/core` interfaces)
 

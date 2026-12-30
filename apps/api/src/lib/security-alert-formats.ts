@@ -97,7 +97,9 @@ function generic(alert: SecurityAlert, target: AlertTarget): AlertRequest {
 // https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks (read 2026-12-30): POST JSON with
 // `text` to the webhook URL, which is itself the credential.
 // https://docs.slack.dev/messaging/formatting-message-text (read 2026-12-30): `&`, `<` and `>` are the control
-// characters and become HTML entities; `parse: "none"` stops bare URLs in `text` turning into links.
+// characters and become HTML entities; `mrkdwn: false` turns formatting (`*`, `_`, `~`, backticks) off for `text`,
+// and `parse: "none"` stops bare URLs in it turning into links. https://docs.slack.dev/messaging (same date) lists
+// `mrkdwn` in the payload common to every API that publishes messages.
 function slack(alert: SecurityAlert, target: AlertTarget): AlertRequest {
   const { headline, lines } = alertText(alert);
   const text = [...(alert.test ? [TEST_MARK] : []), headline, ...lines].join("\n")
@@ -105,7 +107,7 @@ function slack(alert: SecurityAlert, target: AlertTarget): AlertRequest {
   return {
     url: target.url,
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ text, parse: "none" }),
+    body: JSON.stringify({ text, mrkdwn: false, parse: "none" }),
   };
 }
 

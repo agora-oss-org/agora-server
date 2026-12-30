@@ -7,9 +7,10 @@
 // Delivery is at least once: a process that dies between a send and recording it leaves a delivery that
 // the next run sends again.
 //
-// This is the one place where ledger data (IPs, emails) leaves the system. Nothing here logs a subject,
-// the target or its credentials at any level.
-import { and, asc, desc, eq, gt, inArray, isNull, lt, lte, ne, or, sql } from "drizzle-orm";
+// This is the one place where ledger data (IPs, emails) leaves the system. Nothing here logs a subject, the
+// target's URL or its credentials at any level. The target check (assertAlertTargetAllowed) logs a failed
+// lookup at debug, and that error names the target's host.
+import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, lte, ne, or, sql } from "drizzle-orm";
 import type {
   AlertFailureReason, ResolvedSecurityConfig, SecurityAlertConfig, SecurityAlertTestResult, SecurityRuleKey,
 } from "@agora-server/contract";
@@ -52,15 +53,25 @@ const needsAlert = (projectId: string) => and(
 );
 
 /** Sends the project's outstanding alerts: first those that failed before, then one for each rule with
- *  flags to report. Without a configured target it does nothing, and the flags wait. */
-export async function sendAlertsForProject(projectId: string, now: Date): Promise<void> {
+ *  flags to report. Without a configured target it does nothing, and the flags wait. `budgetMs` is for
+ *  tests. */
+export async function sendAlertsForProject(
+  projectId: string, now: Date, { budgetMs = RUN_BUDGET_MS }: { budgetMs?: number } = {},
+): Promise<void> {
   const config = await getSecurityConfig(projectId);
   const target = configuredAlert(config);
   if (!target) return;
   const clock = clockFrom(now);
-  const outOfTime = () => clock().getTime() - now.getTime() > RUN_BUDGET_MS;
+  const outOfTime = () => clock().getTime() - now.getTime() > budgetMs;
 
   const d = securityAlertDeliveries;
+  // A run that died during the last attempt left these pending, and no attempt is left to settle them.
+  await getDb().update(d).set({ status: "failed", lastError: "timed out", updatedAt: now })
+    .where(and(
+      eq(d.projectId, projectId), eq(d.status, "pending"), gte(d.attempts, MAX_ATTEMPTS),
+      lte(d.updatedAt, new Date(now.getTime() - RETRY_AFTER_MS)),
+    ));
+
   const outstanding = await getDb().select({ id: d.id }).from(d)
     .where(and(eq(d.projectId, projectId), inArray(d.status, ["pending", "failed"]), lt(d.attempts, MAX_ATTEMPTS)))
     .orderBy(asc(d.createdAt), asc(d.id));
