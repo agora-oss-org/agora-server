@@ -4,6 +4,7 @@
 // every 2 minutes:
 //   npx tsx scripts/security-detect.mjs
 // (The same work runs via POST /internal/cron/security-detect when CRON_SECRET is set.)
+import "dotenv/config";
 import { runSecurityDetection } from "../src/lib/security-detector.js";
 
 const { projects, flagsRaised, rulesFailed } = await runSecurityDetection();
