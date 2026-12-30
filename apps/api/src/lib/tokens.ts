@@ -65,15 +65,15 @@ async function revokeFamily(familyId: string): Promise<void> {
   await getDb().update(refreshTokens).set({ revoked: true }).where(eq(refreshTokens.familyId, familyId));
 }
 
+/** Why a refresh token counted as reused: spent by an earlier rotation, or revoked (sign-out, password
+ *  change, suspension, or a family already revoked for reuse). */
+export type RefreshReuseReason = "rotated" | "revoked";
+
 /**
  * Validate a refresh token and rotate it. Throws 401 on invalid/expired tokens, and on REUSE
  * (a spent/revoked token presented outside the grace window) revokes the entire family first, then
  * calls `onReuse` with the token owner's profile id and the reason so the caller can record it.
  */
-/** Why a refresh token counted as reused: spent by an earlier rotation, or revoked (sign-out, password
- *  change, suspension, or a family already revoked for reuse). */
-export type RefreshReuseReason = "rotated" | "revoked";
-
 export async function rotateRefreshToken(projectId: string, raw: string, onReuse?: (profileId: string, reason: RefreshReuseReason) => void): Promise<SessionTokens & { profileId: string }> {
   const [row] = await getDb()
     .select()
