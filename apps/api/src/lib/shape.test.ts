@@ -9,9 +9,10 @@ import {
   parseInclude,
   parseBoolFlag,
   REACTION_TYPES,
+  shapeReactionCounts,
 } from "./shape.js";
 
-const ZERO_COUNTS = { upvote: 0, downvote: 0, like: 0, love: 0, wow: 0, sad: 0, angry: 0, funny: 0 };
+const ZERO_COUNTS = { upvote: 0, downvote: 0, like: 0, love: 0, wow: 0, sad: 0, angry: 0, funny: 0, hug: 0 };
 
 // A Drizzle profile row (camelCase, Date timestamps) including fields the public shape must drop.
 // Typed as `any` — a hand-built fixture, not a full ProfileRow ($inferSelect).
@@ -223,9 +224,22 @@ describe("parseBoolFlag", () => {
   });
 });
 
+describe("reaction counts of a row stored before `hug` existed", () => {
+  const { hug: _hug, ...old } = { ...ZERO_COUNTS, love: 4 };
+
+  it("come back with hug: 0 and the stored counts kept", () => {
+    expect(shapeEntity(entityRow({ reactionCounts: old })).reactionCounts).toEqual({ ...old, hug: 0 });
+    expect(shapeComment(commentRow({ reactionCounts: old })).reactionCounts).toEqual({ ...old, hug: 0 });
+  });
+
+  it("are all zero when nothing is stored", () => {
+    expect(shapeReactionCounts(null)).toEqual(ZERO_COUNTS);
+  });
+});
+
 describe("REACTION_TYPES", () => {
-  it("is exactly the 8 contract reaction types", () => {
-    expect(REACTION_TYPES).toEqual(["upvote", "downvote", "like", "love", "wow", "sad", "angry", "funny"]);
+  it("is exactly the 9 contract reaction types", () => {
+    expect(REACTION_TYPES).toEqual(["upvote", "downvote", "like", "love", "wow", "sad", "angry", "funny", "hug"]);
   });
 });
 

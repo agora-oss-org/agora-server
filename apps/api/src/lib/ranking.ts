@@ -15,10 +15,10 @@ import { rankParamsSchema } from "./validation.js";
 
 export type Dir = typeof asc | typeof desc;
 
-// Default reaction weights mirror the original hot_score net: upvote/like/wow/funny=1, love=2,
+// Default reaction weights mirror the original hot_score net: upvote/like/wow/funny=1, love/hug=2,
 // downvote subtracted, sad/angry ignored. Overridable per-project via feed_config.reactionWeights.
 export const DEFAULT_WEIGHTS: Record<string, number> = {
-  upvote: 1, like: 1, love: 2, wow: 1, funny: 1, sad: 0, angry: 0, downvote: 1,
+  upvote: 1, like: 1, love: 2, wow: 1, funny: 1, hug: 2, sad: 0, angry: 0, downvote: 1,
 };
 
 export interface RankParams {

@@ -227,9 +227,9 @@ never blended into one overloaded edge:
   cascade. **Reactions have no text** — their sentiment is derived from the reaction *type*
   (`scorer/reaction_sentiment.py`, signed `[-1, 1]`):
 
-  | `upvote` | `love` | `like` | `funny` | `wow` | `sad` | `angry` | `downvote` |
-  |---|---|---|---|---|---|---|---|
-  | +1.0 | +1.0 | +0.8 | +0.5 | +0.3 | 0.0 | −0.8 | −1.0 |
+  | `upvote` | `love` | `hug` | `like` | `funny` | `wow` | `sad` | `angry` | `downvote` |
+  |---|---|---|---|---|---|---|---|---|
+  | +1.0 | +1.0 | +1.0 | +0.8 | +0.5 | +0.3 | 0.0 | −0.8 | −1.0 |
 
   `sad` is left **neutral** (empathy as often as disapproval); an unknown/future type → `0.0`.
   Reaction *removal* / unfollow **deletes** the edge (these are retractable states); a comment edit

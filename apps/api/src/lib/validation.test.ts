@@ -39,8 +39,8 @@ describe("parseBody", () => {
 });
 
 describe("reactionSchema", () => {
-  it("accepts the 8 contract types", () => {
-    for (const reactionType of ["upvote", "downvote", "like", "love", "wow", "sad", "angry", "funny"]) {
+  it("accepts the 9 contract types", () => {
+    for (const reactionType of ["upvote", "downvote", "like", "love", "wow", "sad", "angry", "funny", "hug"]) {
       expect(reactionSchema.safeParse({ reactionType }).success).toBe(true);
     }
   });

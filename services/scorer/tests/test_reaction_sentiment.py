@@ -12,6 +12,7 @@ from scorer.reaction_sentiment import reaction_sentiment
     [
         ("upvote", 1.0),
         ("love", 1.0),
+        ("hug", 1.0),
         ("like", 0.8),
         ("funny", 0.5),
         ("wow", 0.3),
@@ -31,5 +32,5 @@ def test_unknown_reaction_type_is_neutral() -> None:
 
 
 def test_all_values_are_within_unit_range() -> None:
-    for rt in ("upvote", "love", "like", "funny", "wow", "sad", "angry", "downvote"):
+    for rt in ("upvote", "love", "hug", "like", "funny", "wow", "sad", "angry", "downvote"):
         assert -1.0 <= reaction_sentiment(rt) <= 1.0

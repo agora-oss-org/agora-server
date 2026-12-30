@@ -9,11 +9,12 @@ recipient is derived from the reaction TYPE alone. Pure + tested. An unknown/fut
 from __future__ import annotations
 
 # Taxonomy mirrors the reaction_type enum (apps/api/src/db/schema/_shared.ts):
-#   upvote, downvote, like, love, wow, sad, angry, funny
+#   upvote, downvote, like, love, wow, sad, angry, funny, hug
 # `sad` is left neutral — it reads as empathy as often as disapproval; we don't claim a sign.
 _REACTION_SENTIMENT: dict[str, float] = {
     "upvote": 1.0,
     "love": 1.0,
+    "hug": 1.0,
     "like": 0.8,
     "funny": 0.5,
     "wow": 0.3,

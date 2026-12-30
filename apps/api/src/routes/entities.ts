@@ -22,6 +22,7 @@ import { readPagination, paginate } from "../http/envelope.js";
 import { markDeprecated, isDeprecatedEntitySort } from "../http/deprecation.js";
 import {
   shapeEntity,
+  shapeReactionCounts,
   shapeFile,
   parseInclude,
   parseBoolFlag,
@@ -108,7 +109,7 @@ export const entityRoutes = new Hono<{ Variables: Variables }>()
       const pool = await getDb().select().from(entities).where(where).orderBy(...orderBy).limit(poolSize);
       const candidates = pool.map((r) => ({
         id: r.id,
-        signals: { score: r.score, createdAt: r.createdAt, reactionCounts: r.reactionCounts, repliesCount: r.repliesCount, views: r.views },
+        signals: { score: r.score, createdAt: r.createdAt, reactionCounts: shapeReactionCounts(r.reactionCounts), repliesCount: r.repliesCount, views: r.views },
       }));
       const order = await rerankCandidates(projectId, feedCfg.rerankWebhook!, candidates);
       const ordered = order ? order.map((id) => pool.find((r) => r.id === id)).filter((r): r is typeof pool[number] => !!r) : pool;
@@ -571,7 +572,8 @@ async function toggleEntityReaction(c: any, type: string) {
   await getDb().execute(sql`select refresh_entity_score(${id}::uuid)`);
   const userReaction = await currentReaction(projectId, "entity", id, userId);
   logger.debug({ projectId, entityId: id, userId, reactionType: type, active: userReaction === type }, "entity: reaction toggled");
-  return { reactionCounts: (res as any)[0]?.counts ?? null, userReaction };
+  const counts = (res as any)[0]?.counts;
+  return { reactionCounts: counts ? shapeReactionCounts(counts) : null, userReaction };
 }
 
 async function clearEntityReaction(c: any) {
@@ -591,7 +593,7 @@ async function clearEntityReaction(c: any) {
     );
   await getDb().execute(sql`select refresh_entity_score(${id}::uuid)`);
   const [row] = await getDb().select({ rc: entities.reactionCounts }).from(entities).where(eq(entities.id, id)).limit(1);
-  return { reactionCounts: row?.rc ?? null, userReaction: null };
+  return { reactionCounts: row ? shapeReactionCounts(row.rc) : null, userReaction: null };
 }
 
 async function currentReaction(projectId: string, target: "entity" | "comment", id: string, userId: string) {

@@ -5,7 +5,7 @@ const base: ResolvedFeedConfig = {
   defaultAlgorithm: "hot",
   decayMode: "query-time",
   params: { halfLifeHours: 24, gravity: 1.8, z: 1.96, C: 10, m: 0.5 },
-  weights: { upvote: 1, downvote: 1, like: 1, love: 2, wow: 1, sad: 0, angry: 0, funny: 1 },
+  weights: { upvote: 1, downvote: 1, like: 1, love: 2, wow: 1, sad: 0, angry: 0, funny: 1, hug: 2 },
   diversity: { perAuthorCap: 3 },
   rerankWebhook: null,
 };

@@ -120,9 +120,14 @@ describe("RANKING_ALGORITHMS registry", () => {
 
 describe("DEFAULT_WEIGHTS", () => {
   it("covers every reaction type with finite numeric weights", () => {
-    for (const k of ["upvote", "downvote", "like", "love", "wow", "sad", "angry", "funny"]) {
+    for (const k of ["upvote", "downvote", "like", "love", "wow", "sad", "angry", "funny", "hug"]) {
       expect(typeof DEFAULT_WEIGHTS[k]).toBe("number");
       expect(Number.isFinite(DEFAULT_WEIGHTS[k])).toBe(true);
     }
+  });
+
+  it("weighs a hug like a love", () => {
+    expect(DEFAULT_WEIGHTS.hug).toBe(2);
+    expect(DEFAULT_WEIGHTS.hug).toBe(DEFAULT_WEIGHTS.love);
   });
 });

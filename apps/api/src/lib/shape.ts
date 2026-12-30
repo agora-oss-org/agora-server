@@ -36,6 +36,15 @@ function iso(d: Date | string | null | undefined): string | null {
   return d instanceof Date ? d.toISOString() : String(d);
 }
 
+/**
+ * Every reaction type with its count, 0 where the stored jsonb has no key. A row written before a type was
+ * added lacks that key, and clients are promised all of them.
+ */
+export function shapeReactionCounts(raw: unknown): ReactionCounts {
+  const zeros = Object.fromEntries(REACTION_TYPES.map((t) => [t, 0])) as ReactionCounts;
+  return { ...zeros, ...(raw as Partial<ReactionCounts> | null) };
+}
+
 // ─── Shapers ─────────────────────────────────────────────────────────────────
 
 /** Public user (omits email/secureMetadata/isVerified/isActive/lastActive/updatedAt). */
@@ -79,7 +88,7 @@ export function shapeEntity(
     keywords: row.keywords ?? [],
     upvotes: row.upvotes ?? [],
     downvotes: row.downvotes ?? [],
-    reactionCounts: row.reactionCounts as ReactionCounts,
+    reactionCounts: shapeReactionCounts(row.reactionCounts),
     userReaction: opts.userReaction ?? null,
     repliesCount: row.repliesCount ?? 0,
     views: row.views ?? 0,
@@ -147,7 +156,7 @@ export function shapeComment(
     mentions: (row.mentions as unknown[]) ?? [],
     upvotes: row.upvotes ?? [],
     downvotes: row.downvotes ?? [],
-    reactionCounts: row.reactionCounts as ReactionCounts,
+    reactionCounts: shapeReactionCounts(row.reactionCounts),
     userReaction: opts.userReaction ?? null,
     repliesCount: row.repliesCount ?? 0,
     metadata: (row.metadata as Record<string, unknown>) ?? {},

@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrading: the `hug` reaction
+- **Run migration `0079`** before starting the new API. It adds `hug` to the `reaction_type` enum and
+  redefines the reputation and score functions.
+
+### Added
+- **A ninth reaction for posts and comments: `hug`**, last in the list. It gives the author +2 reputation and weighs 2
+  in ranking, both the same as `love`, and the relationship graph reads it as warmly. Projects that saved their own
+  reaction weights get 2 for it until they change it in the admin app's feed settings. Chat message reactions are
+  not affected.
+- **SDK clients must add `hug` to their reaction type and their reaction counts before they can send or read it.**
+  Older clients are unaffected: they never send it and can ignore the extra `reactionCounts.hug`. One that shows a
+  person's `userReaction` or lists who reacted can now meet the value `hug` there.
+
+### Changed
+- **`reactionCounts` on posts and comments always holds every reaction type**, `0` where the stored row has no count
+  for it, in reads, reaction responses and the re-rank webhook's signals. Rows from before `0079` lack `hug`.
+
 ## [0.26.0] - 2026-12-30
 
 ### Upgrading: security detection
