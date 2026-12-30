@@ -71,7 +71,10 @@ it. Your edge must set `X-Forwarded-For` to the real peer and **not trust an inb
 Caddy front door does this by default (set `RATE_LIMIT_TRUSTED_HOPS=1` — Caddy is the only proxy; use `2`
 if you chain a CDN/LB in front of it). The same value decides which IP the
 [signal ledger](#-what-agora-records-about-requests) records, so set it identically on the API and
-`@agora/secure-chat`. Only expose the API through the proxy — never bind it to a public
+`@agora/secure-chat`. With a CDN/LB in front of the **bundled Caddy**, `2` is not enough on its own: Caddy also
+needs `servers { trusted_proxies static <ranges> }` (your CDN/LB's address ranges) in its global options, which
+the shipped Caddyfile does not set. Without it the forwarded chain has one entry and the ledger IP is recorded as
+empty. Only expose the API through the proxy — never bind it to a public
 interface directly.
 
 ### 3. Encrypt the database — at rest and in transit
@@ -274,15 +277,15 @@ off switch**. If you run Agora, **your privacy notice should reflect this sectio
 | Stored | Detail |
 |---|---|
 | Time, event, outcome | `signup`, `signup_rejected`, `login`, `logout`, `oauth_login`, `external_login`, `token_refresh`, `token_reuse_detected`, `password_change`, `password_reset_request`, `password_reset_complete`, `email_verify`, `verification_email_request`, `account_deletion_request`, `account_deletion_complete`; each a success or a failure |
-| Account id | Stored on successful sign-ins, token refreshes and replays, password changes and completed resets, account-deletion events, sign-ups that need no email confirmation, and sign-outs sent with a valid access token. Empty on everything else, including `email_verify`, which stores neither account nor email |
+| Account id | Stored on successful sign-ins, token refreshes and replays, password changes, account-deletion events, sign-ups that need no email confirmation, and sign-outs (from the access token or, without a valid one, from the refresh token that was revoked). On a completed password reset, stored only when the account already has a profile in the project, i.e. has signed in before. Empty on a sign-out sent with another project's access token, unless it also revoked a session here. Empty on everything else, including `email_verify`, which stores neither account nor email |
 | IP address | Empty when no valid address was forwarded |
 | User agent | As sent by the client, cut to 512 characters |
 | Attempted email | Lower-cased. Stored on email sign-ups (accepted and rejected), failed sign-ins, password-reset requests and verification-email requests, whether or not an account exists |
-| Small fixed details | Reason for a rejected sign-up or failed sign-in, sign-in method, whether a sign-up needs confirmation, OAuth provider, verification type, deletion mode. Each event has a fixed list of allowed fields; anything else is discarded |
+| Small fixed details | Reason for a rejected sign-up or failed sign-in, sign-in method, whether a sign-up needs confirmation, OAuth provider, whether an OAuth or external sign-in created the account, whether an OAuth callback was a sign-in or a link, verification type, deletion mode. Each event has a fixed list of allowed fields; anything else is discarded |
 | Service, device id | The service is always `api` today; the device id column is reserved and always empty |
 
 **`security_activity_hourly` — request totals, not individual requests.** One row per hour, account (empty
-if not signed in), IP address, broad area (`entities`, `chat`, `search`, `secure-chat`, …) and read/write,
+if not signed in, or signed in to another project), IP address, broad area (`entities`, `chat`, `search`, `secure-chat`, …) and read/write,
 holding how many requests were made and how many were denied (401/403), not found (404), rate-limited (429)
 or failed (5xx). It does not hold URLs or which post, person or conversation was requested. Both the API and
 `@agora/secure-chat` feed it; CORS preflight requests are not counted.
@@ -311,6 +314,12 @@ backups keep their own copies.
   `GET /v7/:projectId/admin/security/events` and `…/activity` ([MANIFEST](MANIFEST.md), *admin/security*).
 - **Never settings-read-only logins** (`OPERATOR_RO_EMAILS`), even when they own the project
   (`403 security/ledger-denied`).
+- ⚠️ **Anyone who can open an exposed demo with its default login.** The `demo` compose profile pre-fills its
+  sign-in form from `AGORA_DEMO_EMAIL` / `AGORA_DEMO_PASSWORD`, which default to the seeded
+  `agora-admin@agora-oss.org` and its published password. `.env.selfhost.example` lists that account in
+  `OPERATOR_EMAILS` and not in `OPERATOR_RO_EMAILS`: it is a **full operator and can read this ledger**. Never
+  expose the demo profile publicly with that default. Change that account's password and point the demo at a
+  settings-read-only account ([how](SELF-HOSTING.md#try-the-demo-app-the-demo-profile)).
 - **No member-facing API returns ledger data**, not even to the person it describes.
 - Anyone with direct access to the database or its backups can also read it.
 
@@ -321,11 +330,12 @@ A recorded IP is only as trustworthy as the proxy that sets `X-Forwarded-For`
 
 - `RATE_LIMIT_TRUSTED_HOPS` must match the number of proxies in front of **both** the API and secure-chat.
   Too low records a proxy's address for everyone.
-- If `X-Forwarded-For` is missing or has fewer entries than that, Agora uses `X-Real-IP`. A client can forge
-  that header unless your proxy overwrites or strips it, and the bundled Caddy config does neither — so don't
-  set the hop count too high.
-- With neither header, or a value that isn't a valid IP address, the IP is stored as **empty**. Agora never
-  guesses from the network connection.
+- If `X-Forwarded-For` is missing, has fewer entries than that, or the chosen entry isn't a valid IP address,
+  the IP is stored as **empty**. The ledger never uses `X-Real-IP`, which a client can forge, and never guesses
+  from the network connection. (The rate limiter does still fall back to `X-Real-IP`.)
+- **A CDN or load balancer in front of the bundled Caddy** needs Caddy's `trusted_proxies` as well as
+  `RATE_LIMIT_TRUSTED_HOPS=2`, or every IP is recorded as empty
+  ([§2](#2-set-the-trusted-proxy--forwarded-headers-correctly)).
 
 ### Known limits
 
@@ -337,10 +347,14 @@ A recorded IP is only as trustworthy as the proxy that sets `X-Forwarded-For`
 - **A successful `signup` row does not prove an account was created.** With native auth, signing up with an
   already-registered email gets the same "confirmation required" reply as a new one, so as not to reveal
   that the account exists, and is recorded the same way.
-- **First-time OAuth and external sign-ins are not marked as sign-ups.** They are recorded as `oauth_login` /
-  `external_login`, without the email and without saying that an account was created.
-- **Linking an OAuth provider to an account is recorded as `oauth_login`**, the same as signing in with it.
-  The provider stored is the one Supabase confirmed, or empty.
+- **First-time OAuth and external sign-ins have no `signup` row.** They are recorded as `oauth_login` /
+  `external_login` with `newAccount: true` in the details, and without the email. To count new accounts, look
+  at those as well as `signup`.
+- **Linking an OAuth provider to an account is also recorded as `oauth_login`**, told apart by `flow: "link"`
+  in the details (a sign-in has `flow: "signin"`). The provider stored is the one Supabase confirmed, or empty.
+- **People who are not signed in can still add event rows**, through sign-ups, failed sign-ins, password-reset
+  requests and verification-email requests. Set `RATE_LIMIT_AUTH_MAX` to cap this: rate limiting is off unless
+  set. A sign-out with no valid access token adds a row only if it ended a session.
 - **Requests stopped by the edge rate limiter have an IP but no account**: they are refused before sign-in
   is checked. After a restart they are not counted for a project until that process has served another
   request for it.
@@ -349,8 +363,9 @@ A recorded IP is only as trustworthy as the proxy that sets `X-Forwarded-For`
   sign-in is accepted. Requests with a missing or invalid token, from a suspended account, or stopped by the
   edge rate limiter are never counted on those routes. On project-scoped routes, a suspended account's
   refused requests are counted against that account.
-- **Counts can be incomplete.** They are held in memory and written about every 10 seconds, so any crash or
-  restart, including a normal deploy, can lose up to that much. At 50,000 distinct combinations between
+- **Counts can be incomplete.** They are held in memory and written about every 10 seconds. A crash or restart,
+  including a normal deploy, loses whatever has not been written yet: normally up to about 10 seconds, but more
+  if the database has been unreachable, because unwritten counts stay in memory until a write succeeds. At 50,000 distinct combinations between
   writes, new ones are dropped and logged; the API also counts them in `agora_security_activity_dropped_total`.
 - **Events can be missing.** A failed ledger write is logged and never fails the request.
 - **Tracing keeps a second copy, outside the ledger's retention.** Compose and the env templates leave it off
@@ -358,7 +373,10 @@ A recorded IP is only as trustworthy as the proxy that sets `X-Forwarded-For`
   carries the client IP (the left-most `X-Forwarded-For` entry), the user agent and the full URL: the ids in
   the path, secure-chat conversation ids included, and query values such as `?ip=` and `?identifier=` on the
   read API. Traces follow the trace store's own retention (48 hours in the bundled Tempo config); the
-  retention settings and purge above do not touch them. Proxy access logs, if you enable them, are likewise
+  retention settings and purge above do not touch them. In the bundled observability stack Grafana is reachable
+  through the front door at `/grafana/` — with no login and admin rights in `docker-compose.yml`, behind a login
+  whose default password you must change in `docker-compose.prod.yml` — so with tracing on, whoever can open it
+  can see client IPs and searched filter values. Proxy access logs, if you enable them, are likewise
   separate.
 - **The purge covers the shared database only.** External per-project databases registered through the DB
   resolver are not purged.

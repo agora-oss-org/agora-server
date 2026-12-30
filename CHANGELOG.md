@@ -34,6 +34,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `oauth_login` is the one Supabase confirmed for the account, or empty. It never holds passwords, tokens,
   request bodies or message content. **Deployers: update your privacy notice** from `docs/SECURITY.md` →
   *What Agora records about requests*, which also lists the known limits.
+- **Ledger rows mark new accounts and linked providers.** `external_login` and `oauth_login` store
+  `newAccount` (whether that sign-in created the account), and `oauth_login` also stores `flow`: `signin`, or
+  `link` when a provider was added to an existing account.
+- **What the ledger leaves empty or out.** The IP comes only from `X-Forwarded-For`, never from the forgeable
+  `X-Real-IP`: with fewer forwarded entries than `RATE_LIMIT_TRUSTED_HOPS` it is empty, which is what happens
+  behind a CDN unless the bundled Caddy is given `trusted_proxies` (`deploy/proxy/README.md`). A token from
+  another project is recorded without its account. An anonymous sign-out that ended no session adds no row.
 - **`@agora/secure-chat` now records activity counts.** Its REST requests are counted by account, IP and
   hour, under the single label `secure-chat`; CORS preflights are excluded and realtime `/secure-socket/`
   traffic is not counted. Content, ciphertext and conversation/group/device ids are never recorded.

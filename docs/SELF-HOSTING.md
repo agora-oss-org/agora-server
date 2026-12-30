@@ -219,6 +219,13 @@ runtime-retargeted (`AGORA_DEMO_EMAIL`/`AGORA_DEMO_PASSWORD` in `.env`, defaulte
 If you override `AGORA_DEMO_EMAIL`/`AGORA_DEMO_PASSWORD` in `.env`, seed that same address instead
 (`ADMIN_EMAIL=... ADMIN_PASSWORD=... docker compose run --rm agora node scripts/seeds/00-seed-auth-admin.mjs`).
 
+> ⚠️ **Never expose the demo profile publicly with that default login.** `agora-admin@agora-oss.org` is a **full
+> operator**: `.env.selfhost.example` lists it in `OPERATOR_EMAILS` and not in `OPERATOR_RO_EMAILS`. Anyone who
+> opens the demo can sign in with the pre-filled credentials, change settings, and read the
+> [signal ledger](SECURITY.md#-what-agora-records-about-requests) (your members' IP addresses and sign-in
+> emails). Before exposing it, change that account's password, and set `AGORA_DEMO_EMAIL` /
+> `AGORA_DEMO_PASSWORD` to a settings-read-only account such as the one below.
+
 **The shared public demo login is settings-read-only.** The second seeded admin,
 `demo-admin@agora-oss.org` / `DemoAdmin123!` (a `seed.json` manifest user with a `project_roles` owner
 grant — created by the demo-content seeders, see `apps/api/README.md` → "Seeding"), is listed in
@@ -636,5 +643,5 @@ entrypoint — firewall the now-internal `:4000`/`:4001`/
 agent, attempted email) for `SECURITY_EVENT_RETENTION_DAYS` (default 180) and hourly request counts per
 account and IP for `SECURITY_ACTIVITY_RETENTION_DAYS` (default 90). The bundled `cron` service purges older
 rows daily, but only when `CRON_SECRET` is set. Keep `RATE_LIMIT_TRUSTED_HOPS` equal to your proxy count or
-the wrong IP is recorded. Your privacy notice should cover this: see
+a wrong or empty IP is recorded. Your privacy notice should cover this: see
 [What Agora records about requests](SECURITY.md#-what-agora-records-about-requests).

@@ -447,8 +447,9 @@ from the right** of `X-Forwarded-For` — i.e. the entries your trusted proxies 
 a client-supplied left-most value. Set it to the number of trusted proxies in front of the app: **1**
 for a single edge — the bundled Caddy front door (`docker compose --profile supabase`) or one CDN/LB; **2**
 when you chain two proxies (e.g. a CDN in front of the Caddy front door). Falls back to `X-Real-IP` then
-`"unknown"`. The parser (`clientIp`) lives in `@agora/core/lib/client-ip`; the signal ledger records the
-same address, or none when it isn't a valid IP ([docs/SECURITY.md](../../docs/SECURITY.md#-what-agora-records-about-requests)).
+`"unknown"`. The parser (`clientIp`) lives in `@agora/core/lib/client-ip`; the signal ledger reads
+the same `X-Forwarded-For` hop but never `X-Real-IP`, and records no address when the chain is short or the
+entry isn't a valid IP ([docs/SECURITY.md](../../docs/SECURITY.md#-what-agora-records-about-requests)).
 
 **Multi-replica (optional Redis).** The default store is in-process, so behind **N** replicas the
 ceiling is ~N×limit. Set **`REDIS_URL`** to count in a shared store instead, so the cap holds across

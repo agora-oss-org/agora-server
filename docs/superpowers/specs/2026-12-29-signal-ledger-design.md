@@ -15,6 +15,14 @@
   accounts are still not counted.
 - **The settings-read-only cap now covers role and steward grants/revokes.** Otherwise the demo owner could
   grant `admin` to a second account and read the ledger through it.
+- **Another project's token is recorded with no account.** The account is stored only when the token's project
+  is absent or is the request's project, in the activity counts and on `logout`.
+- **A sign-out that ended nothing is not recorded** unless the caller is authenticated; otherwise anyone could
+  add rows for free. Without a valid access token, the account comes from the revoked refresh token.
+- **`oauth_login` / `external_login` details gained `newAccount`**, and `oauth_login` also `flow`
+  (`signin` | `link`).
+- **A crash can lose more than one flush interval of counts** if the database has been unreachable: unwritten
+  counts are kept in memory until a write succeeds.
 
 Items are marked **[Decided]** (Jenova's call) or **[Call]** (Claude's choice, open to correction).
 
