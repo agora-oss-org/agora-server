@@ -15,6 +15,8 @@ import {
   chatMessageReactions, chatMessages, contentEmbeddings, conversationMembers, conversations, files, pendingEmbeddings, profiles, projects,
   reports,
 } from "../../src/db/schema/index.js";
+import { findMessage } from "../../src/lib/chat-messages.js";
+import { findConversationAccess } from "../../src/lib/conversation-access.js";
 import { indexContent } from "../../src/lib/embeddings.js";
 import { env } from "../../src/lib/env.js";
 import { dispatchChatMessagePush } from "../../src/lib/push/index.js";
@@ -25,6 +27,15 @@ import { api, createProject, createUser, deleteProject, base, signToken } from "
 vi.mock("../../src/lib/push/index.js", async (original) => ({
   ...(await original<typeof import("../../src/lib/push/index.js")>()), dispatchChatMessagePush: vi.fn(),
 }));
+// Real, but a test can run something at the moment one is called (`during`).
+vi.mock("../../src/lib/conversation-access.js", async (original) => {
+  const real = await original<typeof import("../../src/lib/conversation-access.js")>();
+  return { ...real, findConversationAccess: vi.fn(real.findConversationAccess) };
+});
+vi.mock("../../src/lib/chat-messages.js", async (original) => {
+  const real = await original<typeof import("../../src/lib/chat-messages.js")>();
+  return { ...real, findMessage: vi.fn(real.findMessage) };
+});
 
 type TestUser = { id: string; token: string };
 const app = createApp();
@@ -49,6 +60,7 @@ afterEach(() => {
   voyage.VOYAGE_API_KEY = ORIGINAL_KEY;
   vi.restoreAllMocks();
   vi.mocked(dispatchChatMessagePush).mockClear();
+  for (const fn of [findConversationAccess, findMessage]) vi.mocked(fn).mockReset(); // back to the real one
   setStorageForTest(null);
   while (open.length) open.pop()!.close();
 });
@@ -186,10 +198,28 @@ describe("a deleted chat", () => {
     expect(both.some((r) => r.status === 200)).toBe(true);
     await settle();
     for (const c of [inRoom, elsewhere]) expect(c.events).toEqual([["conversation:deleted", { conversationId: s.convo }]]);
-    await inRoom.join(s.convo);
+    // The member, the owner, a space admin and someone who was never in it.
+    const [spaceAdmin, outsider] = [await connect(s.spaceAdmin), await connect((await users(1))[0]!)];
+    const everyone = [inRoom, elsewhere, spaceAdmin, outsider];
+    for (const c of everyone) { c.events.length = 0; await c.join(s.convo); }
     io.to(`conversation:${s.convo}`).emit("typing:start", { userId: s.owner.id, conversationId: s.convo });
     await settle();
-    expect(inRoom.events).toHaveLength(1);
+    expect(everyone.map((c) => c.named("typing:start"))).toEqual([[], [], [], []]);
+    expect((await io.in(`conversation:${s.convo}`).fetchSockets()).length).toBe(0);
+  });
+
+  it("a group is deleted by its creator, even one who is no admin in it, and by no other member", async () => {
+    const [creator, member] = await users(2) as [TestUser, TestUser];
+    const group = (await api("POST", `${B}/chat/conversations`, { token: creator.token, body: { name: "G", memberIds: [member.id] } })).body.id;
+    await send(member, group);
+    await getDb().update(conversationMembers).set({ role: "member" }).where(and(eq(conversationMembers.conversationId, group), eq(conversationMembers.userId, creator.id)));
+    expect(outcome(await deleteChat(member, group))).toEqual([403, "chat/not-admin"]);
+    expect((await deleteChat(creator, group)).status).toBe(200);
+    for (const u of [creator, member]) {
+      expect(outcome(await api("GET", `${C(group)}/messages`, { token: u.token }))).toEqual(NOT_FOUND);
+      expect(await inbox(u)).toEqual([]);
+    }
+    expect(await getDb().select().from(chatMessages).where(eq(chatMessages.conversationId, group))).toHaveLength(1);
   });
 
   it("is out of search for members and project admins, and what was derived from its words is gone", async () => {
@@ -208,7 +238,10 @@ describe("a deleted chat", () => {
       expect(r.status).toBe(200);
       return r.body.map((x: any) => x.record.id).filter((id: string) => both.includes(id)).sort();
     };
-    expect(await search(s.member.token)).toEqual([s.messageId]);
+    const inside = [s.member.token, s.owner.token, s.spaceAdmin.token];
+    const outsider = (await users(1))[0]!.token;
+    for (const token of inside) expect(await search(token)).toEqual([s.messageId]);
+    expect(await search(outsider)).toEqual([]);
     expect(await search(admin)).toEqual([...both].sort());
     await deleteChat(s.owner, s.convo);
     for (const t of [contentEmbeddings, pendingEmbeddings]) {
@@ -217,7 +250,7 @@ describe("a deleted chat", () => {
     }
     // Even with an embedding that was written late.
     await getDb().insert(contentEmbeddings).values({ projectId, sourceType: "message", sourceId: s.messageId, embedding: VECTOR });
-    expect(await search(s.member.token)).toEqual([]);
+    for (const token of [...inside, outsider]) expect(await search(token)).toEqual([]);
     expect(await search(admin)).toEqual([other.messageId]);
   });
 
@@ -293,6 +326,18 @@ describe("a new chat after a deleted one", () => {
     expect((await api("GET", `${C(second.body.id)}/messages`, { token: b.token })).body.messages).toEqual([]);
   });
 
+  it("two people opening their direct chat at once get the same one, first or after a delete", async () => {
+    const [a, b] = await users(2) as [TestUser, TestUser];
+    for (const round of [1, 2]) {
+      const all = await Promise.all(Array.from({ length: 8 }, (_, i) => (i % 2 ? direct(a, b) : direct(b, a))));
+      expect(all.map((r) => r.status).sort()).toEqual([...new Array(7).fill(200), 201]);
+      expect(new Set(all.map((r) => r.body.id)).size).toBe(1);
+      expect(await inbox(a)).toEqual([all[0]!.body.id]);
+      const creator = all.findIndex((r) => r.status === 201) % 2 ? a : b; // the one who may delete it
+      if (round === 1) expect((await deleteChat(creator, all[0]!.body.id)).status).toBe(200);
+    }
+  });
+
   it("a steward's deleted mediation channel is not listed, and opening it again starts another", async () => {
     const [steward, complainant] = await users(2) as [TestUser, TestUser];
     steward.token = await signToken(steward.id, "visitor", false, true, false, false, projectId);
@@ -340,6 +385,92 @@ describe("reports on a deleted chat's messages", () => {
     expect((await subject()).message.content).toBe("cruelwords");
     await deleteChat(s.owner, s.convo);
     expect(await subject()).toEqual({ type: "message", id: s.messageId, message: null });
+  });
+});
+
+describe("a request already under way when its chat is deleted", () => {
+  type Hookable = typeof findConversationAccess | typeof findMessage;
+  type Scene = Awaited<ReturnType<typeof scene>>;
+  /** The next call of `fn` finds the chat deleted ("before" it looks), or it is deleted as the call returns. */
+  function during(fn: Hookable, when: "before" | "after", s: Scene) {
+    const mock = vi.mocked(fn as (...a: any[]) => Promise<any>);
+    const real = mock.getMockImplementation()!;
+    mock.mockImplementationOnce(async (...args) => {
+      const found = when === "after" ? await real(...args) : null;
+      expect((await deleteChat(s.owner, s.convo)).status).toBe(200);
+      return when === "after" ? found : real(...args);
+    });
+  }
+  const go = (u: TestUser, method: string, path: string, body?: unknown) => (s: Scene) => api(method, C(s.convo) + path, { token: u.token, body });
+
+  it("answers what a missing chat answers on every route, not that they are no member", async () => {
+    const routes: [string, (m: string) => string, unknown?][] = [
+      ["GET", () => ""], ["GET", () => "/preview"], ["GET", () => "/members"], ["GET", () => "/messages"], ["PATCH", () => "", { name: "x" }],
+      ["DELETE", () => ""], ["DELETE", () => "/leave"], ["POST", () => "/read", {}], ["POST", () => "/mute", { duration: "8h" }],
+      ["POST", () => "/messages", { content: "x" }], ["PATCH", (m) => `/messages/${m}`, { content: "x" }], ["DELETE", (m) => `/messages/${m}`],
+      ["POST", (m) => `/messages/${m}/reactions`, { emoji: "🔥" }], ["POST", (m) => `/messages/${m}/report`, { reason: "spam" }],
+    ];
+    for (const [method, path, body] of routes) {
+      const s = await scene();
+      during(findConversationAccess, "before", s);
+      expect([method, path("id"), ...outcome(await go(s.member, method, path(s.messageId), body)(s))]).toEqual([method, path("id"), ...NOT_FOUND]);
+    }
+    // Someone who is no member of a chat that is still there is told so.
+    const s = await scene();
+    expect(outcome(await go((await users(1))[0]!, "GET", "")(s))).toEqual([403, "chat/not-a-member"]);
+  });
+
+  it.each([
+    ["a reply", "POST", () => "/messages", (m: string) => ({ content: "x", parentMessageId: m })],
+    ["a quote", "POST", () => "/messages", (m: string) => ({ content: "x", quotedMessageId: m })],
+    ["an edit", "PATCH", (m: string) => `/messages/${m}`, () => ({ content: "latewords" })],
+    ["a message delete", "DELETE", (m: string) => `/messages/${m}`, () => undefined],
+  ])("%s whose message goes with the chat is a missing chat too", async (_, method, path, body) => {
+    const s = await scene();
+    during(findMessage, "before", s);
+    expect(outcome(await go(s.member, method, path(s.messageId), body(s.messageId))(s))).toEqual(NOT_FOUND);
+  });
+
+  it.each([
+    ["a rename", "owner", "PATCH", () => "", { name: "latename" }],
+    ["a reaction", "member", "POST", (m: string) => `/messages/${m}/reactions`, { emoji: "🔥" }],
+    ["marking a message read", "member", "POST", () => "/read", "messageId"],
+    ["adding someone", "spaceAdmin", "POST", () => "/members", "member"],
+  ] as const)("%s past its first check changes nothing and announces nothing", async (_, who, method, path, body) => {
+    const s = await scene();
+    const late = await createUser(projectId) as TestUser;
+    await api("POST", `${B}/spaces/${s.spaceId}/join`, { token: late.token });
+    const watcher = await connect(s.owner);
+    const sent = body === "messageId" ? { messageId: s.messageId } : body === "member" ? { userId: late.id } : body;
+    const state = async () => [
+      await getDb().select({ name: conversations.name }).from(conversations).where(eq(conversations.id, s.convo)),
+      await getDb().select().from(conversationMembers).where(eq(conversationMembers.conversationId, s.convo)).orderBy(conversationMembers.id),
+      await getDb().select().from(chatMessages).where(eq(chatMessages.conversationId, s.convo)),
+    ];
+    const before = await state();
+    during(findConversationAccess, "after", s);
+    expect(outcome(await go(s[who], method, path(s.messageId), sent)(s))).toEqual(NOT_FOUND);
+    expect(await state()).toEqual(before);
+    await settle();
+    expect(watcher.events.map(([e]) => e)).toEqual(["conversation:deleted"]);
+  });
+
+  it("an edit past every check changes no words and announces nothing", async () => {
+    const s = await scene();
+    const watcher = await connect(s.owner);
+    during(findMessage, "after", s);
+    expect(outcome(await go(s.member, "PATCH", `/messages/${s.messageId}`, { content: "latewords" })(s))).toEqual(NOT_FOUND);
+    const [row] = await getDb().select().from(chatMessages).where(eq(chatMessages.id, s.messageId));
+    expect(row).toMatchObject({ content: "cruelwords", editedAt: null });
+    await settle();
+    expect(watcher.events.map(([e]) => e)).toEqual(["conversation:deleted"]);
+  });
+
+  it.each(["before", "after"] as const)("a report finds no message when the chat goes just %s the access check, and files nothing", async (when) => {
+    const s = await scene();
+    during(findConversationAccess, when, s);
+    expect(outcome(await report(s.owner, s.messageId))).toEqual([404, "chat/message-not-found"]);
+    expect(await getDb().select().from(reports).where(eq(reports.targetId, s.messageId))).toHaveLength(0);
   });
 });
 

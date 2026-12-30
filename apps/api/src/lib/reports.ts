@@ -20,7 +20,7 @@ import { getDb } from "../db/index.js";
 import { chatMessages, conversationMembers, conversations, reports, spaceMembers, spaces } from "../db/schema/index.js";
 import { emitToConversation } from "../realtime/socket.js";
 import { relocateHiddenFilesAsync } from "./chat-files.js";
-import { findConversationAccess, inLiveConversation } from "./conversation-access.js";
+import { findConversationAccess, inLiveConversation, isConversationLive } from "./conversation-access.js";
 import { endSpaceMembership, type Tx } from "./conversation-membership.js";
 import { hydrateMessages, type MessageViewer, type ShapedMessage } from "./chat-messages.js";
 import { shouldHide } from "./moderation-visibility.js";
@@ -88,8 +88,8 @@ async function wasInChatBeforeDelete(tx: Tx, messageId: string, userId: string):
  * removed by a moderator. One its author has deleted can still be reported, or posting, being read and
  * deleting would escape every report, but only by someone who was there before the delete
  * (wasInChatBeforeDelete). When the whole conversation is deleted nobody can: its messages are not found, and
- * the reports filed before stay with whoever handles them. The snapshot takes the stored words; the reporter is never answered them. With
- * `conversationId` (the older route) the message must also be in that conversation.
+ * the reports filed before stay with whoever handles them. The snapshot takes the stored words; the reporter
+ * is never answered them. With `conversationId` (the older route) the message must also be in that conversation.
  *
  * Someone who already has an OPEN report on the message gets that one back, `created: false`. Once it is
  * resolved it is closed, and reporting the message again files a new one (as upstream does).
@@ -107,6 +107,7 @@ export async function fileMessageReport(o: {
     )).limit(1);
   if (!target) throw notFound();
   if (!(await findConversationAccess(o.projectId, target.conversationId, o.reporter.userId))) {
+    if (!(await isConversationLive(o.projectId, target.conversationId))) throw notFound(); // deleted meanwhile
     throw Errors.forbidden("chat/not-a-member", "Not a member of this conversation");
   }
   // Only a space's own chat. A group can be created with any `spaceId`, and that must not hand its

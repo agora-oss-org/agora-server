@@ -68,11 +68,22 @@ async function assertCanPost(c: any, convo: ConversationRow, member: MemberRow):
 }
 
 // The gate on every /conversations/:id route. For a space's conversation it also requires being in the
-// space, and the returned `role` is the caller's role there (lib/conversation-access.ts).
+// space, and the returned `role` is the caller's role there (lib/conversation-access.ts). A conversation
+// deleted since getConversation found it lets nobody in, and is a 404 here too: only someone who is really
+// no member of a conversation that is still there gets the 403.
 async function requireMember(c: any, conversationId: string): Promise<MemberRow> {
   const m = await findConversationAccess(c.var.projectId, conversationId, c.var.auth.userId);
-  if (!m) throw Errors.forbidden("chat/not-a-member", "Not a member of this conversation");
+  if (!m) {
+    await getConversation(c);
+    throw Errors.forbidden("chat/not-a-member", "Not a member of this conversation");
+  }
   return m;
+}
+
+/** A message that isn't there: the conversation's own 404 when the whole of it was deleted meanwhile. */
+async function throwMessageNotFound(c: any): Promise<never> {
+  await getConversation(c);
+  throw Errors.notFound("chat/message-not-found", "Message not found");
 }
 
 const viewerOf = async (c: any): Promise<MessageViewer> => ({ userId: c.var.auth.userId, policy: await removedPolicy(c) });
@@ -80,8 +91,7 @@ const viewerOf = async (c: any): Promise<MessageViewer> => ({ userId: c.var.auth
 /** The message named in the path. 404 unless it belongs to the conversation, which the caller is in. */
 async function getMessage(c: any, conversationId: string): Promise<MessageRow> {
   const msg = await findMessage(c.var.projectId, conversationId, c.req.param("messageId"));
-  if (!msg) throw Errors.notFound("chat/message-not-found", "Message not found");
-  return msg;
+  return msg ?? throwMessageNotFound(c);
 }
 
 /** A parent or quote must be a message of this conversation that the sender can see and its author has not
@@ -245,29 +255,30 @@ export const chatRoutes = new Hono<{ Variables: Variables }>()
   .post("/conversations/direct", requireAuth, async (c) => {
     const projectId = c.var.projectId;
     const uid = c.var.auth!.userId;
-    const { userId: other } = parseBody(directConversationSchema, await c.req.json().catch(() => ({})), "chat");
+    const other = parseBody(directConversationSchema, await c.req.json().catch(() => ({})), "chat").userId.toLowerCase(); // both name the same lock below
     if (other === uid) throw Errors.badRequest("chat/self-direct", "Cannot start a direct chat with yourself");
-    // Get-or-create the 1:1 direct conversation between the two users. A deleted one stays deleted.
-    const existing = await getDb().execute(sql`
-      select c.id from conversations c
-      join conversation_members a on a.conversation_id = c.id and a.user_id = ${uid}::uuid
-      join conversation_members b on b.conversation_id = c.id and b.user_id = ${other}::uuid
-      where c.project_id = ${projectId}::uuid and c.type = 'direct' and c.deleted_at is null limit 1`);
-    const foundId = (existing as any)[0]?.id as string | undefined;
-    if (foundId) {
-      // Their row as it is, even inactive: a direct chat they left is still found here.
-      const [row] = await getDb().select({ convo: conversations, member: conversationMembers }).from(conversations)
+    // Get-or-create the 1:1 direct conversation between the two users. A deleted one stays deleted. The lock is
+    // on the pair: when both open it at once (a delete leaves both without one), the second finds the first's.
+    const opened = await getDb().transaction(async (tx) => {
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${["direct-chat", projectId, ...[uid, other].sort()].join(":")}, 0))`);
+      // Their row as it is, even inactive: a direct chat they left is still found here. One statement, so the
+      // chat answered was not deleted when it was found. The oldest, if a pair has two from before the lock.
+      const [found] = await tx.select({ convo: conversations, member: conversationMembers }).from(conversations)
         .innerJoin(conversationMembers, and(eq(conversationMembers.conversationId, conversations.id), eq(conversationMembers.userId, uid)))
-        .where(eq(conversations.id, foundId)).limit(1);
-      return c.json(await shapeConversationFor(row!.convo, row!.member));
-    }
-    const [convo] = await getDb().insert(conversations).values({ projectId, type: "direct", createdById: uid }).returning();
-    const members = await getDb().insert(conversationMembers).values([
-      { projectId, conversationId: convo!.id, userId: uid, role: "member" as const },
-      { projectId, conversationId: convo!.id, userId: other, role: "member" as const },
-    ]).returning();
-    await emitConversationCreated(c, convo!, [uid, other]);
-    return c.json(await shapeConversationFor(convo!, members.find((m) => m.userId !== other)!), 201);
+        .where(and(
+          eq(conversations.projectId, projectId), eq(conversations.type, "direct"), isNull(conversations.deletedAt),
+          sql`exists (select 1 from conversation_members o where o.conversation_id = ${conversations.id} and o.user_id = ${other}::uuid)`,
+        )).orderBy(asc(conversations.createdAt), asc(conversations.id)).limit(1);
+      if (found) return { ...found, created: false };
+      const [convo] = await tx.insert(conversations).values({ projectId, type: "direct", createdById: uid }).returning();
+      const members = await tx.insert(conversationMembers).values([
+        { projectId, conversationId: convo!.id, userId: uid, role: "member" as const },
+        { projectId, conversationId: convo!.id, userId: other, role: "member" as const },
+      ]).returning();
+      return { convo: convo!, member: members.find((m) => m.userId === uid)!, created: true };
+    });
+    if (opened.created) await emitConversationCreated(c, opened.convo, [uid, other]);
+    return c.json(await shapeConversationFor(opened.convo, opened.member), opened.created ? 201 : 200);
   })
   // Total unread across the user's active conversations. MUST stay above /conversations/:id
   // (the SDK's chat-context fetches this on load; otherwise "unread-count" is captured as an :id → 500).
@@ -327,9 +338,7 @@ export const chatRoutes = new Hono<{ Variables: Variables }>()
     let json: unknown = {};
     if (raw.trim()) try { json = JSON.parse(raw); } catch { throw Errors.badRequest("chat/invalid-body", "Body is not valid JSON"); }
     const { messageId } = parseBody(markConversationReadSchema, json, "chat");
-    if (!(await markRead(c.var.projectId, convo.id, c.var.auth!.userId, messageId))) {
-      throw Errors.notFound("chat/message-not-found", "Message not found");
-    }
+    if (!(await markRead(c.var.projectId, convo.id, c.var.auth!.userId, messageId))) await throwMessageNotFound(c);
     return c.json({ success: true });
   })
   .post("/conversations/:id/mute", requireAuth, async (c) => {
@@ -371,13 +380,17 @@ export const chatRoutes = new Hono<{ Variables: Variables }>()
       role = spaceRole === "admin" ? "admin" : "member";
     }
     const alreadyIn = await findConversationAccess(c.var.projectId, convo.id, body.userId);
-    const [row] = await getDb().insert(conversationMembers)
-      .values({ projectId: c.var.projectId, conversationId: convo.id, userId: body.userId, role })
-      .onConflictDoUpdate({ target: [conversationMembers.conversationId, conversationMembers.userId], set: { isActive: true, leftAt: null } })
-      .returning();
+    const row = await getDb().transaction(async (tx) => {
+      if (!(await lockLiveConversation(tx, c.var.projectId, convo.id))) throw conversationNotFound(); // deleted meanwhile
+      const [added] = await tx.insert(conversationMembers)
+        .values({ projectId: c.var.projectId, conversationId: convo.id, userId: body.userId, role })
+        .onConflictDoUpdate({ target: [conversationMembers.conversationId, conversationMembers.userId], set: { isActive: true, leftAt: null } })
+        .returning();
+      return added!;
+    });
     // On a conflict the stored role stays, which means nothing in a space's chat: answer the real one.
-    const shaped = await announceMemberJoined(convo.type === "space" ? { ...row!, role } : row!);
-    if (!alreadyIn) await emitAddedToConversation(c.var.projectId, convo, row!);
+    const shaped = await announceMemberJoined(convo.type === "space" ? { ...row, role } : row);
+    if (!alreadyIn) await emitAddedToConversation(c.var.projectId, convo, row);
     return c.json(await enrichSpaceReputation(c, shaped), 201);
   })
   .delete("/conversations/:id/members/:memberId", requireAuth, async (c) => {
@@ -562,7 +575,7 @@ export const chatRoutes = new Hono<{ Variables: Variables }>()
     const viewer = await viewerOf(c);
     const messageId = c.req.param("messageId").toLowerCase(); // as every client has it: the event is matched on it
     const toggled = await toggleMessageReaction(c.var.projectId, convo.id, messageId, emoji, viewer);
-    if (!toggled) throw Errors.notFound("chat/message-not-found", "Message not found");
+    if (!toggled) return throwMessageNotFound(c);
     const { delta, reactionCounts } = toggled;
     emitToConversation(convo.id, "message:reaction", { messageId, conversationId: convo.id, emoji, userId: viewer.userId, delta, reactionCounts });
     return c.json(toggled);

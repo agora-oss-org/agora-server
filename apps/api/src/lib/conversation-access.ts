@@ -2,10 +2,11 @@
 // unread counts and every fan-out (live events and push).
 //
 // A deleted conversation (deleted_at set) is open to nobody, and every answer about it is the one for a
-// conversation that does not exist. Otherwise everyone needs an ACTIVE conversation_members row. A `type = 'space'` conversation needs more: its
-// space exists, is not deleted, and the person owns it or has an ACTIVE space_members row. So a
-// conversation_members row that outlived the space membership grants nothing, and neither does any row
-// in a space conversation with no space_id (a duplicate detached by migration 0068).
+// conversation that does not exist. Otherwise everyone needs an ACTIVE conversation_members row. A
+// `type = 'space'` conversation needs more: its space exists, is not deleted, and the person owns it or has
+// an ACTIVE space_members row. So a conversation_members row that outlived the space membership grants
+// nothing, and neither does any row in a space conversation with no space_id (a duplicate detached by
+// migration 0068).
 //
 // Admin rights in a space's conversation come from the space (its owner or admins), never from
 // conversation_members.role or created_by_id: whoever opened the chat first gains nothing from it.

@@ -330,9 +330,9 @@ applied by the purge cron; recording itself has no off switch),
 `NEO4J_URI`/`NEO4J_AUTH` (social graph — both scorer writes and API reads; unset →
 scorer skips edge writes, `/social/*` endpoints return 503),
 `CONTENT_DELETE_MODE` (`hard` default — content deletes truly `DELETE` the row + cascade dependents +
-remove uploaded media from storage; `soft` tombstones; a standard chat message's delete is always soft,
-its words kept for moderation review and served only by `GET /reports/moderated`,
-its files moved to an address nobody is told), and for **native** auth email links
+remove uploaded media from storage; `soft` tombstones; deleting a standard chat message, or a whole
+standard conversation, is always soft: open to nobody, its words kept for moderation review and served only by
+`GET /reports/moderated`, its files moved to an address nobody is told), and for **native** auth email links
 `AUTH_EMAIL_LINK_ALLOWED_ORIGINS` (**required** — without it confirm/reset/resend fail closed with
 `503 auth/email-not-configured`; validates client `emailRedirectTo`) + `AUTH_EMAIL_LINK_BASE`
 (default `http://localhost:5173`; Supabase-brokered auth is unaffected),

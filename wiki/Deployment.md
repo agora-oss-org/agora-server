@@ -61,7 +61,8 @@ A few deploy-significant knobs beyond the data plane:
 - **`CONTENT_DELETE_MODE` (default `hard`)** — out of the box, deleting an entity / comment /
   event truly `DELETE`s the row (FK cascades take dependents) **and removes its uploaded media
   from storage**. Set `CONTENT_DELETE_MODE=soft` to keep the previous recoverable-tombstone behavior
-  (media stays in the bucket). A standard chat message is hidden and kept in either mode. See [[Security]].
+  (media stays in the bucket). A standard chat message, or a whole standard chat, is hidden from
+  everyone and kept in either mode, its files moved to a new address. There is no retention limit. See [[Security]].
 - **Native-auth email** — when `DEFAULT_AUTH_PROVIDER=native`, the confirm/reset/resend flows **require
   `AUTH_EMAIL_LINK_ALLOWED_ORIGINS`** (an allowlist of client origins the emailed link may point at) or
   they fail closed with `503 auth/email-not-configured`. A client's `emailRedirectTo` is validated

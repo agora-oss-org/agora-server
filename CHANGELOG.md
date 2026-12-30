@@ -202,6 +202,11 @@ For client authors:
 - **A message sent while its chat was being deleted is no longer announced.** Its words could still go out in
   `message:created` and the webhook, with a push. Now nothing goes out and the sender gets
   `404 chat/conversation-not-found`; it was a `500` when the chat was gone before the message was stored.
+- **A request refused because its chat was just deleted gets the missing chat's `404`.** A member could be told
+  `403 chat/not-a-member`, a reply `400 chat/invalid-parent`, and adding someone succeeded. A report gets
+  `404 chat/message-not-found`.
+- **Two people opening their direct chat at the same moment get the same one.** Each could create their own, and
+  their messages then split across the two. A pair that already has two keeps both; opening it answers the older.
 - **Deleting a chat removes the search embeddings of its messages, and their text queued for one.** They stayed behind.
 - **A server failure while a socket connects no longer strands the client.** A database or Redis error in the
   handshake was answered `unauthorized`, on which the socket client gives up, so someone with a valid token got no

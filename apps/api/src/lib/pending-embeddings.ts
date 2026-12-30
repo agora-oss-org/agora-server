@@ -46,8 +46,10 @@ export async function enqueuePending(
 
 /** Not deleted by its author, nor its whole conversation. `for share` waits for a delete that is under way, so
  *  the answer is never one that delete is about to change after it has already cleared the embeddings
- *  (lib/chat-messages.ts, lib/conversation-membership.ts). Two statements, not a join: a send locks the
- *  conversation and then its parent message, and holding both here in the other order could deadlock. */
+ *  (lib/chat-messages.ts, lib/conversation-membership.ts). Two statements, not a join: a
+ *  join would hold both locks at once, taken in either order, and a send locks the conversation and then its
+ *  parent message, so the two could deadlock. Here each lock ends with its statement, because the callers pass
+ *  a plain handle; never pass a transaction. */
 async function isLiveMessage(db: Db, id: string): Promise<boolean> {
   const [msg] = await db.select({ conversationId: chatMessages.conversationId }).from(chatMessages)
     .where(and(eq(chatMessages.id, id), isNull(chatMessages.userDeletedAt))).for("share");

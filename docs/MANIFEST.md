@@ -334,7 +334,7 @@ lock). Removing the last host is rejected (`400 events/last-host`); a hidden gue
 |---|---|---|
 | GET | `/chat/conversations` (`limit` (default 20, max 100), `types` csv, `cursor` / `cursorCreatedAt`; newest activity first → `{ conversations: ConversationPreview[], hasMore }`) | ✅ |
 | POST | `/chat/conversations` (`{ type?, name?, description?, spaceId?, memberIds?, postingPermission? }`; `type`: `group` only; `"space"` is a `400`, a space's conversation comes from `GET /spaces/:id/conversation`. The SDK's `metadata` is dropped. → `201` with the creator's `ConversationPreview`, what `/preview` would answer them) | ✅ |
-| POST | `/chat/conversations/direct` (get-or-create, a deleted one not counting → `Conversation` with `memberCount` + `currentMember`) | ✅ |
+| POST | `/chat/conversations/direct` (get-or-create, a deleted one not counting; two people opening it at once get the same one → `Conversation` with `memberCount` + `currentMember`) | ✅ |
 | GET | `/chat/conversations/:id` (→ `Conversation` with `memberCount` + `currentMember`) | ✅ |
 | GET | `/chat/conversations/:id/preview` (`ConversationPreview`, as in the list; `unreadCount` follows the unread rule below) | ✅ |
 | GET | `/chat/conversations/unread-count` (authoritative badge source → `{ totalUnread, unreadConversationCount }` aggregated across all member conversations; declared above `/:id` so the static segment wins) | ✅ |

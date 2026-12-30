@@ -35,8 +35,10 @@ underneath as a verified backstop.
 - **Content deletion defaults to hard** (`CONTENT_DELETE_MODE=hard`) — a delete truly removes the row
   *and* its uploaded media from storage, rather than tombstoning and orphaning the objects in the
   bucket. `soft` keeps the recoverable-tombstone behavior. A privacy-forward default; set per deploy.
-  **Standard chat messages are the exception**: deleting one always hides it from everyone and keeps it, with
-  its files, for moderation review, as long as any other message is kept.
+  **Standard chat is the exception**: deleting a message, or a whole conversation, always hides it from
+  everyone and keeps it for moderation review, as long as any other message is kept. A deleted conversation
+  answers as one that never existed, to its members and admins too; reports filed before stay with whoever
+  handles them, and no new one can be filed. Files are kept at a new address nobody is told.
 - **RLS backstop** — since the auth wall, `anon` has no `SELECT` grants at all (the `0008` public-read
   policies were revoked in migration `0064`); `authenticated` still denies any private-space, removed,
   or draft row directly.
