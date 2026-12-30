@@ -357,8 +357,9 @@ lock). Removing the last host is rejected (`400 events/last-host`); a hidden gue
 
 **Access.** Every `/chat/conversations/:id*` route needs an active conversation membership
 (`403 chat/not-a-member`). A `type: "space"` conversation also needs the space to exist and the caller to
-own it or be an **active** member of it, checked on every request, so leaving, removal, a ban or deleting
-the space ends access at once. `role` in a space's chat is derived from the space (owner or admin →
+own it or be an **active** member of it, checked on every request, so leaving, removal or a ban ends
+access at once. A deleted conversation, and the chat of a deleted space, answer everyone as a missing one
+does (`404 chat/conversation-not-found`). `role` in a space's chat is derived from the space (owner or admin →
 `admin`, everyone else → `member`), never stored state. The inbox, unread count, roster, `memberCount`,
 live events, push and message search follow the same rule (`lib/conversation-access.ts`).
 
