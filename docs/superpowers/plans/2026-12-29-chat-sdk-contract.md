@@ -107,8 +107,9 @@ the public chat; secure chat is not touched.
   sees the original content even after its author deleted it. No other route serves it. A project
   operator can read the row in the database.
 - `docs/PRIVACY-POSTURE.md` says so plainly: deleting a standard chat message hides it and does
-  not erase it; it is kept for moderation review; how long is not yet decided (record that as
-  open). `SECURITY.md` if it states the old rule.
+  not erase it; it is kept for moderation review, for exactly as long as a message that was not deleted is
+  kept (Jenova, 2026-12-29): no separate retention rule, and whatever later removes old messages
+  removes deleted ones with them. `SECURITY.md` if it states the old rule.
 - Integration tests: after a delete the list, a quote of it and the socket event carry none of the
   content, mentions, metadata or files, for the author and for another member; the row still
   holds the content; a moderator's report view shows it; a plain member's does not.
