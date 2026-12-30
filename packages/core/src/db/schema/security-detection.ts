@@ -2,7 +2,7 @@
 // the alert deliveries. The CHECK constraints and the RLS deny-all live in the migration.
 import { sql } from "drizzle-orm";
 import { pgTable, uuid, text, integer, jsonb, timestamp, index, uniqueIndex } from "drizzle-orm/pg-core";
-import { ALERT_FORMATS, FLAG_SEVERITIES, FLAG_STATUSES, FLAG_SUBJECT_TYPES, SECURITY_RULES } from "@agora-server/contract";
+import { ALERT_DELIVERY_STATUSES, ALERT_FORMATS, FLAG_SEVERITIES, FLAG_STATUSES, FLAG_SUBJECT_TYPES, SECURITY_RULES } from "@agora-server/contract";
 import { profiles, projects } from "./projects.js";
 
 const at = (name: string) => timestamp(name, { withTimezone: true });
@@ -59,7 +59,7 @@ export const securityAlertDeliveries = pgTable("security_alert_deliveries", {
   rule: text("rule", { enum: SECURITY_RULES }).notNull(),
   severity: text("severity", { enum: FLAG_SEVERITIES }).notNull(),
   format: text("format", { enum: ALERT_FORMATS }).notNull(),
-  status: text("status", { enum: ["pending", "sent", "failed"] }).notNull().default("pending"),
+  status: text("status", { enum: ALERT_DELIVERY_STATUSES }).notNull().default("pending"),
   attempts: integer("attempts").notNull().default(0),
   /** A message only — never a raw network error. */
   lastError: text("last_error"),

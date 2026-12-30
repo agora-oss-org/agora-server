@@ -21,6 +21,34 @@ export type FlagSubjectType = (typeof FLAG_SUBJECT_TYPES)[number];
 export const ALERT_FORMATS = ["generic", "slack", "ntfy"] as const;
 export type AlertFormat = (typeof ALERT_FORMATS)[number];
 
+export const ALERT_DELIVERY_STATUSES = ["pending", "sent", "failed"] as const;
+export type AlertDeliveryStatus = (typeof ALERT_DELIVERY_STATUSES)[number];
+
+/** Why a send failed. Fixed texts: nothing about the target or the network ever goes with them. */
+export const ALERT_FAILURE_REASONS = [
+  "target refused", "timed out", "connection failed", "http 4xx", "http 5xx", "redirect not followed",
+] as const;
+export type AlertFailureReason = (typeof ALERT_FAILURE_REASONS)[number];
+
+/** Response of POST /admin/security/alerts/test. */
+export type SecurityAlertTestResult =
+  | { status: "sent" | "not-configured" }
+  | { status: "failed"; reason: AlertFailureReason };
+
+/** A short name per rule, for people. */
+export const RULE_TITLES: Readonly<Record<SecurityRuleKey, string>> = {
+  signup_flood_ip: "Sign-up flood from one address",
+  signup_flood_domain: "Sign-up flood from one email domain",
+  login_guessing_source: "Password guessing",
+  login_guessing_target: "Password guessing against one email",
+  login_guessing_pair: "Repeated password guessing on one email",
+  token_replay: "Session token used twice",
+  scraper_reads: "Possible scraping",
+  dormant_burst: "Dormant account suddenly busy",
+  takeover_hint: "Possible account takeover",
+  reset_new_network: "Password reset from a new network",
+};
+
 // ── Per-project configuration (projects.security_config, /settings/security) ──
 
 /** Each rule's thresholds. Every rule also has `enabled` and `severity`. */
