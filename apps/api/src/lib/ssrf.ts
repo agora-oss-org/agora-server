@@ -11,6 +11,7 @@
 import { isIP } from "node:net";
 import { lookup as dnsLookup } from "node:dns/promises";
 import { ApiError, Errors } from "../http/errors.js";
+import { untraced } from "./untraced.js";
 
 const blocked = () => Errors.badRequest("utils/blocked-url", "URL not allowed", "url");
 
@@ -66,17 +67,23 @@ function isPrivateIpv6(ip: string): boolean {
   const b = ipv6ToBytes(ip);
   if (!b) return true; // unparseable → treat as unsafe
   const allZeroTo = (end: number) => b.slice(0, end).every((x) => x === 0);
+  const v4At = (i: number) => b.slice(i, i + 4).join(".");
   if (allZeroTo(16)) return true;                                   // :: unspecified
   if (allZeroTo(15) && b[15] === 1) return true;                    // ::1 loopback
   if (b[0] === 0xfe && (b[1]! & 0xc0) === 0x80) return true;        // fe80::/10 link-local
   if ((b[0]! & 0xfe) === 0xfc) return true;                         // fc00::/7 ULA
   if (b[0] === 0xff) return true;                                   // ff00::/8 multicast
   if (allZeroTo(10) && b[10] === 0xff && b[11] === 0xff)            // ::ffff:0:0/96 IPv4-mapped
-    return isPrivateIpv4(`${b[12]}.${b[13]}.${b[14]}.${b[15]}`);
+    return isPrivateIpv4(v4At(12));
+  // Forms that a translator or tunnel can deliver to the IPv4 address inside them.
+  if (allZeroTo(12)) return isPrivateIpv4(v4At(12));                // ::/96 IPv4-compatible
+  if (b[0] === 0x00 && b[1] === 0x64 && b[2] === 0xff && b[3] === 0x9b && b.slice(4, 12).every((x) => x === 0))
+    return isPrivateIpv4(v4At(12));                                 // 64:ff9b::/96 NAT64
+  if (b[0] === 0x20 && b[1] === 0x02) return isPrivateIpv4(v4At(2)); // 2002::/16 6to4
   return false;
 }
 
-/** True when an IP literal is internal/private/reserved (IPv4, IPv6, or IPv4-mapped IPv6). */
+/** True when an IP literal is internal/private/reserved (IPv4, IPv6, or IPv6 that embeds such an IPv4). */
 export function isPrivateIp(ip: string): boolean {
   const v = isIP(ip);
   if (v === 4) return isPrivateIpv4(ip);
@@ -207,7 +214,8 @@ export async function untilAborted<T>(signal: AbortSignal, work: Promise<T>): Pr
 
 /** POST to a user-supplied URL and return only the status. http(s) only; a private address is refused
  *  unless `allowPrivate`, on the literal host and on every address it resolves to. A 3xx is returned as it
- *  is, never followed. The response body is discarded unread. The timeout covers the lookup too. The
+ *  is, never followed. The response body is discarded unread. The
+ *  request is not traced, because a webhook URL is often itself the credential. The timeout covers the lookup too. The
  *  DNS-rebinding window described at the top of this file remains: fetch resolves the name again.
  *  Throws only SafePostError. */
 export async function safePost(
@@ -229,9 +237,9 @@ export async function safePost(
     if (!opts.allowPrivate) {
       await untilAborted(signal, resolveAndAssertPublic(target.hostname.replace(/^\[|\]$/g, ""), deps.lookupImpl));
     }
-    const res = await (deps.fetchImpl ?? fetch)(target, {
+    const res = await untraced(() => (deps.fetchImpl ?? fetch)(target, {
       method: "POST", headers: init.headers, body: init.body, redirect: "manual", signal,
-    });
+    }));
     void res.body?.cancel().catch(() => {});
     return { status: res.status };
   } catch (err) {

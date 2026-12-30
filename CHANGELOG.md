@@ -200,6 +200,8 @@ For client authors:
   run the same handler (`lib/space-conversation.ts`).
 
 ### Security
+- **Link previews and alert targets refuse IPv6 addresses that embed a private IPv4 one** (NAT64 `64:ff9b::/96`, 6to4
+  `2002::/16`, IPv4-compatible `::/96`), which could reach an internal host through a translator or tunnel.
 - **Secure chat refuses a token minted for another project**, on every REST route and at the `/secure` handshake
   (`401 auth/unauthorized`, `unauthorized`), as the API does. On a deployment with several projects, someone signed in to one
   who knew a user's id in another could list their devices, use up their one-time keys and start a conversation

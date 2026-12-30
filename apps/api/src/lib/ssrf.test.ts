@@ -1,4 +1,6 @@
-import { describe, expect, it, vi } from "vitest";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { context, createContextKey, ROOT_CONTEXT, type Context } from "@opentelemetry/api";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { isPrivateIp, tryParseLegacyIpv4, assertPublicUrl, safeFetchText, safePost, type LookupFn } from "./ssrf.js";
 
 // SSRF guard (lib/ssrf.ts) for the link-preview fetcher. These pin the host/IP classification and the
@@ -24,6 +26,19 @@ describe("isPrivateIp", () => {
   it("returns false for non-IP strings", () => {
     expect(isPrivateIp("example.com")).toBe(false);
   });
+});
+
+describe("isPrivateIp on IPv6 that embeds IPv4", () => {
+  it.each([
+    ["NAT64", "64:ff9b::7f00:1"], ["NAT64, dotted", "64:ff9b::10.0.0.5"],
+    ["6to4", "2002:7f00:1::"], ["6to4, with a host part", "2002:a9fe:a9fe::1234"],
+    ["IPv4-compatible", "::7f00:1"], ["IPv4-compatible, dotted", "::192.168.0.1"],
+  ])("%s: %s is private", (_form, ip) => expect(isPrivateIp(ip)).toBe(true));
+
+  it.each([
+    ["NAT64", "64:ff9b::5db8:d822"], ["6to4", "2002:5db8:d822::1"], ["IPv4-compatible", "::5db8:d822"],
+    ["beside the NAT64 prefix", "64:ff9c::7f00:1"], ["beside the 6to4 prefix", "2003:7f00:1::"],
+  ])("%s: %s is not", (_form, ip) => expect(isPrivateIp(ip)).toBe(false));
 });
 
 describe("tryParseLegacyIpv4", () => {
@@ -157,5 +172,25 @@ describe("safePost", () => {
       expect(err).not.toHaveProperty("cause");
       expect(String((err as Error).stack)).not.toContain("203.0.113.10");
     }
+  });
+
+  describe("tracing", () => {
+    afterEach(() => context.disable());
+
+    it("is suppressed for the request: a span would carry the whole URL", async () => {
+      const store = new AsyncLocalStorage<Context>();
+      context.setGlobalContextManager({
+        active: () => store.getStore() ?? ROOT_CONTEXT,
+        with: (ctx, fn, thisArg, ...args) => store.run(ctx, () => fn.apply(thisArg, args)),
+        bind: (_ctx, target) => target,
+        enable() { return this; },
+        disable() { return this; },
+      });
+      const suppressed = () => context.active().getValue(createContextKey("OpenTelemetry SDK Context Key SUPPRESS_TRACING"));
+      let during: unknown;
+      await run("https://example.com/hook", async () => { during = suppressed(); return fakeRes({ status: 200 }); });
+      expect(during).toBe(true);
+      expect(suppressed()).toBeUndefined();
+    });
   });
 });
