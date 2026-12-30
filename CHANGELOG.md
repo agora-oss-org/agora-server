@@ -228,6 +228,12 @@ For client authors:
   rejected, and `altText`/`aspectRatio` must match the SDK's `GifData` (`aspectRatio` a decimal string).
 
 ### Fixed
+- **A server failure while a socket connects no longer strands the client.** A database or Redis error in the
+  handshake was answered `unauthorized`, on which the socket client gives up, so someone with a valid token got no
+  live events until it rotated (up to 30 minutes). The server now closes the connection after 2 to 5 seconds and
+  the client reconnects by itself; it is never let in unchecked. A bad token and a suspension are refused as
+  before. If you register a DB resolver (`setDbResolver`), throw a 4xx `ApiError` for a project you refuse; any
+  other error is taken for a failure and retried.
 - **Reacting to a chat message no longer drops your own highlight.** The toggle answered only
   `reactionCounts`; it now also answers `userReactions` and `delta`, which the SDK reads. Two toggles at
   once no longer fail or leave the counts wrong. **Client impact:** adding a reaction takes exactly one

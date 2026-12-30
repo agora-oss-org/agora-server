@@ -295,7 +295,7 @@ Sections 1 to 8 describe the server at `6549e93` and are left as written. This s
 | 5 | fixed, not as proposed: the row keeps its words for moderation review (owner's decision, 2026-12-29) and nothing serves them but `GET /reports/moderated` | `0d0a482`, `6de6620` |
 | 6 | fixed | `534fce0`, `3c4f970` |
 | 7 | fixed on the server; the composer needs the app (below) | `801f881`; admin rights `0497ffe` |
-| 8 | **not fixed**, neither half (below) | |
+| 8 | server half fixed: a server error closes the transport and the client retries. Refreshing an expired token needs the SDK (below) | the commit adding `realtime-handshake.test.ts` |
 | 9 | fixed | `0497ffe` |
 | 10 | fixed | `member:left` `0497ffe`, `conversation:deleted` `801f881` |
 | 11 | fixed for chat reports; the entity and comment routes are not (below) | `add6895`, `70cf46e` |
@@ -345,7 +345,7 @@ gone answered success (`df7d89e`). Section 7's documentation errors are correcte
 
 **SDK or app only: the server cannot resolve it**
 
-- **8, first half. Nothing refreshes an idle phone's expired token.** The SDK needs a `connect_error` handler that
+- **8, the SDK half. Nothing refreshes an idle phone's expired token.** The SDK needs a `connect_error` handler that
   refreshes and reconnects.
 - **7, the composer.** `currentMember.role` cannot say "moderator"; the app must read the space's
   `memberPermissions.canPost`.
@@ -359,8 +359,8 @@ gone answered success (`df7d89e`). Section 7's documentation errors are correcte
 
 **Server follow-ups**
 
-- **8, second half. A server error at the socket handshake is answered `unauthorized`**, which strands a client with a
-  valid token until it rotates. The plan listed item 8 in no task.
+- **Secure chat's socket handshake still answers `unauthorized` for a server error** (`secure-socket.ts`), as standard
+  chat did before item 8. It also does not check that the token was minted for the project it asks for.
 - **16. `filters[hasReplies]` is ignored.** Nothing in a space's chat uses it.
 - **17. No `grants` and no `message:grant`.** Waits for the reputation grants feature.
 - **19. The change-role response has no `user`**, so the name disappears until a refetch. Groups only now.

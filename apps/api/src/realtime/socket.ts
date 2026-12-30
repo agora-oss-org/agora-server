@@ -5,7 +5,8 @@
 import { Server, type Socket } from "socket.io";
 import { resolveDbFor, runWithDb, type Db } from "../db/index.js";
 import type { Server as HttpServer } from "node:http";
-import { jwtVerify } from "jose";
+import { errors as joseErrors, jwtVerify } from "jose";
+import { ApiError } from "../http/errors.js";
 import { env } from "../lib/env.js";
 import { findConversationAccess } from "../lib/conversation-access.js";
 import { hasActiveSuspension } from "../lib/suspensions.js";
@@ -87,6 +88,25 @@ function logHandlerFailure(event: string, err: unknown) {
   logger.debug({ err, event }, `socket: handler "${event}" failed`);
 }
 
+// A handshake failure that is an answer about the caller: a token that doesn't verify, or a project the
+// resolver refuses with a 4xx. Anything else thrown is the server failing.
+const isRefusal = (err: unknown) => err instanceof joseErrors.JOSEError || (err instanceof ApiError && err.status < 500);
+
+// When the server can't decide on a handshake: no connection, but no refusal either. socket.io-client gives up
+// for good on any connect error, whatever its message, so a client with a valid token would stay offline until
+// the token rotates. It does reconnect by itself when the transport closes. After a delay, because each opened
+// transport resets the client's backoff: closing at once would bring it back about every second. Random, so
+// that clients don't all return together.
+const HANDSHAKE_RETRY_MIN_MS = 2_000;
+const HANDSHAKE_RETRY_SPREAD_MS = 3_000;
+function closeForRetry(socket: AgoraSocket, next: (err: Error) => void) {
+  setTimeout(() => {
+    socket.conn.close();
+    // Always with an error: socket.io drops it, as the transport is closing, and it can never let the socket in.
+    next(new Error("unavailable"));
+  }, HANDSHAKE_RETRY_MIN_MS + Math.random() * HANDSHAKE_RETRY_SPREAD_MS).unref();
+}
+
 // Module-level handle so REST handlers can fan out events without threading `io` through.
 let ioRef: AgoraIO | null = null;
 
@@ -119,26 +139,32 @@ export function attachRealtime(httpServer: HttpServer) {
       const projectId = socket.handshake.query?.projectId as string | undefined;
       if (!token || !projectId) return next(new Error("unauthorized"));
       const { payload } = await jwtVerify(token, accessSecret, { algorithms: ["HS256"] });
-      if (!payload.sub) return next(new Error("unauthorized"));
+      // Not an account id: a refusal here, or the query below would fail on it and read as a server error.
+      if (!isId(payload.sub)) return next(new Error("unauthorized"));
+      const userId = payload.sub;
       // A token minted for another project must not open this one's realtime (mirrors authWall). Tokens
       // from before the `pid` claim carry none and pass until they rotate out, as they do on REST.
       if (typeof payload.pid === "string" && payload.pid !== projectId) return next(new Error("unauthorized"));
       // Seam: resolve the project's handle once per connection. Unregistered resolver → the
-      // shared handle. A resolver failure (unknown project) lands in the catch → unauthorized.
+      // shared handle. What it throws lands in the catch: a 4xx ApiError (unknown
+      // project) → unauthorized, anything else → retry.
       const db = await resolveDbFor(projectId);
       // Enforce suspensions on the realtime path too (mirrors middleware/auth.ts requireAuth):
       // a suspended user must not keep receiving live events. Operators AND project owners bypass
       // (deployment god-view / no owner self-lockout).
       const privileged = payload.operator === true || payload.powner === true;
-      if (!privileged && (await runWithDb(db, () => hasActiveSuspension(payload.sub!)))) {
+      if (!privileged && (await runWithDb(db, () => hasActiveSuspension(userId)))) {
         return next(new Error("suspended"));
       }
-      socket.data.userId = payload.sub;
+      socket.data.userId = userId;
       socket.data.projectId = projectId;
       socket.data.db = db;
       next();
-    } catch {
-      next(new Error("unauthorized"));
+    } catch (err) {
+      if (isRefusal(err)) return next(new Error("unauthorized"));
+      logger.error("socket: handshake failed");
+      logger.debug({ err }, "socket: handshake failed");
+      closeForRetry(socket, next);
     }
   });
 

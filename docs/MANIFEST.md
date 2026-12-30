@@ -622,9 +622,11 @@ io(socketUrl, { auth: { token: accessToken }, query: { projectId }, autoConnect:
 `socketUrl` = origin of the SDK's base URL (the env var from §0). Authenticate the socket from
 `auth.token`, scope it by `query.projectId`.
 
-A refused handshake is a `connect_error` with the message `unauthorized` or `suspended`. `unauthorized` also
-covers an expired token and a failure on the server's side; the socket client retries neither by itself (the
-SDK reconnects when its access token next rotates).
+A refused handshake is a `connect_error` with the message `unauthorized` or `suspended`. `unauthorized`
+covers a missing, malformed, expired or wrongly signed token and one of another project. The socket client gives
+up on any `connect_error`, whatever its message (the SDK reconnects when its access token next rotates), so a
+failure on the server's side is not one: the server logs it, waits 2 to 5 seconds and closes the transport, and
+the client reconnects by itself. It is never let in meanwhile.
 
 **Server → Client events** (`types/socket.ts` — `ServerToClientEvents`). They go to the conversation's room,
 so to people who have it open, unless the row says otherwise:
