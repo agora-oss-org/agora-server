@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.27.0] - 2026-12-30
+
 ### Upgrading: the `hug` reaction
 - **Run migration `0079`** before starting the new API. It adds `hug` to the `reaction_type` enum and
   redefines the reputation and score functions.
@@ -2988,7 +2990,8 @@ cloud Supabase — no stubbed endpoints remain.
   (`@agora/*`), a repointed fork of `@replyke/core`.
 - Backlog: rate limiting, refresh-token cleanup sweep, RLS write policies, turnkey deploy guide.
 
-[Unreleased]: https://github.com/jenova-marie/agora/compare/v0.26.0...HEAD
+[Unreleased]: https://github.com/jenova-marie/agora/compare/v0.27.0...HEAD
+[0.27.0]: https://github.com/jenova-marie/agora/compare/v0.26.0...v0.27.0
 [0.26.0]: https://github.com/jenova-marie/agora/compare/v0.25.1...v0.26.0
 [0.25.1]: https://github.com/jenova-marie/agora/compare/v0.25.0...v0.25.1
 [0.25.0]: https://github.com/jenova-marie/agora/compare/v0.24.2...v0.25.0
