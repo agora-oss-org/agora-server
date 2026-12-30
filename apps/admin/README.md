@@ -51,6 +51,8 @@ apps/admin/src/
   settings-read-only logins. It takes no action against anyone.
 - **Settings** — feed-ranking config (`GET`/`PATCH /settings/feed`), project webhooks, and
   per-project moderation visibility (**hide** vs **placeholder** for removed content).
+  Its **Security** tab (`GET`/`PATCH /settings/security`) tunes the detection rules and the alert target,
+  and sends a test alert. Project admins read it; a project owner changes it.
 
 ## Getting started
 

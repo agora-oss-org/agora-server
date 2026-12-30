@@ -144,6 +144,9 @@ For client authors:
   the same `404` instead of a `500`.
 
 ### Added
+- **Admin app: Settings → Security** for project admins (hidden from settings-read-only logins): each detection
+  rule's switch, severity and thresholds with a reset, the sign-up settings, the alert target and a test alert.
+  Project owners change them; other admins read only. The alert address, secret and token are write-only there too.
 - **Admin app: a Security tab** for project admins and operators (hidden from settings-read-only logins): the
   flags with their evidence in plain words, dismiss and note, a search over the sign-in events and hourly activity,
   and a banner saying whether detection is running. It offers no action against an address or account. Admin
