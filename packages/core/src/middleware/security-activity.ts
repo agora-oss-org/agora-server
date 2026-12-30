@@ -1,0 +1,38 @@
+// Counts each /v7 request into the signal ledger's hourly activity buckets (lib/security-activity.ts).
+// Mount it OUTSIDE the rate limiter so 429s are counted. All work happens after next(), in memory.
+import type { MiddlewareHandler } from "hono";
+import type { Variables } from "../http/context.js";
+import { ledgerIp } from "../lib/client-ip.js";
+import { env } from "../lib/env.js";
+import { logger } from "../lib/logger.js";
+import { projectIdFromPath, recordActivity, routeClass } from "../lib/security-activity.js";
+
+const READ_METHODS = new Set(["GET", "HEAD"]);
+
+export function countActivity(): MiddlewareHandler<{ Variables: Variables }> {
+  return async (c, next) => {
+    if (c.req.method === "OPTIONS") return next();
+    try {
+      await next();
+    } finally {
+      try {
+        // Rejected before resolution (e.g. a 429) → the path's id; root-mounted routes → the token's.
+        const projectId = c.var.projectId ?? c.var.auth?.projectId ?? projectIdFromPath(c.req.path);
+        if (projectId) {
+          recordActivity({
+            projectId,
+            profileId: c.var.auth?.userId ?? null,
+            ip: ledgerIp(c.req.header("x-forwarded-for"), c.req.header("x-real-ip"), env.RATE_LIMIT_TRUSTED_HOPS),
+            routeClass: routeClass(c.req.path),
+            isWrite: !READ_METHODS.has(c.req.method),
+            status: c.res.status,
+          });
+        }
+      } catch (err) {
+        // A ledger failure never fails the request.
+        logger.error("counting security activity failed");
+        logger.debug({ err }, "counting security activity failed");
+      }
+    }
+  };
+}

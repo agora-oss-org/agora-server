@@ -11,6 +11,7 @@
 // instruments are live; under disabled telemetry / unit tests they're cheap no-ops. Every call site is
 // therefore guard-free — never wrap these in `if (telemetryEnabled)`.
 import { metrics } from "@opentelemetry/api";
+import { setActivityDropHook } from "@agora/core/lib/security-activity";
 
 // Re-exported for manual tracing of non-HTTP/DB work (socket.io handlers). Auto-records span
 // status/exceptions and rethrows; see lib usage in realtime/socket.ts.
@@ -25,6 +26,7 @@ export const METRIC_NAMES = {
   feedRequestsTotal: "agora_feed_requests_total",
   socketActiveConnections: "agora_socket_active_connections",
   socketEventsTotal: "agora_socket_events_total",
+  securityActivityDroppedTotal: "agora_security_activity_dropped_total",
 } as const;
 
 const meter = metrics.getMeter("agora-api");
@@ -55,3 +57,9 @@ export const socketActiveConnections = meter.createUpDownCounter(METRIC_NAMES.so
 export const socketEventsTotal = meter.createCounter(METRIC_NAMES.socketEventsTotal, {
   description: "Inbound socket.io events by name",
 });
+
+// ── Signal ledger — requests left uncounted because the activity bucket map hit its cap ──
+export const securityActivityDroppedTotal = meter.createCounter(METRIC_NAMES.securityActivityDroppedTotal, {
+  description: "Requests missing from the security activity counters because the bucket cap was reached",
+});
+setActivityDropHook((dropped) => securityActivityDroppedTotal.add(dropped));

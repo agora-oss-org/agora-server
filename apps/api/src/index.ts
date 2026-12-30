@@ -10,6 +10,7 @@ import { logger } from "./lib/logger.js";
 import { startMetricsFlush } from "./lib/metrics.js";
 import { startRateLimitSweep } from "./lib/rate-limit.js";
 import { startEmbedThrottleSweep } from "./lib/embed-throttle.js";
+import { startSecurityActivityFlush } from "@agora/core/lib/security-activity";
 import { hydrateSuspensionIndex } from "@agora/core/lib/suspensions";
 import { loadBootModule } from "@agora/core/lib/boot";
 
@@ -41,6 +42,7 @@ try {
 
 const app = createApp();
 startMetricsFlush(); // periodic flush of request-metering deltas → api_usage
+startSecurityActivityFlush(); // periodic flush of signal-ledger counters → security_activity_hourly
 startRateLimitSweep(); // evict elapsed rate-limit windows so the map stays bounded
 startEmbedThrottleSweep(); // evict idle embed-throttle breakers so the map stays bounded
 // Hydrate the Redis suspension index on boot (no-op without REDIS_URL). Best-effort: a failure is logged

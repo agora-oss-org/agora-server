@@ -22,6 +22,7 @@ import { rollupAnalytics } from "./lib/social-analytics.js";
 import { applyClientModeration } from "./lib/client-moderation.js";
 import { drainPendingEmbeddings } from "./lib/pending-embeddings.js";
 import { hydrateSuspensionIndex } from "@agora/core/lib/suspensions";
+import { countActivity } from "@agora/core/middleware/security-activity";
 
 function safeEqual(a: string, b: string): boolean {
   const ab = Buffer.from(a);
@@ -70,6 +71,8 @@ export function createApp() {
     c.header("X-Source-Code", SOURCE_URL);
     await next();
   });
+  // Signal-ledger activity counters. Must stay outside (before) the rate limiter so 429s are counted.
+  app.use("/v7/*", countActivity());
   // Edge rate limiting on the public API surface only (health + /internal/cron stay unlimited; cron
   // is secret-gated). No-op unless RATE_LIMIT_MAX / RATE_LIMIT_AUTH_MAX is configured.
   app.use("/v7/*", rateLimit);
