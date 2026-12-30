@@ -337,15 +337,15 @@ lock). Removing the last host is rejected (`400 events/last-host`); a hidden gue
 | GET | `/chat/conversations/:id` | ✅ |
 | GET | `/chat/conversations/:id/preview` | ✅ |
 | GET | `/chat/conversations/unread-count` (authoritative badge source → `{ totalUnread, unreadConversationCount }` aggregated across all member conversations; declared above `/:id` so the static segment wins) | ✅ |
-| PATCH | `/chat/conversations/:id` | ✅ |
-| DELETE | `/chat/conversations/:id` | ✅ |
+| PATCH | `/chat/conversations/:id` (admins; in a space's chat, the space's owner or admins) | ✅ |
+| DELETE | `/chat/conversations/:id` (admins or the creator; in a space's chat, only the space's owner or admins) | ✅ |
 | DELETE | `/chat/conversations/:id/leave` | ✅ |
 | POST | `/chat/conversations/:id/read` | ✅ |
 | POST | `/chat/conversations/:id/mute` (self only; body `{ duration: "8h"\|"24h"\|"1w"\|"forever"\|null }`, `null` clears the mute → `{ currentMember }` carrying the caller's own `mutedUntil`/`mutedForever`) | 🔶 |
 | GET | `/chat/conversations/:id/members` | ✅ |
-| POST | `/chat/conversations/:id/members` | ✅ |
+| POST | `/chat/conversations/:id/members` (in a space's chat the person must already be in the space: `403 chat/space-not-member`; `role` is ignored there) | ✅ |
 | DELETE | `/chat/conversations/:id/members/:id` | ✅ |
-| PATCH | `/chat/conversations/:id/members/:id/role` | ✅ |
+| PATCH | `/chat/conversations/:id/members/:id/role` (`400 chat/space-role` in a space's chat: roles there are the space's) | ✅ |
 | GET | `/chat/conversations/:id/messages` (query: `limit`, `sort`, `parentId`, `before` ISO cursor, **`after` ISO cursor** — reconnect catch-up: `created_at > after` ms-truncated, ascending; `400 chat/invalid-after` on a malformed timestamp) | ✅ |
 | POST | `/chat/conversations/:id/messages` (JSON, or `multipart/form-data` with `files` → uploaded files returned in `message.files`) | ✅ |
 | PATCH | `/chat/conversations/:id/messages/:id` | ✅ |
@@ -354,9 +354,16 @@ lock). Removing the last host is rejected (`400 events/last-host`); a hidden gue
 | POST | `/chat/conversations/:id/messages/:id/report` | ✅ |
 | GET | `/chat/spaces/:id/conversation` (older clients; the same handler as `GET /spaces/:id/conversation`, which the SDK calls) | 🔶 |
 
+**Access.** Every `/chat/conversations/:id*` route needs an active conversation membership
+(`403 chat/not-a-member`). A `type: "space"` conversation also needs the space to exist and the caller to
+own it or be an **active** member of it, checked on every request, so leaving, removal, a ban or deleting
+the space ends access at once. `role` in a space's chat is derived from the space (owner or admin →
+`admin`, everyone else → `member`), never stored state. The inbox, unread count, roster, `memberCount`,
+live events, push and message search follow the same rule (`lib/conversation-access.ts`).
+
 `/mute` persists `mutedUntil`/`mutedForever` on the caller's own `ConversationMember` row. On a
 successful `POST /chat/conversations/:id/messages`, `dispatchChatMessagePush` (`lib/push/index.ts`)
-fans out a `message` push to every other active conversation member, suppressed per-recipient by
+fans out a `message` push to every other conversation member with access, suppressed per-recipient by
 `/mute` and by the recipient's global chat-push opt-out (`push_notification_preferences`) — the only
 two gates. The payload is PII-free (generic copy, `data.type = "message"`) and this is a no-op when no
 push provider is configured; no `app_notifications` inbox row is written for chat messages.
@@ -588,8 +595,8 @@ io(socketUrl, { auth: { token: accessToken }, query: { projectId }, autoConnect:
 | `thread:reply_count` | `{ messageId, conversationId, threadReplyCount }` |
 | `typing:start` | `{ userId, conversationId }` |
 | `typing:stop` | `{ userId, conversationId }` |
-| `member:joined` | `{ conversationId, member: ConversationMember }` |
-| `member:left` | `{ conversationId, userId }` |
+| `member:joined` | `{ conversationId, member: ConversationMember }` (`member.user` set, mute fields never; also when opening a space's chat first adds someone or brings them back) |
+| `member:left` | `{ conversationId, userId }` (to the conversation room and to that user's own room; also on leaving, being removed or being banned from the space) |
 | `conversation:updated` | `Partial<Conversation> & { id }` |
 | `conversation:deleted` | `{ conversationId }` |
 | `conversation:created` | `ConversationPreview` (zero-state: `unreadCount: 0`, `lastMessage: null`, `otherMembers`; room `user:<projectId>:<userId>`. Emitted to each new member on direct/group create — Agora addition, see §4 note) |
@@ -604,7 +611,9 @@ io(socketUrl, { auth: { token: accessToken }, query: { projectId }, autoConnect:
 | `typing:start` | `{ conversationId }` |
 | `typing:stop` | `{ conversationId }` |
 
-**Room semantics:** client emits `join:conversation` to subscribe; server fans out
+**Room semantics:** client emits `join:conversation` to subscribe; it is refused silently without access
+(see chat **Access** in §2), and losing access takes the person's sockets out of the room. Typing is relayed only from
+a socket in the room. A handshake whose token carries another project's `pid` is `unauthorized`. The server fans out
 typing/member events to that conversation room. Read state via REST
 `POST /chat/conversations/:id/read`. Separately, every authenticated socket is **auto-joined**
 server-side to its own `user:<projectId>:<userId>` room (no client emit) — the server fans out
@@ -613,7 +622,7 @@ multiple API replicas this fan-out crosses processes when `REDIS_URL` is set (so
 adapter); otherwise it stays single-process.
 
 **Live inbox (Agora addition beyond the stock contract).** `message:created` fans out to the
-**union** of the conversation room AND every active member's `user:<projectId>:<userId>` room — so a
+**union** of the conversation room AND the `user:<projectId>:<userId>` room of every member with access — so a
 member viewing the inbox (but not in the thread room) still receives the message and can reorder/bump
 unread without opening the thread (socket.io dedupes a socket present in both rooms → one delivery).
 On a new direct/group conversation the server emits **`conversation:created`** (a zero-state

@@ -24,6 +24,7 @@ import { resolveMemberListStatuses } from "../lib/space-member-list.js";
 import { MEMBER_TRANSITIONS, memberTransitionError, banRefusal, type MemberAction } from "../lib/space-member-transitions.js";
 import { discoverableSpacesSql, assertSpaceVisible, assertSpaceVisibleById, spaceVisibleToViewer } from "../lib/space-visibility.js";
 import { respondWithSpaceConversation } from "../lib/space-conversation.js";
+import { closeSpaceConversationRoom, endSpaceConversationAccess } from "../lib/conversation-membership.js";
 
 type SpaceRow = typeof spaces.$inferSelect;
 type Membership = typeof spaceMembers.$inferSelect;
@@ -323,6 +324,7 @@ export const spaceRoutes = new Hono<{ Variables: Variables }>()
     const space = await getSpace(c);
     if (space.userId !== c.var.auth!.userId) throw Errors.forbidden("spaces/not-owner", "Only the owner can delete");
     await getDb().update(spaces).set({ deletedAt: new Date() }).where(eq(spaces.id, space.id));
+    await closeSpaceConversationRoom(c.var.projectId, space.id);
     logger.info({ projectId: c.var.projectId, spaceId: space.id, userId: c.var.auth!.userId }, "space: deleted");
     return c.json({ success: true, deletedSpace: { id: space.id, name: space.name } });
   })
@@ -373,6 +375,7 @@ export const spaceRoutes = new Hono<{ Variables: Variables }>()
       eq(spaceMembers.projectId, c.var.projectId), eq(spaceMembers.spaceId, c.req.param("id")), eq(spaceMembers.userId, c.var.auth!.userId),
       ne(spaceMembers.status, "banned"),
     ));
+    await endSpaceConversationAccess(c.var.projectId, c.req.param("id"), c.var.auth!.userId);
     return c.json({ message: "left" });
   })
   .get("/:id/membership/me", requireAuth, async (c) => {
@@ -456,6 +459,7 @@ export const spaceRoutes = new Hono<{ Variables: Variables }>()
       const current = await membershipOf(c.var.projectId, space.id, targetId);
       if (current?.status === "banned") throw Errors.conflict("spaces/member-banned", "Member is banned; unban them to lift the ban");
     }
+    await endSpaceConversationAccess(c.var.projectId, space.id, targetId);
     return c.json({ success: true });
   })
   .patch("/:id/members/:memberId/role", requireAuth, async (c) => {
@@ -504,6 +508,7 @@ export const spaceRoutes = new Hono<{ Variables: Variables }>()
       .values({ projectId: c.var.projectId, spaceId: space.id, userId: targetId, role: "member", status: "banned" })
       .onConflictDoUpdate({ target: [spaceMembers.spaceId, spaceMembers.userId], set: { status: "banned", role: "member" } })
       .returning();
+    await endSpaceConversationAccess(c.var.projectId, space.id, targetId);
     logger.info("space member banned");
     logger.debug({ spaceId: space.id, targetId, actorId: uid }, "space member banned");
     return c.json({ message: "banned", membership: { id: m!.id, status: m!.status } });

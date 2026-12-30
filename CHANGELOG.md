@@ -27,6 +27,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   never resolves, and a non-UUID is `404 spaces/member-not-found` instead of a `500`.
 
 ### Added
+- **`member:joined` when someone opens a space's chat** for the first time or after leaving, so open rosters
+  update. It carries `user` and never the person's mute state (nor does it when a member is added).
 - **`GET /spaces/:id/conversation`** — the path the SDK's `useFetchSpaceConversation` calls; without it a
   space's chat never opened. `GET /chat/spaces/:id/conversation` stays for older clients, and both
   run the same handler (`lib/space-conversation.ts`).
@@ -42,6 +44,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `404 spaces/member-not-found`. Idempotent. Returns `{ message, membership: { id, status } }`.
 
 ### Security
+- **A space's chat is open only to the people in the space.** Leaving, being removed or being banned never
+  touched the chat: the person kept reading, posting and receiving live messages and pushes. All three
+  now end it at once (their chat row goes inactive, `member:left` goes to the room and to them, and their
+  open sockets leave the room), and every chat route, the socket's room join, the inbox, unread
+  counts, live events, push and message search check the space membership too, so rows left over from
+  before this release grant nothing. Deleting a space closes its chat. A duplicate detached by
+  migration `0067` is open to nobody. Migration `0068` applies the rule to `match_content` and the RLS
+  self-access policies. Rejoining and opening the chat restores access.
+- **Admin rights in a space's chat come from the space.** Whoever opened the chat first was its creator and
+  could delete it, and a demoted space admin kept admin rights in it. Update, delete, adding and
+  removing people and posting in an admins-only chat now need the space's owner or an admin.
+  **Client impact:** only people in the space can be added to its chat (`403 chat/space-not-member`), and
+  changing a role there is `400 chat/space-role`; change it in the space.
+- **Leaving or being removed from any conversation takes open devices out of its live room**, including
+  mediation channels closed with `lock-leave`. They kept receiving events until they reconnected.
+- **Realtime checks two things it did not.** Typing is relayed only from a socket that was let into the
+  conversation, and a token minted for another project is refused at the handshake, as REST does.
 - **Nobody can plant a space's chat any more.** `POST /chat/conversations` accepted `type: "space"` with
   any `spaceId` and no membership check, so any account could create a space's conversation first and
   be its admin. The type is now refused (`400`); a space's conversation comes only from opening it,

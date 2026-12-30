@@ -3,12 +3,11 @@
 //
 // Connection from SDK: io(origin, { auth: { token }, query: { projectId } })
 import { Server, type Socket } from "socket.io";
-import { and, eq } from "drizzle-orm";
-import { getDb, resolveDbFor, runWithDb, type Db } from "../db/index.js";
-import { conversationMembers } from "../db/schema/index.js";
+import { resolveDbFor, runWithDb, type Db } from "../db/index.js";
 import type { Server as HttpServer } from "node:http";
 import { jwtVerify } from "jose";
 import { env } from "../lib/env.js";
+import { findConversationAccess } from "../lib/conversation-access.js";
 import { hasActiveSuspension } from "../lib/suspensions.js";
 import { logger } from "../lib/logger.js";
 import { socketActiveConnections, socketEventsTotal, withSpan } from "../lib/telemetry.js";
@@ -50,16 +49,20 @@ interface SocketData {
 }
 
 const accessSecret = new TextEncoder().encode(env.ACCESS_TOKEN_SECRET);
-const room = (conversationId: string) => `conversation:${conversationId}`;
+// Lower-cased because Postgres matches a UUID in any case and a room name does not: an id typed in upper
+// case would pass the database check and then miss the room (or, on an eviction, the socket).
+const room = (conversationId: string) => `conversation:${conversationId.toLowerCase()}`;
 // Per-user app-notification room — project-namespaced so a notification never crosses tenants.
-const userRoom = (projectId: string, userId: string) => `user:${projectId}:${userId}`;
+const userRoom = (projectId: string, userId: string) => `user:${projectId}:${userId}`.toLowerCase();
 
 type AgoraIO = Server<ClientToServerEvents, ServerToClientEvents, Record<string, never>, SocketData>;
 type AgoraSocket = Socket<ClientToServerEvents, ServerToClientEvents, Record<string, never>, SocketData>;
 
 // Client-supplied ids are untrusted: reject a malformed payload at the boundary rather than feed
-// `undefined` to a query (postgres then throws `UNDEFINED_VALUE`).
-const isId = (v: unknown): v is string => typeof v === "string" && v.length > 0;
+// `undefined` to a query (postgres then throws `UNDEFINED_VALUE`). Only the canonical UUID form:
+// Postgres also takes braces and missing hyphens, which would name a different room.
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const isId = (v: unknown): v is string => typeof v === "string" && UUID_RE.test(v);
 
 // socket.io does NOT catch rejections from async listeners — an unhandled one crashes the process.
 // Wrap each handler so a failure is logged (message-only `error` + raw `err` on `debug`) and contained.
@@ -82,17 +85,6 @@ function safeOn<E extends keyof ClientToServerEvents>(
 function logHandlerFailure(event: string, err: unknown) {
   logger.error(`socket: handler "${event}" failed`);
   logger.debug({ err, event }, `socket: handler "${event}" failed`);
-}
-
-async function isConversationMember(projectId: string, conversationId: string, userId: string): Promise<boolean> {
-  const [m] = await getDb().select({ id: conversationMembers.id }).from(conversationMembers)
-    .where(and(
-      eq(conversationMembers.projectId, projectId),
-      eq(conversationMembers.conversationId, conversationId),
-      eq(conversationMembers.userId, userId),
-      eq(conversationMembers.isActive, true)
-    )).limit(1);
-  return !!m;
 }
 
 // Module-level handle so REST handlers can fan out events without threading `io` through.
@@ -128,6 +120,9 @@ export function attachRealtime(httpServer: HttpServer) {
       if (!token || !projectId) return next(new Error("unauthorized"));
       const { payload } = await jwtVerify(token, accessSecret, { algorithms: ["HS256"] });
       if (!payload.sub) return next(new Error("unauthorized"));
+      // A token minted for another project must not open this one's realtime (mirrors authWall). Tokens
+      // from before the `pid` claim carry none and pass until they rotate out, as they do on REST.
+      if (typeof payload.pid === "string" && payload.pid !== projectId) return next(new Error("unauthorized"));
       // Seam: resolve the project's handle once per connection. Unregistered resolver → the
       // shared handle. A resolver failure (unknown project) lands in the catch → unauthorized.
       const db = await resolveDbFor(projectId);
@@ -156,21 +151,29 @@ export function attachRealtime(httpServer: HttpServer) {
     socket.join(userRoom(socket.data.projectId, socket.data.userId));
     safeOn(socket, "join:conversation", async ({ conversationId }) => {
       if (!isId(conversationId)) return;
-      // Only members may subscribe to a conversation's room.
-      if (await isConversationMember(socket.data.projectId, conversationId, socket.data.userId)) {
-        socket.join(room(conversationId));
-      }
+      const { projectId, userId } = socket.data;
+      // Only people with access may subscribe to a conversation's room (lib/conversation-access.ts).
+      if (!(await findConversationAccess(projectId, conversationId, userId))) return;
+      await socket.join(room(conversationId));
+      // Access can end between the check and the join, after the eviction already ran and found no
+      // socket to remove. Look again now that we are in the room; a failed look is a refusal.
+      const still = await findConversationAccess(projectId, conversationId, userId).catch((err) => {
+        socket.leave(room(conversationId));
+        throw err;
+      });
+      if (!still) socket.leave(room(conversationId));
     });
     safeOn(socket, "leave:conversation", ({ conversationId }) => {
       if (!isId(conversationId)) return;
       socket.leave(room(conversationId));
     });
+    // Typing is relayed only from a socket that was let into the room.
     safeOn(socket, "typing:start", ({ conversationId }) => {
-      if (!isId(conversationId)) return;
+      if (!isId(conversationId) || !socket.rooms.has(room(conversationId))) return;
       socket.to(room(conversationId)).emit("typing:start", { userId: socket.data.userId, conversationId });
     });
     safeOn(socket, "typing:stop", ({ conversationId }) => {
-      if (!isId(conversationId)) return;
+      if (!isId(conversationId) || !socket.rooms.has(room(conversationId))) return;
       socket.to(room(conversationId)).emit("typing:stop", { userId: socket.data.userId, conversationId });
     });
   });
@@ -187,6 +190,23 @@ export function emitToConversation<E extends keyof ServerToClientEvents>(
   ...args: Parameters<ServerToClientEvents[E]>
 ) {
   ioRef?.to(room(conversationId)).emit(event, ...args);
+}
+
+// `member:left` for the room and for the person themselves (their inbox drops the conversation even when
+// it is not open). One chained emit, so a socket in both rooms gets it once.
+export function emitMemberLeft(projectId: string, conversationId: string, userId: string): void {
+  ioRef?.to(room(conversationId)).to(userRoom(projectId, userId)).emit("member:left", { conversationId, userId });
+}
+
+// Take every one of a person's sockets out of a conversation's room, on every replica. Losing access
+// in the database does not do this: a joined socket keeps receiving until it leaves.
+export function evictFromConversation(projectId: string, conversationId: string, userId: string): void {
+  ioRef?.in(userRoom(projectId, userId)).socketsLeave(room(conversationId));
+}
+
+// Empty a conversation's room, when it stops being open to anyone (its space was deleted).
+export function closeConversationRoom(conversationId: string): void {
+  ioRef?.in(room(conversationId)).socketsLeave(room(conversationId));
 }
 
 // REST/business code calls this to push a notification to all of a user's connected sockets.

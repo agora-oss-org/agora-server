@@ -91,6 +91,8 @@ from the `conversation:created` payload (client refills on the next list fetch).
 ## ConversationMember
 `id, projectId, conversationId, userId, role(admin|member|null), lastReadAt?, mutedUntil?,
 mutedForever(bool), isActive, leftAt?, createdAt, updatedAt, user?`
+In a `space` conversation `role` follows the person's role in the space (owner or admin → `admin`, everyone
+else → `member`), and only people in the space are listed or counted.
 `mutedUntil`/`mutedForever` (migration `0061`) are viewer-only self state — set via
 `POST /chat/conversations/:id/mute`, never another member's. A per-conversation push-suppression
 helper (`isConversationMutedForUser`) exists in `lib/push/index.ts` but is currently **unreachable**:

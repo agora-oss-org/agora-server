@@ -11,7 +11,7 @@ import { and, eq, ne, sql } from "drizzle-orm";
 import type { StewardMediationMode, StewardMediationOnClose } from "@agora-server/contract";
 import { getDb } from "../db/index.js";
 import { conversations, conversationMembers, chatMessages } from "../db/schema/index.js";
-import { emitToConversation } from "../realtime/socket.js";
+import { emitMemberLeft, emitToConversation, evictFromConversation } from "../realtime/socket.js";
 import { shapeChatMessage } from "./shape.js";
 import { notifyMediationInvite } from "./notifications.js";
 import { logger } from "./logger.js";
@@ -148,7 +148,10 @@ export async function closeMediationForCase(projectId: string, caseId: string, o
             eq(conversationMembers.isActive, true),
             ne(conversationMembers.role, "admin"), // keep the steward (admin) for the audit trail
           )).returning({ userId: conversationMembers.userId });
-        for (const m of dropped) emitToConversation(ch.id, "member:left", { conversationId: ch.id, userId: m.userId });
+        for (const m of dropped) {
+          emitMemberLeft(projectId, ch.id, m.userId);
+          evictFromConversation(projectId, ch.id, m.userId);
+        }
       }
     }
   } catch (err) {

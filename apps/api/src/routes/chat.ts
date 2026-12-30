@@ -29,7 +29,9 @@ import { sanitizeMentions } from "../lib/mentions.js";
 import { dispatchChatMessagePush } from "../lib/push/index.js";
 import { spaceRepGate } from "../middleware/space-rep.js";
 import { enrichSpaceReputation } from "../lib/space-reputation-enrich.js";
-import { respondWithSpaceConversation } from "../lib/space-conversation.js";
+import { activeSpaceRole, respondWithSpaceConversation } from "../lib/space-conversation.js";
+import { conversationRecipientIds, countConversationMembers, effectiveRole, findConversationAccess, hasConversationAccess } from "../lib/conversation-access.js";
+import { announceMemberJoined, endConversationAccess } from "../lib/conversation-membership.js";
 
 type ConversationRow = typeof conversations.$inferSelect;
 type MemberRow = typeof conversationMembers.$inferSelect;
@@ -42,14 +44,10 @@ async function getConversation(c: any): Promise<ConversationRow> {
   return row;
 }
 
+// The gate on every /conversations/:id route. For a space's conversation it also requires being in the
+// space, and the returned `role` is the caller's role there (lib/conversation-access.ts).
 async function requireMember(c: any, conversationId: string): Promise<MemberRow> {
-  const [m] = await getDb().select().from(conversationMembers)
-    .where(and(
-      eq(conversationMembers.projectId, c.var.projectId),
-      eq(conversationMembers.conversationId, conversationId),
-      eq(conversationMembers.userId, c.var.auth.userId),
-      eq(conversationMembers.isActive, true)
-    )).limit(1);
+  const m = await findConversationAccess(c.var.projectId, conversationId, c.var.auth.userId);
   if (!m) throw Errors.forbidden("chat/not-a-member", "Not a member of this conversation");
   return m;
 }
@@ -137,12 +135,12 @@ export const chatRoutes = new Hono<{ Variables: Variables }>()
     const conds = [
       eq(conversationMembers.projectId, c.var.projectId),
       eq(conversationMembers.userId, uid),
-      eq(conversationMembers.isActive, true),
+      hasConversationAccess(),
     ];
     if (types && types.length) conds.push(inArray(conversations.type, types as any));
     if (boundary) conds.push(sql`COALESCE(${conversations.lastMessageAt}, ${conversations.createdAt}) < ${boundary}::timestamptz`);
 
-    const rows = await getDb().select({ convo: conversations, member: conversationMembers })
+    const rows = await getDb().select({ convo: conversations, member: conversationMembers, role: effectiveRole() })
       .from(conversationMembers)
       .innerJoin(conversations, eq(conversations.id, conversationMembers.conversationId))
       .where(and(...conds))
@@ -150,7 +148,7 @@ export const chatRoutes = new Hono<{ Variables: Variables }>()
       .limit(limit + 1);
 
     const hasMore = rows.length > limit;
-    const data = await Promise.all(rows.slice(0, limit).map(({ convo, member }) => buildConversationPreview(c, convo, member)));
+    const data = await Promise.all(rows.slice(0, limit).map(({ convo, member, role }) => buildConversationPreview(c, convo, { ...member, role })));
     return c.json(await enrichSpaceReputation(c, { conversations: data, hasMore }));
   })
   .post("/conversations", requireAuth, async (c) => {
@@ -201,12 +199,14 @@ export const chatRoutes = new Hono<{ Variables: Variables }>()
     const rows = (await getDb().execute(sql`
       select count(*)::int as total_unread,
              count(distinct m.conversation_id)::int as unread_conversation_count
-      from conversation_members cm
-      join chat_messages m on m.conversation_id = cm.conversation_id
-      where cm.project_id = ${c.var.projectId} and cm.user_id = ${me} and cm.is_active = true
+      from conversation_members
+      join conversations on conversations.id = conversation_members.conversation_id
+      join chat_messages m on m.conversation_id = conversation_members.conversation_id
+      where conversation_members.project_id = ${c.var.projectId} and conversation_members.user_id = ${me}
+        and ${hasConversationAccess()}
         and m.user_deleted_at is null
         and (m.user_id is null or m.user_id <> ${me})
-        and (cm.last_read_at is null or m.created_at > cm.last_read_at)
+        and (conversation_members.last_read_at is null or m.created_at > conversation_members.last_read_at)
     `)) as unknown as { total_unread: number; unread_conversation_count: number }[];
     const r = rows[0] ?? { total_unread: 0, unread_conversation_count: 0 };
     return c.json({ totalUnread: r.total_unread, unreadConversationCount: r.unread_conversation_count });
@@ -219,8 +219,7 @@ export const chatRoutes = new Hono<{ Variables: Variables }>()
   .get("/conversations/:id", requireAuth, async (c) => {
     const convo = await getConversation(c);
     const member = await requireMember(c, convo.id);
-    const [{ mc } = { mc: 0 }] = await getDb().select({ mc: count() }).from(conversationMembers)
-      .where(and(eq(conversationMembers.conversationId, convo.id), eq(conversationMembers.isActive, true)));
+    const mc = await countConversationMembers(convo.id);
     return c.json(await enrichSpaceReputation(c, shapeConversation(convo, { memberCount: mc, currentMember: shapeConversationMember(member) })));
   })
   .patch("/conversations/:id", requireAuth, async (c) => {
@@ -238,7 +237,9 @@ export const chatRoutes = new Hono<{ Variables: Variables }>()
   .delete("/conversations/:id", requireAuth, async (c) => {
     const convo = await getConversation(c);
     const member = await requireMember(c, convo.id);
-    if (member.role !== "admin" && convo.createdById !== c.var.auth!.userId) throw Errors.forbidden("chat/not-admin", "Admin only");
+    // Having opened a space's chat first is not ownership of it: there, only the space's admins delete.
+    const isCreator = convo.type !== "space" && convo.createdById === c.var.auth!.userId;
+    if (member.role !== "admin" && !isCreator) throw Errors.forbidden("chat/not-admin", "Admin only");
     await getDb().delete(conversations).where(eq(conversations.id, convo.id));
     emitToConversation(convo.id, "conversation:deleted", { conversationId: convo.id });
     return c.json({ success: true });
@@ -246,9 +247,7 @@ export const chatRoutes = new Hono<{ Variables: Variables }>()
   .delete("/conversations/:id/leave", requireAuth, async (c) => {
     const convo = await getConversation(c);
     await requireMember(c, convo.id);
-    await getDb().update(conversationMembers).set({ isActive: false, leftAt: new Date() })
-      .where(and(eq(conversationMembers.conversationId, convo.id), eq(conversationMembers.userId, c.var.auth!.userId)));
-    emitToConversation(convo.id, "member:left", { conversationId: convo.id, userId: c.var.auth!.userId });
+    await endConversationAccess(c.var.projectId, convo.id, c.var.auth!.userId);
     return c.json({ success: true });
   })
   .post("/conversations/:id/read", requireAuth, async (c) => {
@@ -260,7 +259,7 @@ export const chatRoutes = new Hono<{ Variables: Variables }>()
   })
   .post("/conversations/:id/mute", requireAuth, async (c) => {
     const convo = await getConversation(c);
-    await requireMember(c, convo.id); // acting user must be a member
+    const member = await requireMember(c, convo.id); // acting user must be a member
     const body = parseBody(muteConversationSchema, await c.req.json().catch(() => ({})), "chat");
     const { mutedUntil, mutedForever } = muteDurationToState(body.duration, new Date());
     const [row] = await getDb().update(conversationMembers)
@@ -272,46 +271,52 @@ export const chatRoutes = new Hono<{ Variables: Variables }>()
       ))
       .returning();
     // Self-serialized: only the caller's own row, carrying the mute fields. Never another member's.
-    return c.json(await enrichSpaceReputation(c, { currentMember: shapeConversationMember(row!) }));
+    return c.json(await enrichSpaceReputation(c, { currentMember: shapeConversationMember({ ...row!, role: member.role }) }));
   })
   // ── members ────────────────────────────────────────────────────────────────
   .get("/conversations/:id/members", requireAuth, async (c) => {
     const convo = await getConversation(c);
     await requireMember(c, convo.id);
-    const rows = await getDb().select({ m: conversationMembers, p: profiles })
+    const rows = await getDb().select({ m: conversationMembers, p: profiles, role: effectiveRole() })
       .from(conversationMembers).innerJoin(profiles, eq(profiles.id, conversationMembers.userId))
-      .where(and(eq(conversationMembers.conversationId, convo.id), eq(conversationMembers.isActive, true)))
+      .innerJoin(conversations, eq(conversations.id, conversationMembers.conversationId))
+      .where(and(eq(conversationMembers.conversationId, convo.id), hasConversationAccess()))
       .orderBy(asc(conversationMembers.createdAt));
-    return c.json(await enrichSpaceReputation(c, { data: rows.map((r) => shapeConversationMember(r.m, shapeUser(r.p))) }));
+    return c.json(await enrichSpaceReputation(c, { data: rows.map((r) => shapeConversationMember({ ...r.m, role: r.role }, shapeUser(r.p))) }));
   })
   .post("/conversations/:id/members", requireAuth, async (c) => {
     const convo = await getConversation(c);
     const member = await requireMember(c, convo.id);
     if (member.role !== "admin") throw Errors.forbidden("chat/not-admin", "Admin only");
     const body = parseBody(addConversationMemberSchema, await c.req.json().catch(() => ({})), "chat");
+    // A space's chat holds only people in the space, and their role there decides their role here.
+    let role = body.role ?? "member";
+    if (convo.type === "space") {
+      const spaceRole = await activeSpaceRole(c.var.projectId, convo.spaceId, body.userId);
+      if (!spaceRole) throw Errors.forbidden("chat/space-not-member", "They must join the space first");
+      role = spaceRole === "admin" ? "admin" : "member";
+    }
     const [row] = await getDb().insert(conversationMembers)
-      .values({ projectId: c.var.projectId, conversationId: convo.id, userId: body.userId, role: body.role ?? "member" })
+      .values({ projectId: c.var.projectId, conversationId: convo.id, userId: body.userId, role })
       .onConflictDoUpdate({ target: [conversationMembers.conversationId, conversationMembers.userId], set: { isActive: true, leftAt: null } })
       .returning();
-    const [p] = await getDb().select().from(profiles).where(eq(profiles.id, body.userId)).limit(1);
-    const shaped = shapeConversationMember(row!, p ? shapeUser(p) : null);
-    emitToConversation(convo.id, "member:joined", { conversationId: convo.id, member: shaped });
+    // On a conflict the stored role stays, which means nothing in a space's chat: answer the real one.
+    const shaped = await announceMemberJoined(convo.type === "space" ? { ...row!, role } : row!);
     return c.json(await enrichSpaceReputation(c, shaped), 201);
   })
   .delete("/conversations/:id/members/:memberId", requireAuth, async (c) => {
     const convo = await getConversation(c);
     const member = await requireMember(c, convo.id);
     if (member.role !== "admin") throw Errors.forbidden("chat/not-admin", "Admin only");
-    const target = c.req.param("memberId");
-    await getDb().update(conversationMembers).set({ isActive: false, leftAt: new Date() })
-      .where(and(eq(conversationMembers.conversationId, convo.id), eq(conversationMembers.userId, target)));
-    emitToConversation(convo.id, "member:left", { conversationId: convo.id, userId: target });
+    await endConversationAccess(c.var.projectId, convo.id, c.req.param("memberId"));
     return c.json({ success: true });
   })
   .patch("/conversations/:id/members/:memberId/role", requireAuth, async (c) => {
     const convo = await getConversation(c);
     const member = await requireMember(c, convo.id);
     if (member.role !== "admin") throw Errors.forbidden("chat/not-admin", "Admin only");
+    // Roles in a space's chat are the space's. Storing one here would answer success and change nothing.
+    if (convo.type === "space") throw Errors.badRequest("chat/space-role", "Change this member's role in the space");
     const { role } = parseBody(convMemberRoleSchema, await c.req.json().catch(() => ({})), "chat");
     const [row] = await getDb().update(conversationMembers).set({ role })
       .where(and(eq(conversationMembers.conversationId, convo.id), eq(conversationMembers.userId, c.req.param("memberId")))).returning();
@@ -409,12 +414,11 @@ export const chatRoutes = new Hono<{ Variables: Variables }>()
     const shaped = shapeChatMessage(row!, { localId: body.localId, ...(fileRows.length ? { files: fileRows.map(shapeFile) } : {}) });
     indexContentAsync(c.var.projectId, "message", row!.id, row!.content);
     logger.debug({ projectId: c.var.projectId, conversationId: convo.id, messageId: row!.id, userId: c.var.auth!.userId, parentMessageId: row!.parentMessageId ?? null, files: fileRows.length }, "chat: message created");
-    const memberRows = await getDb().select({ userId: conversationMembers.userId }).from(conversationMembers)
-      .where(and(eq(conversationMembers.conversationId, convo.id), eq(conversationMembers.isActive, true)));
-    emitMessageCreated(convo.id, c.var.projectId, memberRows.map((m) => m.userId), shaped);
-    // Fan out background push to every OTHER active member (fire-and-forget; honors mute + opt-out).
-    for (const m of memberRows) {
-      if (m.userId !== c.var.auth!.userId) dispatchChatMessagePush(c.var.projectId, m.userId, convo.id);
+    const recipients = await conversationRecipientIds(convo.id);
+    emitMessageCreated(convo.id, c.var.projectId, recipients, shaped);
+    // Fan out background push to every OTHER member with access (fire-and-forget; honors mute + opt-out).
+    for (const userId of recipients) {
+      if (userId !== c.var.auth!.userId) dispatchChatMessagePush(c.var.projectId, userId, convo.id);
     }
     webhooks.broadcast(c.var.projectId, "message.created.complete", shaped);
     if (row!.parentMessageId) {
