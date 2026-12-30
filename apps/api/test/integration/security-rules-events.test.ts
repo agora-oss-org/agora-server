@@ -3,9 +3,9 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { randomUUID } from "node:crypto";
 import type { SecurityRuleKey } from "@agora-server/contract";
-import { createProject, deleteProject } from "./helpers.js";
+import { createProject, createUser, deleteProject } from "./helpers.js";
 import { getDb } from "../../src/db/index.js";
-import { securityEvents } from "../../src/db/schema/index.js";
+import { projectRoles, securityEvents } from "../../src/db/schema/index.js";
 import { resolveSecurityConfig } from "../../src/lib/security-config.js";
 import { RULES } from "../../src/lib/security-rules/registry.js";
 
@@ -328,6 +328,13 @@ describe("security event rules", () => {
     it.each(["login", "oauth_login", "external_login"] as const)("counts %s as a sign-in", async (eventType) => {
       await seed([home, { ...signIn, eventType }, change]);
       expect(await run("takeover_hint")).toMatchObject([{ subjectValue: someone, evidence: { sampleIps: [NEW_IP] } }]);
+    });
+
+    it("matches a staff account too: a compromised admin matters most", async () => {
+      const { id } = await createUser(projectId);
+      await getDb().insert(projectRoles).values({ projectId, profileId: id, role: "owner" });
+      await seed([home, signIn, change].map((r) => ({ ...r, profileId: id })));
+      expect(await run("takeover_hint")).toMatchObject([{ subjectValue: id }]);
     });
 
     it("skips an account with no earlier IP-bearing event", async () => {

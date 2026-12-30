@@ -5,7 +5,7 @@ import { sql, type SQL } from "drizzle-orm";
 import type { ResolvedSecurityConfig, SecurityRuleConfig, SecurityRuleKey } from "@agora-server/contract";
 import { getDb } from "../../db/index.js";
 import { effectivePublicMailDomains } from "../security-config.js";
-import { buildEvidence, EVIDENCE_SAMPLE_MAX } from "./evidence.js";
+import { buildEvidence, EVIDENCE_SAMPLE_MAX, sampleOf } from "./evidence.js";
 import {
   emailDomainSubject, emailSubject, ipGroupExpr, ipNetwork, ipSubject, isSubjectIp, profileSubject,
 } from "./subjects.js";
@@ -63,13 +63,9 @@ function eventRule<K extends WindowedRuleKey>(def: RuleDefinition<K>): Rule {
   };
 }
 
-/** Up to the evidence cap of an expression's distinct values. Null when there are none. */
-const sample = (value: SQL): SQL =>
-  sql`to_jsonb((array_agg(distinct ${value}) filter (where ${value} is not null))[1:${EVIDENCE_SAMPLE_MAX}::int])`;
-
 const IP = sql`e.ip`;
 const EMAIL = sql`lower(e.identifier)`;
-const SAMPLE_IPS = sample(sql`host(e.ip)`);
+const SAMPLE_IPS = sampleOf(sql`host(e.ip)`);
 const FAILED_LOGIN = sql`e.event_type = 'login' and e.outcome = 'failure' and e.identifier is not null`;
 
 const signupFloodIp = eventRule({
@@ -81,7 +77,7 @@ const signupFloodIp = eventRule({
   query: ({ config, rule, inWindow }) => sql`
     select ${ipGroupExpr(IP)} as "subject", count(*)::int as "count",
       (count(*) filter (where e.event_type = 'signup_rejected'))::int as "rejected",
-      ${sample(EMAIL)} as "sampleEmails", ${sample(sql`e.profile_id`)} as "sampleProfileIds"
+      ${sampleOf(EMAIL)} as "sampleEmails", ${sampleOf(sql`e.profile_id`)} as "sampleProfileIds"
     from security_events e
     where ${inWindow} and ${isSubjectIp(IP)}
       and (e.event_type in ('signup', 'signup_rejected')
@@ -102,7 +98,7 @@ const signupFloodDomain = eventRule({
     // The domain is what follows the last @; without one it is null, and null is never "not in".
     return sql`
       select d.domain as "subject", count(*)::int as "count",
-        ${sample(EMAIL)} as "sampleEmails", ${SAMPLE_IPS} as "sampleIps"
+        ${sampleOf(EMAIL)} as "sampleEmails", ${SAMPLE_IPS} as "sampleIps"
       from security_events e
       cross join lateral (select substring(${EMAIL} from '@([^@]+)$') as domain) d
       where ${inWindow} and e.event_type in ('signup', 'signup_rejected')
@@ -119,7 +115,7 @@ const loginGuessingSource = eventRule({
   settings: ({ distinctEmails }) => ({ minDistinctEmails: distinctEmails }),
   query: ({ rule, inWindow }) => sql`
     select ${ipGroupExpr(IP)} as "subject", count(distinct ${EMAIL})::int as "count",
-      count(*)::int as "failures", ${sample(EMAIL)} as "sampleEmails"
+      count(*)::int as "failures", ${sampleOf(EMAIL)} as "sampleEmails"
     from security_events e
     where ${inWindow} and ${FAILED_LOGIN} and ${isSubjectIp(IP)}
     group by 1
