@@ -1,7 +1,7 @@
 // Moving the stored files of a hidden chat message to a new address.
 //
 // The bucket is public-read, so a file's address is its only lock, and everyone in the chat was given it. When a
-// message is deleted by its author, removed by a moderator, or goes with its whole chat, each stored object (the
+// message is deleted by its author, removed by a moderator, or goes with its whole chat or space, each stored object (the
 // original and every variant) moves to a random key that nobody is ever told: loadMessageFiles (lib/shape.ts)
 // serves no file of a hidden message, before the move or after it.
 //
@@ -11,15 +11,19 @@
 // so nothing is lost with the process: POST /internal/cron/relocate-chat-files (apps/api/crontab, every 5 minutes)
 // or scripts/relocate-chat-files.mjs picks it up.
 //
+// Only an object known to be at its new key has moved. One that is at neither key leaves the row as it was, with its
+// old address on record, and sets `relocation_missing_at` (0077): no run tries it again until someone clears that.
+//
 // Never log a key or an address here, at any level, nor a raw error, which can carry one.
 import { randomBytes } from "node:crypto";
 import { context, createContextKey } from "@opentelemetry/api";
-import { and, asc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, isNotNull, isNull, sql, type SQL } from "drizzle-orm";
+import { union } from "drizzle-orm/pg-core";
 import { getDb } from "../db/index.js";
 import { chatMessages, conversations, files } from "../db/schema/index.js";
 import { logger } from "./logger.js";
-import { isHiddenMessage } from "./moderation-visibility.js";
-import { fileObjectKeys, type FileRowLike } from "./storage-cleanup.js";
+import { hiddenMessageReasons } from "./moderation-visibility.js";
+import { variantKeys, type FileRowLike } from "./storage-cleanup.js";
 import { getStorage, type StorageProvider } from "./storage/index.js";
 
 /** What to look through: one message, one conversation, or everything. */
@@ -60,77 +64,121 @@ export function relocatedImage(image: unknown, moves: Record<string, string>, pu
 const SUPPRESS_TRACING = createContextKey("OpenTelemetry SDK Context Key SUPPRESS_TRACING");
 const untraced = <T>(run: () => Promise<T>): Promise<T> => context.with(context.active().setValue(SUPPRESS_TRACING, true), run);
 
-/** Move one file. Throws when it could not be finished; the row then still says so. */
-async function relocateFile(id: string): Promise<void> {
+/** The key to move for a recorded one: what the store made of it at upload. Null when that is not this file's own object.
+ *  The name in an old key could be the client's, and one with "/../" in it leads to another file. */
+export function objectKey(row: { id: string }, key: string, store: Pick<StorageProvider, "storedKey">): string | null {
+  const stored = store.storedKey ? store.storedKey(key) : key;
+  if (stored === key || stored === null) return stored;
+  const at = key.indexOf(row.id);
+  return at >= 0 && stored.startsWith(key.slice(0, at + row.id.length)) ? stored : null;
+}
+
+/** Move one file. "missing": an object of it is at neither its old key nor its new one, so the row keeps its old address,
+ *  its unfinished `relocation`, and no later run tries again. Throws when it could not be finished; a later run does. */
+async function relocateFile(id: string, signal: AbortSignal, expired: Promise<never>): Promise<"moved" | "missing"> {
   const notMoved = and(eq(files.id, id), isNull(files.relocatedAt));
   const [row] = await getDb().select().from(files).where(notMoved);
-  if (!row) return; // another run was faster
+  if (!row) return "moved"; // another run was faster
+  const missing = async (): Promise<"missing"> => {
+    await getDb().update(files).set({ relocationMissingAt: sql`now()` }).where(notMoved);
+    return "missing";
+  };
   const store = getStorage();
   const original = originalKey(row, store);
-  const keys = original ? new Set([original, ...fileObjectKeys({ ...row, originalPath: "" })]) : new Set<string>();
-  const fresh = Object.fromEntries([...keys].map((key) => [key, newFileKey()]));
+  if (!original) return missing();
+  // Two recorded keys can be one object, which then needs one new key.
+  const fresh: Record<string, string> = {};
+  const byObject = new Map<string, string>();
+  for (const key of [original, ...variantKeys(row)]) {
+    const object = objectKey(row, key, store) ?? key;
+    if (!byObject.has(object)) byObject.set(object, newFileKey());
+    fresh[key] = byObject.get(object)!;
+  }
   // The first attempt's keys stand. The write also moves the row to the back of the queue (`updated_at`), so files
   // that keep failing never hold up the others.
   const [claimed] = await getDb().update(files)
     .set({ relocation: sql`coalesce(${files.relocation}, ${JSON.stringify(fresh)}::jsonb)` })
     .where(notMoved).returning({ moves: files.relocation });
-  if (!claimed) return;
+  if (!claimed) return "moved";
   const moves = claimed.moves as Record<string, string>;
-  const to = original ? moves[original] : undefined;
-  if (!original || !to) throw new Error("the file's key can't be told from its row");
+  const to = moves[original];
+  if (!to) return missing();
 
   let absent = false;
+  const seen = new Set<string>();
   for (const [from, dest] of Object.entries(moves)) {
-    if (!(await untraced(() => store.move(from, dest)))) absent = true;
+    const object = objectKey(row, from, store);
+    if (object === null) { absent = true; continue; }
+    if (seen.has(object)) continue;
+    seen.add(object);
+    if (!(await Promise.race([untraced(() => store.move(object, dest, signal)), expired]))) absent = true;
   }
-  // On a later attempt that is an object the earlier one moved. On the first, the store never had it: the file was
-  // lost, or it is in a store this deployment no longer uses, where its old address may still open.
-  if (absent && moves[original] === fresh[original]) logger.warn("a hidden chat message's file was not in storage");
+  if (absent) return missing();
   await getDb().update(files).set({
     originalPath: store.publicUrl(to), image: relocatedImage(row.image, moves, (key) => store.publicUrl(key)),
-    relocation: null, relocatedAt: sql`now()`,
+    relocation: null, relocatedAt: sql`now()`, relocationMissingAt: null,
   }).where(notMoved);
+  return "moved";
 }
+
+/** relocateFile(), given up after `ms`: a store that never answers must not keep a run, or its requests, alive. */
+async function relocateFileWithin(id: string, ms: number): Promise<"moved" | "missing"> {
+  const abort = new AbortController();
+  let timer: NodeJS.Timeout | undefined;
+  const expired = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => { reject(Object.assign(new Error("storage did not answer in time"), { name: "TimeoutError" })); abort.abort(); }, ms);
+  });
+  expired.catch(() => {}); // it may fire while the database is being asked
+  try { return await relocateFile(id, abort.signal, expired); } finally { clearTimeout(timer); }
+}
+
+export type RelocateResult = { moved: number; failed: number; missing: number };
 
 /**
  * Move the files in `scope` that belong to a hidden message and have not moved yet, up to `limit`, a few at a time.
- * Safe to repeat and to run twice at once. A failure leaves that file for the next run.
+ * Safe to repeat and to run twice at once. A failure leaves that file for the next run; one the store doesn't have is
+ * marked and not tried again. A file moves whatever else its row is attached to, or attaching it there would keep it
+ * in place: it is one object, so it is gone from there too.
  *
- * A file that is also attached to a post, comment, space or event stays: it is shown there, by its address.
+ * A run starts no more files after `runMs`, which is less than the time between two cron runs.
  */
-export async function relocateHiddenFiles(scope: HiddenFilesScope = null, limit = BATCH): Promise<{ moved: number; failed: number }> {
-  const rows = await getDb().select({ id: files.id }).from(files)
+export async function relocateHiddenFiles(
+  scope: HiddenFilesScope = null, limit = BATCH, { fileMs = 30_000, runMs = 240_000 } = {},
+): Promise<RelocateResult> {
+  const until = Date.now() + runMs;
+  const due = (reason: SQL) => getDb().select({ id: files.id, updatedAt: files.updatedAt }).from(files)
     .innerJoin(chatMessages, eq(chatMessages.id, files.chatMessageId))
     .innerJoin(conversations, eq(conversations.id, chatMessages.conversationId))
     .where(and(
-      isNotNull(files.chatMessageId), isNull(files.relocatedAt), isHiddenMessage(),
-      isNull(files.entityId), isNull(files.commentId), isNull(files.spaceId), isNull(files.eventId),
+      isNotNull(files.chatMessageId), isNull(files.relocatedAt), isNull(files.relocationMissingAt), reason,
       scope ? eq(files.projectId, scope.projectId) : undefined,
       scope && "messageId" in scope ? eq(chatMessages.id, scope.messageId) : undefined,
       scope && "conversationId" in scope ? eq(chatMessages.conversationId, scope.conversationId) : undefined,
-    )).orderBy(asc(files.updatedAt)).limit(limit);
-  let moved = 0;
-  let failed = 0;
-  for (let i = 0; i < rows.length; i += AT_ONCE) {
-    const results = await Promise.allSettled(rows.slice(i, i + AT_ONCE).map((r) => relocateFile(r.id)));
-    for (const r of results) {
-      if (r.status === "fulfilled") { moved += 1; continue; }
-      failed += 1;
-      const err = r.reason as { name?: string; statusCode?: string; code?: string } | undefined;
+    ));
+  const [own, chats, spaces] = hiddenMessageReasons();
+  const rows = await union(due(own), due(chats), due(spaces)).orderBy(asc(files.updatedAt)).limit(limit);
+  const result: RelocateResult = { moved: 0, failed: 0, missing: 0 };
+  for (let i = 0; i < rows.length && Date.now() < until; i += AT_ONCE) {
+    const outcomes = await Promise.allSettled(rows.slice(i, i + AT_ONCE).map((r) => relocateFileWithin(r.id, fileMs)));
+    for (const o of outcomes) {
+      if (o.status === "fulfilled") { result[o.value] += 1; continue; }
+      result.failed += 1;
+      const err = o.reason as { name?: string; statusCode?: string; code?: string } | undefined;
       logger.debug({ name: err?.name, code: err?.statusCode ?? err?.code }, "moving a hidden chat message's file failed");
     }
   }
-  if (failed) logger.error("moving hidden chat messages' files failed for some; the next run tries again");
-  return { moved, failed };
+  if (result.failed) logger.error("moving hidden chat messages' files failed for some; the next run tries again");
+  if (result.missing) logger.error("some hidden chat messages' files are not in storage and may still open elsewhere; see docs/SECURITY.md");
+  return result;
 }
 
 /** Call after the write that hid the message or conversation has committed. Returns at once and never throws. */
 export function relocateHiddenFilesAsync(scope: NonNullable<HiddenFilesScope>): void {
   void (async () => {
-    // Batch after batch, until one is not full or moves nothing.
+    // Batch after batch, until one is not full or settles nothing.
     for (;;) {
-      const { moved, failed } = await relocateHiddenFiles(scope);
-      if (moved === 0 || moved + failed < BATCH) return;
+      const { moved, failed, missing } = await relocateHiddenFiles(scope);
+      if (moved + missing === 0 || moved + missing + failed < BATCH) return;
     }
   })().catch((err: unknown) => {
     logger.error("looking for hidden chat messages' files failed; the next run tries again");

@@ -158,7 +158,7 @@ export function createApp() {
     return c.json(result);
   });
 
-  // Move the files of deleted and removed chat messages that are still at their old address: a move that failed, or
+  // Move the files of hidden chat messages (deleted, removed, or in a deleted chat or space) that are still at their old address: a move that failed, or
   // was cut short by a restart (lib/chat-files.ts, scripts/relocate-chat-files.mjs).
   app.post("/internal/cron/relocate-chat-files", async (c) => {
     const blocked = cronGuard(c); if (blocked) return blocked;

@@ -194,16 +194,23 @@ How Agora is *designed* to be secure — useful context for both operators and r
   of a space's chat are shown to its moderators and project admins; those of a direct or group message in no
   API view, only in the database. Editing a message overwrites its words, with no history, but a report filed before the edit keeps the old ones.
 - **A hidden chat message's files move to an address nobody is told.** The bucket is public-read, so an address is a
-  file's only lock. When a message is deleted, removed by a moderator, or goes with its chat, every stored object of it
-  moves to a key of 256 random bits (`apps/api/src/lib/chat-files.ts`, `0076`). `loadMessageFiles` serves no file of
+  file's only lock. When a message is deleted, removed by a moderator, or goes with its chat or its space, every stored
+  object of it moves to a key of 256 random bits (`apps/api/src/lib/chat-files.ts`, `0076`, `0077`). `loadMessageFiles` serves no file of
   such a message to anyone, project admins and the report view included, from the moment it is hidden; keys are never
   logged, and the store requests are left out of traces. The move runs after the delete has answered. What fails, or a
   restart cuts short, is finished by `POST /internal/cron/relocate-chat-files`, every 5 minutes in `apps/api/crontab`:
   **if you don't run the bundled `cron` service, schedule it or `apps/api/scripts/relocate-chat-files.mjs` yourself.**
-  Limits: a CDN, a browser or a reader may hold a copy; a store with object versioning keeps the old version; a file
-  also attached to a post, comment, space or event stays, because it is shown there; deleting a **space** hides its
-  chat but moves nothing. If the API logs that a file was not in storage, look whether it is in a store you no longer
-  configure: it is not moved there.
+  Limits: a CDN, a browser or a reader may hold a copy; a store with object versioning keeps the old version. A file
+  moves whatever else its row is attached to, and is gone from there too: otherwise attaching it to a post would keep
+  it in place. An upload for a chat message can't name anything else (`400 storage/one-attachment`).
+  **If the API logs that files are not in storage**, they were at neither their old key nor their new one. They are not
+  marked as moved and not tried again; `files.relocation_missing_at` is set, `original_path` and `relocation` keep the
+  addresses. Look whether they are in a store you no longer configure, where the old address may still open. To try
+  again: `update files set relocation_missing_at = null where relocation_missing_at is not null`.
+- **No storage key has text from a client in it.** An upload keeps its extension only if it is on a fixed list, image
+  variants are numbered, and `uploadBytes` refuses any key with other characters. In a URL a `?`, `#` or `/../` means
+  something else than in a key, so on Supabase such an object was stored elsewhere than its row said. Older rows may
+  have such keys; the move above works out where the object really is (`storedKey`), and touches only the row's own.
 - **A deleted standard chat is closed to everyone, not erased.** `DELETE /chat/conversations/:id` (the creator of a
   direct or group chat, or a space's owner or admin) sets `conversations.deleted_at` (`0075`) and keeps every row and
   file (at a new address). Every path then answers as for a conversation that does not exist, to project admins too: the access rule

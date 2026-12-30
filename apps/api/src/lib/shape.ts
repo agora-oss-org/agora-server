@@ -106,7 +106,8 @@ export function shapeEntity(
 
 /**
  * Batch-load the file associations (uploaded images/files) for a set of entities.
- * Returns a Map keyed by entityId; entities with no files are absent from the map.
+ * Returns a Map keyed by entityId; entities with no files are absent from the map. A file that was also a chat message's
+ * is gone from here once that message was hidden: it is at an address nobody may learn (lib/chat-files.ts).
  */
 export async function loadEntityFiles(
   projectId: string,
@@ -118,7 +119,7 @@ export async function loadEntityFiles(
   const rows = await getDb()
     .select()
     .from(files)
-    .where(and(eq(files.projectId, projectId), inArray(files.entityId, ids)));
+    .where(and(eq(files.projectId, projectId), inArray(files.entityId, ids), isNull(files.relocatedAt)));
   for (const r of rows.sort((a, b) => (a.position ?? 0) - (b.position ?? 0))) {
     if (!r.entityId) continue;
     const arr = map.get(r.entityId) ?? [];
@@ -646,7 +647,7 @@ export function shapeChatMessage(
  * Batch-load the file associations (uploaded images/files) for a set of chat messages.
  * Returns a Map keyed by chatMessageId; messages with no files are absent from the map.
  *
- * A deleted or removed message, or one in a deleted chat, has none, for any viewer and in the report view: its files
+ * A deleted or removed message, or one in the chat of a deleted space or a deleted chat, has none, for any viewer and in the report view: its files
  * are moving to an address nobody may learn (lib/chat-files.ts). Decided in the query that reads the address, so a
  * message hidden a moment ago can't slip through.
  */
@@ -674,7 +675,7 @@ export async function loadMessageFiles(
 
 /**
  * Batch-load the file associations for a set of spaces. Returns a Map keyed by spaceId;
- * spaces with no files are absent from the map.
+ * spaces with no files are absent from the map. A file that moved away with a chat message is left out, as above.
  */
 export async function loadSpaceFiles(
   projectId: string,
@@ -686,7 +687,7 @@ export async function loadSpaceFiles(
   const rows = await getDb()
     .select()
     .from(files)
-    .where(and(eq(files.projectId, projectId), inArray(files.spaceId, ids)));
+    .where(and(eq(files.projectId, projectId), inArray(files.spaceId, ids), isNull(files.relocatedAt)));
   for (const r of rows.sort((a, b) => (a.position ?? 0) - (b.position ?? 0))) {
     if (!r.spaceId) continue;
     const arr = map.get(r.spaceId) ?? [];

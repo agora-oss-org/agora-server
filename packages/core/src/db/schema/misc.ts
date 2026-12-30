@@ -66,9 +66,11 @@ export const files = pgTable("files", {
   metadata: jsonb("metadata").notNull().default(sql`'{}'::jsonb`),
   image: jsonb("image"),
   // Set only for the files of a hidden chat message (apps/api/src/lib/chat-files.ts): the move to a new address that
-  // is under way, old key -> new key, and when it was done. Never served.
+  // is under way, old key -> new key, when it was done, and when the store turned out to have the file at neither (it
+  // is then left alone until this is cleared). Never served.
   relocation: jsonb("relocation"),
   relocatedAt: timestamp("relocated_at", { withTimezone: true }),
+  relocationMissingAt: timestamp("relocation_missing_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 }, (t) => [
@@ -76,7 +78,8 @@ export const files = pgTable("files", {
   index("files_comment_idx").on(t.commentId),
   index("files_chat_idx").on(t.chatMessageId),
   index("files_event_idx").on(t.eventId),
-  index("files_chat_unmoved_idx").on(t.updatedAt).where(sql`${t.chatMessageId} is not null and ${t.relocatedAt} is null`),
+  index("files_chat_unmoved_idx").on(t.chatMessageId)
+    .where(sql`${t.chatMessageId} is not null and ${t.relocatedAt} is null and ${t.relocationMissingAt} is null`),
 ]);
 
 export const appNotifications = pgTable("app_notifications", {

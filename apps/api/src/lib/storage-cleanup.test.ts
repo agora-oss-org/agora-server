@@ -58,6 +58,19 @@ describe("fileObjectKeys", () => {
     ).toEqual([`${PROJECT}/files/y.bin`]);
   });
 
+  it("finds the original of a file that moved with its hidden chat message, whatever the store's base", () => {
+    const [to, small] = ["a", "b"].map((c) => `withheld/${c.repeat(64)}`) as [string, string];
+    for (const base of ["https://api.example.org/media/", "https://x.test/storage/v1/object/public/agora/", ""]) {
+      expect(fileObjectKeys({ projectId: PROJECT, originalPath: `${base}${to}`, image: { variants: { small: { path: small } } } })).toEqual([to, small]);
+    }
+    expect(fileObjectKeys({ projectId: PROJECT, originalPath: "https://x.test/withheld/short", image: null })).toEqual([]);
+  });
+
+  it("includes both ends of a move under way", () => {
+    const [from, to] = [`${PROJECT}/files/x.txt`, `withheld/${"c".repeat(64)}`];
+    expect(fileObjectKeys({ projectId: PROJECT, originalPath: from, image: null, relocation: { [from]: to } })).toEqual([from, to]);
+  });
+
   it("dedups when a variant path equals the original key", () => {
     const key = `${PROJECT}/images/${FILE_ID}/original.png`;
     const row = { projectId: PROJECT, originalPath: key, image: { variants: { small: { path: key } } } };

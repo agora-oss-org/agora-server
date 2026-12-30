@@ -7,7 +7,7 @@ import { Errors } from "../http/errors.js";
 import { requireAuth } from "../middleware/auth.js";
 import { getDb } from "../db/index.js";
 import { chatMessages, files } from "../db/schema/index.js";
-import { uploadBytes, inferFileType, assertUploadSize } from "../lib/storage.js";
+import { uploadBytes, inferFileType, assertUploadSize, storedExtension } from "../lib/storage.js";
 import { relocateHiddenFilesAsync } from "../lib/chat-files.js";
 import { findConversationAccess } from "../lib/conversation-access.js";
 import { shapeFile } from "../lib/shape.js";
@@ -40,6 +40,10 @@ async function readUpload(c: any) {
   const file = body["file"];
   if (!file || typeof file === "string") throw Errors.badRequest("storage/no-file", "Expected a multipart 'file' field", "file");
   assertUploadSize(file as File);
+  // A row is one stored object, and a message's file moves away when the message is hidden (lib/chat-files.ts).
+  if (body["chatMessageId"] && (body["entityId"] || body["commentId"] || body["spaceId"])) {
+    throw Errors.badRequest("storage/one-attachment", "A file attached to a chat message can't be attached to anything else", "chatMessageId");
+  }
   if (body["chatMessageId"]) await assertCanAttachToMessage(c, String(body["chatMessageId"]));
   return {
     file: file as File,
@@ -59,8 +63,7 @@ export const storageRoutes = new Hono<{ Variables: Variables }>()
     const { file, assoc } = await readUpload(c);
     const bytes = new Uint8Array(await file.arrayBuffer());
     const fileId = randomUUID();
-    const ext = file.name.includes(".") ? "." + file.name.split(".").pop() : "";
-    const path = `${projectId}/files/${fileId}${ext}`;
+    const path = `${projectId}/files/${fileId}${storedExtension(file.name)}`;
     const url = await uploadBytes(path, bytes, file.type || "application/octet-stream");
     const [row] = await getDb().insert(files).values({
       id: fileId, projectId, userId: c.var.auth!.userId,

@@ -6,7 +6,7 @@ import sharp from "sharp";
 import { getDb } from "../db/index.js";
 import { files } from "../db/schema/index.js";
 import { Errors } from "../http/errors.js";
-import { uploadBytes, inferFileType, assertUploadSize } from "./storage.js";
+import { uploadBytes, inferFileType, assertUploadSize, storedExtension } from "./storage.js";
 import { parseImageOptions, computeVariants, resolveOutput, variantPath } from "./image-variants.js";
 
 // Reject decompression-bomb / OOM-inducing images (sharp also enforces this via limitInputPixels).
@@ -66,16 +66,18 @@ export async function storeImageFromUpload(args: {
       pipeline = pipeline.resize({ width: spec.width, height: spec.height, fit: (spec.fit as any) ?? "cover", withoutEnlargement: noEnlarge });
     }
     const { data, info } = await out.apply(pipeline).toBuffer({ resolveWithObject: true });
-    const publicPath = await uploadBytes(variantPath(projectId, opts.pathParts, fileId, name, out.ext), new Uint8Array(data), out.mime);
-    return { path: variantPath(projectId, opts.pathParts, fileId, name, out.ext), publicPath, width: info.width, height: info.height, size: info.size, format: out.format };
+    const path = variantPath(projectId, opts.pathParts, fileId, name, out.ext);
+    const publicPath = await uploadBytes(path, new Uint8Array(data), out.mime);
+    return { path, publicPath, width: info.width, height: info.height, size: info.size, format: out.format };
   };
 
   const original = await make("original");
   const variants: Record<string, unknown> = {};
-  for (const s of specs) {
+  for (const [i, s] of specs.entries()) {
     // Skip width-only variants larger than the source (legacy behavior); explicit dims are honored.
     if (s.width && !s.height && meta.width && s.width > meta.width) continue;
-    variants[s.name] = await make(s.name, s);
+    // The client's name for it stays in the answer only; in the store it is a number.
+    variants[s.name] = await make(`v${i + 1}`, s);
   }
 
   const image = {
@@ -116,8 +118,7 @@ export async function storeFileFromUpload(args: {
   assertUploadSize(file);
   const bytes = new Uint8Array(await file.arrayBuffer());
   const fileId = randomUUID();
-  const ext = file.name.includes(".") ? "." + file.name.split(".").pop() : "";
-  const url = await uploadBytes(`${projectId}/files/${fileId}${ext}`, bytes, file.type || "application/octet-stream");
+  const url = await uploadBytes(`${projectId}/files/${fileId}${storedExtension(file.name)}`, bytes, file.type || "application/octet-stream");
   const [row] = await getDb().insert(files).values({
     id: fileId, projectId, userId,
     type: inferFileType(file.type), originalPath: url, originalSize: bytes.length,

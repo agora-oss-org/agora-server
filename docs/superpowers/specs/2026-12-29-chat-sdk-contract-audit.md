@@ -327,8 +327,9 @@ take its place. With it, a send whose conversation was deleted meanwhile announc
 embeddings and queued text itself.
 
 Decided by the owner on 2026-12-30 and done: the files of a deleted or removed message, and of a deleted chat, move to a
-new address that nobody is told (migration `0076`, `apps/api/src/lib/chat-files.ts`). No view shows them any more, the
-report view included. Neither store's move has run against a real bucket.
+new address that nobody is told (migrations `0076`, `0077`, `apps/api/src/lib/chat-files.ts`). No view shows them any more, the
+report view included. The chat of a deleted space is treated the same, and a file attached to something else as well
+moves too; new uploads can't be attached to both. Neither store's move has run against a real bucket.
 
 ### Not fixed here
 
@@ -337,7 +338,6 @@ report view included. Neither store's move has run against a real bucket.
 - **An edit keeps no history.** Editing the words away before anyone reports leaves nothing to review.
 - **A moderator can't see the files of a deleted or removed message**, not even that there were any. Showing them needs
   a way to serve a file without giving its address away.
-- **Deleting a space leaves its chat's files at their address.** The chat is hidden, but it was not in the decision.
 - **Reports on direct and group messages have no moderator view.** The report stores the words, no screen or route
   shows them. Who may read a private chat's words is a policy question.
 - **Report snapshots have no retention limit** and outlive the message and the author's account.
@@ -389,6 +389,8 @@ report view included. Neither store's move has run against a real bucket.
 - **23. Millisecond cursors can skip a message** that shares its millisecond with another at a page edge. Rare.
 - **25. `postingPermission`, `avatarFileId` and a group's `metadata` are dropped.** In a space's chat the posting rule is
   the space's now, so what is left concerns groups.
+- **A hard delete on Supabase can miss an old file with a `?` or `#` in its name** (`lib/storage-cleanup.ts` removes the key
+  as recorded). New uploads have no such names.
 - **Storage routes take any `entityId`, `commentId` or `spaceId` unchecked**, so a file can be attached to someone else's
   post. Only `chatMessageId` is checked. Outside chat, but the same hole.
 - **The SDK's handle hooks for entity and comment reports answer success and do nothing.** They send the report's id

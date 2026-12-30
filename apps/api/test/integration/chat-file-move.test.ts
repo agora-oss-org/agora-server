@@ -1,19 +1,25 @@
-// Integration: when a chat message is deleted, removed or goes with its chat, its stored files move to an address
+// Integration: when a chat message is deleted, removed or goes with its chat or space, its stored files move to an address
 // nobody is told. Real HTTP + socket.io server for the events; the object store is a map in memory.
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { serve } from "@hono/node-server";
 import sharp from "sharp";
 import { io as connectClient, type Socket } from "socket.io-client";
+import { fakeSupabaseStorage } from "../../src/lib/storage/supabase-fake.js";
+import { SupabaseStorageProvider } from "../../src/lib/storage/supabase.js";
 import { createApp } from "../../src/app.js";
 import { attachRealtime } from "../../src/realtime/socket.js";
 import { getDb } from "../../src/db/index.js";
-import { chatMessages, files } from "../../src/db/schema/index.js";
+import { chatMessages, conversations, files } from "../../src/db/schema/index.js";
 import { relocateHiddenFiles } from "../../src/lib/chat-files.js";
 import { env } from "../../src/lib/env.js";
 import { logger } from "../../src/lib/logger.js";
 import { setStorageForTest } from "../../src/lib/storage/index.js";
 import { api, base, createProject, createUser, deleteProject, signToken } from "./helpers.js";
+
+// Only the provider of the odd-names test uses it; the others inject a store of their own.
+let supabase: ReturnType<typeof fakeSupabaseStorage>;
+vi.mock("../../src/lib/supabase.js", () => ({ getSupabase: () => supabase.client, getSupabaseAnon: () => supabase.client }));
 
 type TestUser = { id: string; token: string };
 const app = createApp();
@@ -42,7 +48,7 @@ function fakeStore() {
       running -= 1;
       if (store.failing(from)) throw new Error(`refused ${from} ${to}`);
       const type = store.objects.get(from);
-      if (type === undefined) return false;
+      if (type === undefined) return store.objects.has(to);
       store.objects.set(to, type);
       store.objects.delete(from);
       return true;
@@ -119,9 +125,10 @@ const ways: [string, (s: Scene, id: string) => Promise<{ status: number }>][] = 
     return api("POST", `${B}/steward/cases/${opened.body.id}/escalate`, { token: steward, body: {} });
   }],
   ["in a deleted chat", (s) => api("DELETE", C(s.convo), { token: s.owner.token })],
+  ["in the chat of a deleted space", (s) => api("DELETE", `${B}/spaces/${s.spaceId}`, { token: s.owner.token })],
 ];
 
-describe.each(ways)("a message %s", (_how, hide) => {
+describe.each(ways)("a message %s", (how, hide) => {
   it("has its files moved, original and variants, and neither address is served", async () => {
     const store = fakeStore();
     const s = await scene();
@@ -167,8 +174,11 @@ describe.each(ways)("a message %s", (_how, hide) => {
         `/reports/moderated`, `/reports/moderated?spaceId=${s.spaceId}`, `/reports/pending`, `/reports/resolved`,
       ]) seen.push((await api("GET", `${B}${path}`, { token })).body);
     }
-    const list = (await api("GET", `${B}/reports/moderated?spaceId=${s.spaceId}`, { token: s.owner.token })).body.data;
-    expect(list[0].target).toMatchObject({ id, content: "look" }); // still reviewable, without its files
+    // Still reviewable, without its files; a deleted space has no moderators to ask it.
+    if (how !== "in the chat of a deleted space") {
+      const list = (await api("GET", `${B}/reports/moderated?spaceId=${s.spaceId}`, { token: s.owner.token })).body.data;
+      expect(list[0].target).toMatchObject({ id, content: "look" });
+    }
     const all = JSON.stringify(seen);
     for (const a of [...addresses(before), ...oldKeys, ...now, ...newKeys]) expect(all).not.toContain(a);
   });
@@ -181,7 +191,7 @@ describe("moving the files of a hidden message", () => {
     const id = (await sendFiles(s.author, s.convo, [await picture(), text()])).body.id as string;
     const before = await filesOf(id);
     const keys = [...store.objects.keys()];
-    const stuck = keys.find((k) => k.includes("small"))!;
+    const stuck = keys.find((k) => k.endsWith("/v2.webp") || k.endsWith("/v2.png"))!;
     store.failing = (from) => from === stuck;
     const lines: unknown[][] = [];
     for (const level of ["debug", "warn", "error"] as const) vi.spyOn(logger, level).mockImplementation(((...a: unknown[]) => { lines.push([level, ...a]); }) as never);
@@ -214,23 +224,135 @@ describe("moving the files of a hidden message", () => {
     expect(store.objects.has(stuck)).toBe(false);
 
     const attempts = new Map(store.moves);
-    expect(await relocateHiddenFiles({ projectId, messageId: id })).toEqual({ moved: 0, failed: 0 });
+    expect(await relocateHiddenFiles({ projectId, messageId: id })).toEqual({ moved: 0, failed: 0, missing: 0 });
     expect(await filesOf(id)).toEqual(after);
     expect(store.moves).toEqual(attempts);
     expect(JSON.stringify(lines)).not.toMatch(new RegExp(`media\\.test|withheld/|${projectId}/(files|images)|${before.map((r) => r.id).join("|")}`));
     expect(JSON.stringify(lines)).not.toContain("not in storage"); // what the first run moved is no surprise
   });
 
-  it("says so when the store never had the file, and does not try for ever", async () => {
+  it("keeps the old address, says so once and does not try for ever, when the store has the file at neither key", async () => {
     const store = fakeStore();
     const s = await scene();
-    const id = (await sendFiles(s.author, s.convo, [text()])).body.id as string;
-    store.objects.clear();
-    const warn = vi.spyOn(logger, "warn");
+    const id = (await sendFiles(s.author, s.convo, [await picture()])).body.id as string;
+    const [before] = await filesOf(id);
+    const kept = new Map(store.objects);
+    const lost = [...store.objects.keys()].find((k) => k.includes("/v1."))!;
+    store.objects.delete(lost); // one variant is not there; the rest is
+    const lines: unknown[][] = [];
+    for (const level of ["debug", "warn", "error"] as const) vi.spyOn(logger, level).mockImplementation(((...a: unknown[]) => { lines.push([level, ...a]); }) as never);
     await api("DELETE", `${C(s.convo)}/messages/${id}`, { token: s.author.token });
-    await allMoved(id, 1);
-    expect(warn.mock.calls.map((c) => c[0])).toContain("a hidden chat message's file was not in storage");
-    expect(await relocateHiddenFiles({ projectId, messageId: id })).toEqual({ moved: 0, failed: 0 });
+    await vi.waitFor(async () => expect((await filesOf(id))[0]!.relocationMissingAt).toBeInstanceOf(Date));
+    const [row] = await filesOf(id);
+    expect(row).toMatchObject({ relocatedAt: null, originalPath: before!.originalPath, image: before!.image });
+    expect(Object.keys(row!.relocation as object).sort()).toEqual([...kept.keys()].sort()); // where to look, by old key
+    for (const k of store.objects.keys()) expect(k).toMatch(/^withheld\//); // what was there moved all the same
+    await vi.waitFor(() => expect(lines.filter((l) => l[0] === "error").map((l) => l[1])).toEqual([expect.stringContaining("not in storage")]));
+    expect(JSON.stringify(lines)).not.toMatch(/media\.test|withheld\//);
+
+    const attempts = new Map(store.moves);
+    expect(await relocateHiddenFiles({ projectId, messageId: id })).toEqual({ moved: 0, failed: 0, missing: 0 });
+    expect(store.moves).toEqual(attempts);
+    expect(JSON.stringify((await api("GET", `${C(s.convo)}/messages`, { token: admin })).body)).not.toContain("media.test");
+
+    // Found again (the right store configured, say): clearing the mark finishes the same move.
+    store.objects.set(lost, "image/webp");
+    await getDb().update(files).set({ relocationMissingAt: null }).where(eq(files.id, row!.id));
+    expect(await relocateHiddenFiles({ projectId, messageId: id })).toEqual({ moved: 1, failed: 0, missing: 0 });
+    expect((await filesOf(id))[0]).toMatchObject({ relocation: null, relocationMissingAt: null, relocatedAt: expect.any(Date) });
+    expect(store.objects.size).toBe(kept.size);
+  });
+
+  it("marks a file whose address names no key of the project", async () => {
+    fakeStore();
+    const s = await scene();
+    const id = (await api("POST", `${C(s.convo)}/messages`, { token: s.author.token, body: { content: "x" } })).body.id as string;
+    await getDb().insert(files).values({ projectId, userId: s.author.id, chatMessageId: id, type: "document", originalPath: "https://elsewhere.test/f.txt" });
+    await api("DELETE", `${C(s.convo)}/messages/${id}`, { token: s.author.token });
+    await vi.waitFor(async () => expect((await filesOf(id))[0]).toMatchObject({ relocationMissingAt: expect.any(Date), relocation: null, relocatedAt: null }));
+  });
+
+  it("on Supabase, reaches files whose names meant something in a URL: new ones have none, old ones are found", async () => {
+    supabase = fakeSupabaseStorage();
+    const provider = new SupabaseStorageProvider();
+    setStorageForTest(provider);
+    const s = await scene();
+    const names = ["notes v1.2 #3", "x.txt?y", "a.b/../../c", "plain.TXT"];
+    const id = (await sendFiles(s.author, s.convo, names.map((n) => text(n)))).body.id as string;
+    expect([...supabase.objects.keys()].map((k) => k.replace(/^.*\/files\/[0-9a-f-]{36}/, "")).sort()).toEqual(["", "", "", ".txt"]);
+
+    // As they were stored before: the client's own text in the key and the address.
+    const old = async (rest: string, variants: string[] = []) => {
+      const fileId = crypto.randomUUID();
+      const put = async (key: string) => ({ path: key, publicPath: await provider.put(key, new Uint8Array([1]), "text/plain") });
+      const folder = variants.length ? "images" : "files";
+      const { publicPath } = await put(`${projectId}/${folder}/${fileId}${rest}`);
+      const made: Record<string, object> = {};
+      for (const v of variants) made[v] = await put(`${projectId}/${folder}/${fileId}/${v}.webp`);
+      await getDb().insert(files).values({ id: fileId, projectId, userId: s.author.id, chatMessageId: id, type: "document", originalPath: publicPath, image: variants.length ? { variants: made } : null });
+      return [publicPath, ...Object.values(made).map((m: any) => m.publicPath)] as string[];
+    };
+    await old(".a%20b"); // stored as "a b", so its own address never opened it
+    const open = [...await old(".2 #3"), ...await old(".txt?y"), ...await old("/original.webp", ["s?1", "s?2", "m#", "up/../side"])];
+    for (const address of open) expect(supabase.opens(address)).toBe(true);
+    const n = supabase.objects.size;
+
+    expect((await api("DELETE", `${C(s.convo)}/messages/${id}`, { token: s.author.token })).status).toBe(200);
+    const rows = await allMoved(id, 8);
+    for (const address of open) expect(supabase.opens(address)).toBe(false);
+    expect(supabase.objects.size).toBe(n);
+    for (const k of supabase.objects.keys()) expect(k).toMatch(/^withheld\/[0-9a-f]{64}$/);
+    for (const r of rows) expect(supabase.opens(r.originalPath)).toBe(true); // the row knows where it is
+  });
+
+  it("never moves another file's object, which an old variant name could lead to", async () => {
+    supabase = fakeSupabaseStorage();
+    const provider = new SupabaseStorageProvider();
+    setStorageForTest(provider);
+    const s = await scene();
+    const id = (await api("POST", `${C(s.convo)}/messages`, { token: s.author.token, body: { content: "x" } })).body.id as string;
+    const [victim, fileId] = [`${projectId}/images/${crypto.randomUUID()}/original.webp`, crypto.randomUUID()];
+    await provider.put(victim, new Uint8Array([1]), "image/webp");
+    const own = `${projectId}/images/${fileId}/original.webp`;
+    const originalPath = await provider.put(own, new Uint8Array([1]), "image/webp");
+    await getDb().insert(files).values({ id: fileId, projectId, userId: s.author.id, chatMessageId: id, type: "image", originalPath,
+      image: { variants: { v: { path: `${projectId}/images/${fileId}/../${victim.split("/images/")[1]}` } } } });
+    await api("DELETE", `${C(s.convo)}/messages/${id}`, { token: s.author.token });
+    await vi.waitFor(async () => expect((await filesOf(id))[0]!.relocationMissingAt).toBeInstanceOf(Date));
+    expect(supabase.objects.has(victim)).toBe(true);
+    expect(supabase.objects.has(own)).toBe(false);
+  });
+
+  it("gives up on a store that never answers, and starts nothing more once a run is over its time", async () => {
+    fakeStore();
+    const s = await scene();
+    const id = (await sendFiles(s.author, s.convo, Array.from({ length: 6 }, () => text()))).body.id as string;
+    await getDb().update(chatMessages).set({ userDeletedAt: new Date() }).where(eq(chatMessages.id, id));
+    const signals: (AbortSignal | undefined)[] = [];
+    setStorageForTest({ put: async () => "", publicUrl: (k) => `https://media.test/${k}`, remove: async () => {}, move: (_f, _t, signal) => { signals.push(signal); return new Promise(() => {}); } });
+    const scope = { projectId, messageId: id };
+    expect(await relocateHiddenFiles(scope, 100, { fileMs: 50 })).toEqual({ moved: 0, failed: 6, missing: 0 });
+    expect(signals.map((x) => x?.aborted)).toEqual(Array(6).fill(true));
+    expect(await relocateHiddenFiles(scope, 100, { fileMs: 50, runMs: 20 })).toEqual({ moved: 0, failed: 4, missing: 0 });
+    expect((await filesOf(id)).every((r) => !r.relocatedAt && !r.relocationMissingAt)).toBe(true); // all still to do
+  });
+
+  it("looks from what is hidden, not through every file in a chat", async () => {
+    fakeStore();
+    const s = await scene();
+    await sendFiles(s.author, s.convo, [text()]);
+    const seen: { sql: string; params: unknown[] }[] = [];
+    const client = (getDb() as any).session.client;
+    const unsafe = client.unsafe.bind(client);
+    vi.spyOn(client, "unsafe").mockImplementation(((q: string, params: unknown[], ...rest: unknown[]) => { seen.push({ sql: q, params }); return unsafe(q, params, ...rest); }) as never);
+    await relocateHiddenFiles();
+    vi.restoreAllMocks();
+    const query = seen.find((q) => q.sql.includes("union"))!;
+    const plan = await getDb().transaction(async (tx) => {
+      await tx.execute("set local enable_seqscan = off");
+      return JSON.stringify(await (tx as any).session.client.unsafe(`explain ${query.sql}`, query.params));
+    });
+    for (const index of ["chat_messages_hidden_idx", "conversations_deleted_idx", "spaces_deleted_idx", "files_chat_unmoved_idx"]) expect(plan).toContain(index);
   });
 
   it("twice at once, ends with one address", async () => {
@@ -291,7 +413,7 @@ describe("moving the files of a hidden message", () => {
     expect([...store.objects.keys()]).toEqual([expect.stringMatching(/^withheld\//)]);
   });
 
-  it("leaves everything else where it is: a live message's file, a post's, and one shown in both", async () => {
+  it("leaves a live message's file and a post's where they are, and takes one that was attached to both", async () => {
     const store = fakeStore();
     const s = await scene();
     const [kept, deleted] = [(await sendFiles(s.author, s.convo, [text()])).body.id, (await sendFiles(s.author, s.convo, [text()])).body.id] as [string, string];
@@ -302,14 +424,34 @@ describe("moving the files of a hidden message", () => {
     };
     await add("post.txt", { entityId: post });
     await add("both.txt", { entityId: post, chatMessageId: deleted });
-    const before = [...store.objects.keys()];
+    await add("space.txt", { spaceId: s.spaceId, chatMessageId: deleted });
+    const shown = async () => [
+      ...(await api("GET", `${B}/entities/${post}?include=files`, { token: s.member.token })).body.files,
+      ...(await api("GET", `${B}/spaces?include=files&limit=100`, { token: s.member.token })).body.data.find((x: any) => x.id === s.spaceId).files ?? [],
+    ].map((f: any) => f.originalPath.replace(`https://media.test/${projectId}/files/`, "")).sort();
+    expect(await shown()).toEqual(["both.txt", "post.txt", "space.txt"]);
     await api("DELETE", `${C(s.convo)}/messages/${deleted}`, { token: s.author.token });
-    await vi.waitFor(async () => expect((await filesOf(deleted)).filter((r) => r.relocatedAt)).toHaveLength(1));
+    await allMoved(deleted, 3);
     await relocateHiddenFiles();
     expect((await filesOf(kept))[0]!.relocatedAt).toBeNull();
     expect((await api("GET", `${C(s.convo)}/messages`, { token: s.member.token })).body.messages.find((m: any) => m.id === kept).files).toHaveLength(1);
-    const shown = (await api("GET", `${B}/entities/${post}?include=files`, { token: s.member.token })).body.files.map((f: any) => f.originalPath).sort();
-    expect(shown).toEqual(["both", "post"].map((n) => `https://media.test/${projectId}/files/${n}.txt`));
-    expect(before.filter((k) => !store.objects.has(k))).toHaveLength(1); // the deleted message's own
+    expect(await shown()).toEqual(["post.txt"]); // one object: it is gone there too, and its new address is not told
+  });
+
+  it("a deleted space takes its own chat's files, not those of a group that carries its id", async () => {
+    const store = fakeStore();
+    const s = await scene();
+    const own = (await sendFiles(s.author, s.convo, [text()])).body.id as string;
+    const group = (await api("POST", `${B}/chat/conversations`, { token: s.author.token, body: { type: "group", name: "G" } })).body.id as string;
+    await getDb().update(conversations).set({ spaceId: s.spaceId }).where(eq(conversations.id, group));
+    const other = (await sendFiles(s.author, group, [text()])).body.id as string;
+    expect((await api("DELETE", `${B}/spaces/${s.spaceId}`, { token: s.owner.token })).status).toBe(200);
+    await allMoved(own, 1);
+    await relocateHiddenFiles();
+    expect((await filesOf(other))[0]!.relocatedAt).toBeNull();
+    expect([...store.objects.keys()].filter((k) => k.startsWith("withheld/"))).toHaveLength(1);
+    // Its uploader can't read the new address from the row either (the RLS policy asks this function).
+    const [rls] = await getDb().execute<{ own: boolean; other: boolean }>(sql`select private.is_hidden_chat_message(${own}::uuid) as own, private.is_hidden_chat_message(${other}::uuid) as other`);
+    expect(rls).toEqual({ own: true, other: false });
   });
 });

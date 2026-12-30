@@ -122,7 +122,7 @@ export async function lockLiveConversation(tx: Tx, projectId: string, conversati
   return !!row;
 }
 
-/** Soft-delete a space and end its chat: nobody has access to it any more. One transaction, because a
+/** Soft-delete a space and end its chat: nobody has access to it any more, and its files move to new addresses. One transaction, because a
  *  retry after a half-done delete is a 404 and would never reach the room. */
 export async function deleteSpaceAndCloseChat(projectId: string, spaceId: string): Promise<void> {
   const { conversationId, recipientIds } = await getDb().transaction(async (tx) => {
@@ -133,5 +133,7 @@ export async function deleteSpaceAndCloseChat(projectId: string, spaceId: string
     // Again after it: someone may have opened the chat for the first time in between.
     return { conversationId: await spaceConversationId(tx, projectId, spaceId), recipientIds };
   });
-  if (conversationId) announceConversationDeleted(projectId, conversationId, recipientIds);
+  if (!conversationId) return;
+  announceConversationDeleted(projectId, conversationId, recipientIds);
+  relocateHiddenFilesAsync({ projectId, conversationId });
 }

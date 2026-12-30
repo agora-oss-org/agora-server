@@ -6,7 +6,8 @@ import { SupabaseStorageProvider } from "./supabase.js";
 import { S3StorageProvider } from "./s3.js";
 
 const supabaseMove = vi.hoisted(() => vi.fn());
-vi.mock("../supabase.js", () => ({ getSupabase: () => ({ storage: { from: (bucket: string) => ({ move: (...a: string[]) => supabaseMove(bucket, ...a) }) } }) }));
+const supabaseExists = vi.hoisted(() => vi.fn());
+vi.mock("../supabase.js", () => ({ getSupabase: () => ({ storage: { from: (bucket: string) => ({ move: (...a: string[]) => supabaseMove(bucket, ...a), exists: (...a: string[]) => supabaseExists(bucket, ...a) }) } }) }));
 
 // Mock the AWS SDK so the S3 path needs no network. Records sent commands; `__onSend` lets a test
 // override send behavior (e.g. to simulate a bucket-already-exists race).
@@ -15,8 +16,8 @@ vi.mock("@aws-sdk/client-s3", () => {
   const __onSend = { fn: async (_cmd: unknown) => ({}) };
   class S3Client {
     constructor(public cfg: unknown) {}
-    async send(cmd: { __type: string; input: unknown }) {
-      __calls.push(cmd);
+    async send(cmd: { __type: string; input: unknown }, options?: unknown) {
+      __calls.push(Object.assign(cmd, { options }));
       return __onSend.fn(cmd);
     }
   }
@@ -44,11 +45,15 @@ vi.mock("@aws-sdk/client-s3", () => {
     __type = "DeleteObjects";
     constructor(public input: unknown) {}
   }
-  return { S3Client, PutObjectCommand, CreateBucketCommand, PutBucketPolicyCommand, CopyObjectCommand, DeleteObjectCommand, DeleteObjectsCommand, __calls, __onSend };
+  class HeadObjectCommand {
+    __type = "HeadObject";
+    constructor(public input: unknown) {}
+  }
+  return { S3Client, PutObjectCommand, CreateBucketCommand, PutBucketPolicyCommand, HeadObjectCommand, CopyObjectCommand, DeleteObjectCommand, DeleteObjectsCommand, __calls, __onSend };
 });
 
 const mock = awsS3 as unknown as {
-  __calls: { __type: string; input: Record<string, unknown> }[];
+  __calls: { __type: string; input: Record<string, unknown>; options?: { abortSignal?: AbortSignal } }[];
   __onSend: { fn: (cmd: { __type: string; input: unknown }) => Promise<unknown> };
 };
 
@@ -195,8 +200,9 @@ describe("S3StorageProvider", () => {
 
 describe("S3StorageProvider.move", () => {
   beforeEach(setS3Env);
-  const failOn = (type: string, name: string) => {
-    mock.__onSend.fn = async (cmd) => { if (cmd.__type === type) throw Object.assign(new Error("x"), { name }); return {}; };
+  const failOn = (...failures: [type: string, name: string][]) => {
+    const names = new Map(failures);
+    mock.__onSend.fn = async (cmd) => { const name = names.get(cmd.__type); if (name) throw Object.assign(new Error("x"), { name }); return {}; };
   };
 
   it("copies, then deletes the old object, with the copy source encoded", async () => {
@@ -207,26 +213,38 @@ describe("S3StorageProvider.move", () => {
     ]);
   });
 
-  it("answers false when the old object is not there, and deletes nothing", async () => {
-    failOn("CopyObject", "NoSuchKey");
+  it("says whether the new key has it when the old one doesn't, and deletes nothing", async () => {
+    failOn(["CopyObject", "NoSuchKey"]);
+    expect(await new S3StorageProvider().move("a", "b")).toBe(true); // an earlier attempt moved it
+    expect(mock.__calls.map((c) => c.__type)).toEqual(["CopyObject", "HeadObject"]);
+    expect(mock.__calls[1]!.input).toEqual({ Bucket: "agora", Key: "b" });
+    failOn(["CopyObject", "NoSuchKey"], ["HeadObject", "NotFound"]);
     expect(await new S3StorageProvider().move("a", "b")).toBe(false);
-    expect(mock.__calls.map((c) => c.__type)).toEqual(["CopyObject"]);
+    failOn(["CopyObject", "NoSuchKey"], ["HeadObject", "Forbidden"]); // not known is not "no"
+    await expect(new S3StorageProvider().move("a", "b")).rejects.toMatchObject({ name: "Forbidden" });
+    expect(mock.__calls.some((c) => c.__type === "DeleteObject")).toBe(false);
+  });
+
+  it("hands every request the signal to give up", async () => {
+    const { signal } = new AbortController();
+    await new S3StorageProvider().move("a", "b", signal);
+    expect(mock.__calls.map((c) => c.options?.abortSignal)).toEqual([signal, signal]);
   });
 
   it.each(["AccessDenied", "NoSuchBucket"])("throws %s from the copy and leaves the old object", async (name) => {
-    failOn("CopyObject", name);
+    failOn(["CopyObject", name]);
     await expect(new S3StorageProvider().move("a", "b")).rejects.toMatchObject({ name });
     expect(mock.__calls.map((c) => c.__type)).toEqual(["CopyObject"]);
   });
 
   it("throws when the old object could not be deleted", async () => {
-    failOn("DeleteObject", "AccessDenied");
+    failOn(["DeleteObject", "AccessDenied"]);
     await expect(new S3StorageProvider().move("a", "b")).rejects.toMatchObject({ name: "AccessDenied" });
   });
 });
 
 describe("SupabaseStorageProvider.move", () => {
-  beforeEach(() => { supabaseMove.mockReset(); });
+  beforeEach(() => { supabaseMove.mockReset(); supabaseExists.mockReset(); });
   const answer = (message?: string) => supabaseMove.mockResolvedValue({ data: null, error: message ? new Error(message) : null });
 
   it("uses the store's own move", async () => {
@@ -235,9 +253,15 @@ describe("SupabaseStorageProvider.move", () => {
     expect(supabaseMove.mock.calls).toEqual([["agora", "a", "b"]]);
   });
 
-  it("answers false when the old object is not there, and throws anything else", async () => {
+  it("says whether the new key has it when the old one doesn't, and throws anything else", async () => {
     answer("Object not found");
-    expect(await new SupabaseStorageProvider().move("a", "b")).toBe(false);
+    for (const there of [true, false]) {
+      supabaseExists.mockResolvedValue({ data: there, error: there ? null : new Error("404") });
+      expect(await new SupabaseStorageProvider().move("a", "b")).toBe(there);
+    }
+    expect(supabaseExists.mock.calls).toEqual([["agora", "b"], ["agora", "b"]]);
+    supabaseExists.mockRejectedValue(new Error("503"));
+    await expect(new SupabaseStorageProvider().move("a", "b")).rejects.toThrow("503");
     for (const message of ["Bucket not found", "The resource already exists"]) {
       answer(message);
       await expect(new SupabaseStorageProvider().move("a", "b")).rejects.toThrow(message);

@@ -146,6 +146,17 @@ describe("storage uploads (integration, mocked Supabase Storage)", () => {
       expect(await filesOf(messageId)).toHaveLength(1);
     });
 
+    it("refuses one that is to be attached to something else as well", async () => {
+      const convo = (await api("POST", `${B}/chat/conversations`, { token: user.token, body: { type: "group", name: "G" } })).body.id;
+      const chatMessageId = (await api("POST", `${B}/chat/conversations/${convo}/messages`, { token: user.token, body: { content: "x" } })).body.id;
+      for (const other of ["entityId", "commentId", "spaceId"]) {
+        const file = new File(["x"], "f.txt", { type: "text/plain" });
+        const res = await postMultipart(`${B}${route}`, user.token, { file, chatMessageId, [other]: "11111111-1111-4111-8111-111111111111" });
+        expect([res.status, res.body.code]).toEqual([400, "storage/one-attachment"]);
+      }
+      expect(await filesOf(chatMessageId)).toEqual([]);
+    });
+
     it("refuses another project's message", async () => {
       const elsewhere = await createProject();
       try {
@@ -181,6 +192,18 @@ describe("storage uploads (integration, mocked Supabase Storage)", () => {
       const [row] = await getDb().select().from(files).where(eq(files.id, res.body.fileId));
       expect(row).toBeDefined();
       expect(row!.type).toBe("image");
+    });
+
+    it("names the stored variants itself; the client's names are in the answer only", async () => {
+      const png = await sharp({ create: { width: 64, height: 64, channels: 3, background: "red" } }).png().toBuffer();
+      const res = await postMultipart(`${B}/storage/images`, user.token, {
+        file: new File([png], "pic.png", { type: "image/png" }), mode: "original-aspect", format: "png",
+        sizes: JSON.stringify({ "a?b": 10, "../../x": 20, original: 30 }),
+      });
+      expect(res.status).toBe(201);
+      expect(Object.keys(res.body.variants).sort()).toEqual(["../../x", "a?b", "original"]);
+      const paths = [res.body.original, ...Object.values(res.body.variants)].map((v: any) => v.path.split(`/images/${res.body.fileId}/`)[1]);
+      expect(paths.sort()).toEqual(["original.png", "v1.png", "v2.png", "v3.png"]);
     });
 
     it("rejects a non-image (sharp can't read it) without persisting a row", async () => {

@@ -28,7 +28,7 @@
 # lazy-expiry hides expired blobs on read regardless, so a missed sweep only delays storage reclamation.
 */5 * * * * sh -c '[ -n "$SECURE_CHAT_URL" ] && curl -fsS -m 30 -X POST -H "X-Cron-Secret: $CRON_SECRET" "$SECURE_CHAT_URL/internal/cron/purge-restore-blobs" || true'
 
-# Every 5 minutes: move the stored files of deleted and removed chat messages, and of deleted chats, that are still at
+# Every 5 minutes: move the stored files of deleted and removed chat messages, and of deleted chats and spaces, that are still at
 # their old, public address. The API does it right after the delete; this finishes what failed or a restart cut short.
 */5 * * * * sh -c 'curl -fsS -m 280 -X POST -H "X-Cron-Secret: $CRON_SECRET" "$AGORA_URL/internal/cron/relocate-chat-files"'
 

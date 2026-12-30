@@ -9,6 +9,7 @@ import {
   CopyObjectCommand,
   DeleteObjectCommand,
   DeleteObjectsCommand,
+  HeadObjectCommand,
 } from "@aws-sdk/client-s3";
 import { env } from "../env.js";
 import { logger } from "../logger.js";
@@ -78,18 +79,29 @@ export class S3StorageProvider implements StorageProvider {
     return `${this.publicBase}/${key}`;
   }
 
-  async move(from: string, to: string): Promise<boolean> {
+  async move(from: string, to: string, abortSignal?: AbortSignal): Promise<boolean> {
     try {
       await this.client.send(new CopyObjectCommand({
         Bucket: this.bucket, Key: to, CopySource: `${this.bucket}/${from.split("/").map(encodeURIComponent).join("/")}`,
-      }));
+      }), { abortSignal });
     } catch (err) {
-      if ((err as { name?: string }).name === "NoSuchKey") return false;
-      throw err;
+      if ((err as { name?: string }).name !== "NoSuchKey") throw err;
+      return this.exists(to, abortSignal);
     }
     // Not remove(): the batch call answers success and lists what it could not delete in its body.
-    await this.client.send(new DeleteObjectCommand({ Bucket: this.bucket, Key: from }));
+    await this.client.send(new DeleteObjectCommand({ Bucket: this.bucket, Key: from }), { abortSignal });
     return true;
+  }
+
+  private async exists(key: string, abortSignal?: AbortSignal): Promise<boolean> {
+    try {
+      await this.client.send(new HeadObjectCommand({ Bucket: this.bucket, Key: key }), { abortSignal });
+      return true;
+    } catch (err) {
+      // A HEAD answer has no body, so the SDK names it by its status. Anything else (403, …) is not an answer.
+      if ((err as { name?: string }).name === "NotFound") return false;
+      throw err;
+    }
   }
 
   async remove(keys: string[]): Promise<void> {

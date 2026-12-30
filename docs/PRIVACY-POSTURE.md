@@ -140,12 +140,19 @@ holds:
   included) and the project admins, in `GET /reports/moderated`. For a direct or group message no API view
   shows the words, reported or not: only someone who can read the database can.
   **Its files leave their address.** Stored files are public to anyone who has the address, so when a message is
-  deleted, or removed by a moderator, or its whole chat is deleted, each file moves to a new, random address that
+  deleted, or removed by a moderator, or its whole chat or space is deleted, each file moves to a new, random address that
   no route or event ever tells anyone, moderators included; only someone who can read the database or the storage
-  finds it. This happens moments after the delete, not in the same instant, and is retried every few minutes if
-  storage fails. It can't reach a copy that exists already: a CDN or a browser cache may go on serving the old
-  address for a while, and whoever opened the file may have saved it. A file also attached to a post stays where it
-  is. Tell your members all this. Secure chat is not affected: there the server never had the words.
+  finds it. This happens moments after the delete, not in the same instant. Its limits:
+  - A move that fails, or that a restart cuts short, is tried again **only if the `cron` service, or a schedule of your
+    own, runs the sweep**. Without it the file stays at its old address.
+  - It can't reach a copy that exists already. A CDN or a browser cache may go on serving the old address for a while,
+    whoever opened the file may have saved it, and a storage bucket with **versioning** keeps the old version.
+  - A file the storage doesn't have, because it was lost or is in a storage service you no longer use, can't be moved.
+    In the second case its old address may still open. It is marked for the operator (`docs/SECURITY.md`).
+  - A file is one object. One that was also attached to a post, a comment, a space or an event moves all the same,
+    and **is gone from there too**. New uploads for a chat message can't be attached to anything else.
+
+  Tell your members all this. Secure chat is not affected: there the server never had the words.
 - **Deleting a whole standard chat hides it too, and erases nothing.** The creator of a direct or group chat may
   do it (`DELETE /chat/conversations/:id`), and a space's owner and admins for its chat. From then on it is open
   to nobody, project admins included, and answers as if it had never existed; no route brings it back. Its
@@ -153,7 +160,8 @@ holds:
   message, whatever `CONTENT_DELETE_MODE` says; the files move to a new address, as above. A message
   reported before the deletion can still be reviewed, without its files, by those named above; nobody can file a new report,
   so everything else in it is readable only in the database. Its search embeddings and queued text are removed.
-  A space, or the same two people, can start a new chat, which has nothing of the old one. Tell your members.
+  A space, or the same two people, can start a new chat, which has nothing of the old one. Deleting a **space** closes
+  its chat in the same way and moves the chat's files as well. Tell your members.
 - **What is not kept.** Editing a message overwrites its words; no history is kept, but a report filed before the
   edit keeps the old ones.
 

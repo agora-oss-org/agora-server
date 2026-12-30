@@ -65,7 +65,10 @@ async function expectCurrent(sql: ReturnType<typeof connect>) {
     pg_get_functiondef('private.is_hidden_chat_message(uuid)'::regprocedure) like '%c.deleted_at is not null%' as deleted_chat_files_hidden,
     pg_get_indexdef(to_regclass('public.conversations_space_unique')) like '%deleted_at IS NULL%' as deleted_chat_makes_room,
     to_regprocedure('private.is_deleted_chat_message(uuid)') is null as old_helper_gone,
-    to_regclass('public.files_chat_unmoved_idx') is not null as file_moves_recorded,
+    pg_get_indexdef(to_regclass('public.files_chat_unmoved_idx')) like '%(chat_message_id)%relocated_at IS NULL%relocation_missing_at IS NULL%' as file_moves_recorded,
+    pg_get_indexdef(to_regclass('public.chat_messages_hidden_idx')) like '%user_deleted_at IS NOT NULL%removed%' as hidden_messages_indexed,
+    (select count(*) from pg_class where relname in ('conversations_deleted_idx', 'spaces_deleted_idx') and relkind = 'i') = 2 as deleted_parents_indexed,
+    pg_get_functiondef('private.is_hidden_chat_message(uuid)'::regprocedure) like '%s.deleted_at is not null%' as deleted_space_files_hidden,
     not has_column_privilege('authenticated', 'public.reports', 'snapshot_content', 'select') as snapshot_private,
     not has_column_privilege('authenticated', 'public.conversation_members', 'muted_until', 'select') as mute_private`;
   expect(Object.entries(has!).filter(([, ok]) => ok !== true)).toEqual([]);

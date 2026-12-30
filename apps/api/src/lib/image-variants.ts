@@ -107,7 +107,7 @@ export function resolveOutput(o: ParsedImageOptions, sourceFormat: string | unde
   return { apply: (p) => p.webp({ quality }), ext: "webp", mime: "image/webp", format: "webp" }; // default/fallback
 }
 
-/** Storage path for a variant: <project>/<pathParts|images>/<fileId>/<name>.<ext> */
+/** Storage path for a variant: <project>/<pathParts|images>/<fileId>/<name>.<ext>. `name` must be the server's, never the client's. */
 export function variantPath(projectId: string, pathParts: string[] | undefined, fileId: string, name: string, ext: string): string {
   const folder = pathParts && pathParts.length ? pathParts.map((s) => String(s).replace(/[^A-Za-z0-9_-]/g, "")).filter(Boolean).join("/") : "images";
   return `${projectId}/${folder}/${fileId}/${name}.${ext}`;

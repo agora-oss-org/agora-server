@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { newFileKey, originalKey, relocatedImage } from "./chat-files.js";
+import { newFileKey, objectKey, originalKey, relocatedImage } from "./chat-files.js";
 
 const P = "11111111-1111-1111-1111-111111111111";
 const plain = { publicUrl: (k: string) => `https://media.test/${k}` }; // as lib/storage/s3.ts
@@ -29,6 +29,21 @@ describe("originalKey", () => {
   });
   it("is null when the address is not one of the project's", () => {
     expect(originalKey({ projectId: P, originalPath: "https://media.test/elsewhere.pdf" }, plain)).toBeNull();
+  });
+});
+
+describe("objectKey", () => {
+  const id = "3a23cf81-aae8-400d-8526-dc0b425839e6";
+  const as = (stored: string | null) => ({ storedKey: () => stored });
+  it("is what the store made of the recorded key, or the key itself", () => {
+    expect(objectKey({ id }, `${P}/files/${id}.txt?y`, as(`${P}/files/${id}.txt`))).toBe(`${P}/files/${id}.txt`);
+    expect(objectKey({ id }, `${P}/files/${id}.txt?y`, {})).toBe(`${P}/files/${id}.txt?y`);
+    expect(objectKey({ id }, "any/key", as("any/key"))).toBe("any/key");
+  });
+  it("is null when it would be another file's object, or can't be told", () => {
+    const key = `${P}/images/${id}/../other/original.webp`;
+    for (const stored of [`${P}/images/other/original.webp`, "secret", null]) expect(objectKey({ id }, key, as(stored))).toBeNull();
+    expect(objectKey({ id }, "no/id?x", as("no/id"))).toBeNull();
   });
 });
 

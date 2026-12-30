@@ -157,8 +157,10 @@ type(image|video|document|other), originalPath, originalSize, originalMimeType, 
 metadata(jsonb), image?(FileImage), createdAt, updatedAt`
 FileImage: `fileId, originalWidth, originalHeight, variants(Record), processingStatus, processingError?,
 format, quality, exifStripped, createdAt, updatedAt`
-The row also has `relocation` and `relocated_at` (migration `0076`), never served: where a hidden chat message's stored
-objects are moving, and when they had moved (`apps/api/src/lib/chat-files.ts`).
+The row also has `relocation`, `relocated_at` (migration `0076`) and `relocation_missing_at` (`0077`), never served: where a
+hidden chat message's stored objects are moving, when they had moved, and when the store turned out not to have them
+(`apps/api/src/lib/chat-files.ts`). A moved file is served nowhere, not even with a post it was also attached to. The keys
+of `variants` are the client's names; the stored objects are numbered (`v1`, `v2`, …).
 
 ## Mention
 Union: `{type:"user", id, foreignId?, username}` | `{type:"space", id, slug}`

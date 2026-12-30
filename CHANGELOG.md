@@ -16,7 +16,7 @@ For operators:
 - **Deploy the API first, then the admin app at once.** `GET /reports/moderated` changed meaning, and the list it
   used to answer is at `GET /reports/resolved`. An older admin app on the new API shows open reports as handled ones
   and can't act on a space's chat reports; the new admin app needs the new API.
-- **Run migrations `0068` to `0076` before starting the new API** (`node scripts/migrate.mjs`, as for every release).
+- **Run migrations `0068` to `0077` before starting the new API** (`node scripts/migrate.mjs`, as for every release).
   `0068` detaches duplicate chats of one space (nothing is deleted) and blocks message sends while it runs. `0071`
   stores with each existing chat report the message as it is at the upgrade; what it said before an earlier edit is
   not known.
@@ -64,13 +64,22 @@ For client authors:
   route, in search, over the socket and over RLS; nothing restores it. A report filed before the deletion can still
   be reviewed and handled, and no new one can be filed. Opening the space's chat, or a direct chat with the same
   person, starts a new, empty one. Chats deleted before the upgrade are not brought back.
-- **A deleted chat message's files leave their address** (migration `0076`). The bucket is public, so everyone who had
-  seen the file could still open it. When a message is deleted by its author or removed by a moderator, or its chat is
-  deleted, each file and every image variant now moves to a random address that no route or event gives anyone. So a
+- **A deleted chat message's files leave their address** (migrations `0076`, `0077`). The bucket is public, so everyone who had
+  seen the file could still open it. When a message is deleted by its author or removed by a moderator, or its chat or
+  space is deleted, each file and every image variant now moves to a random address that no route or event gives anyone. So a
   removed message has no `files` for project admins any more, and `GET /reports/moderated` shows a deleted or removed
   message without them. The delete does not wait for storage; a move that fails is retried by the new
   `POST /internal/cron/relocate-chat-files` (every 5 minutes in `apps/api/crontab`; also
-  `scripts/relocate-chat-files.mjs`). Posts and comments are not touched, nor is a file that is also attached to one.
+  `scripts/relocate-chat-files.mjs`). A file the store has at neither address is not counted as moved: the row keeps
+  its old address, is marked (`files.relocation_missing_at`) and the API logs an error (`docs/SECURITY.md`). The files of
+  posts and comments are not touched, but one that was attached to a chat message as well moves and is gone from there.
+- **An upload for a chat message can't be attached to anything else.** `POST /storage` and `/storage/images` refuse a
+  `chatMessageId` together with an `entityId`, `commentId` or `spaceId` (`400 storage/one-attachment`): it would have kept
+  the file in place when the message was removed.
+- **Stored files are named by the server alone.** A `?` or `#` in an upload's extension, or in the name of an image
+  variant, put the file on Supabase somewhere else than its row said, so it could not be moved or removed. An extension is
+  kept only when it is a common one, and variants are stored as `v1`, `v2`, …; the names you gave them are still the keys
+  of `variants` in the answer. Files already stored keep their address.
 - **A deleted chat message can be reported**, by someone who was in the chat before it was deleted, so posting
   and deleting is no way around a report. The reporter gets none of its words back.
 - **A deleted chat message can't be quoted, replied to, reacted to or given a file.** Existing quotes and
