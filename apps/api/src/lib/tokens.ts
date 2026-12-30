@@ -67,9 +67,10 @@ async function revokeFamily(familyId: string): Promise<void> {
 
 /**
  * Validate a refresh token and rotate it. Throws 401 on invalid/expired tokens, and on REUSE
- * (a spent/revoked token presented outside the grace window) revokes the entire family first.
+ * (a spent/revoked token presented outside the grace window) revokes the entire family first, then
+ * calls `onReuse` with the token owner's profile id so the caller can record it.
  */
-export async function rotateRefreshToken(projectId: string, raw: string): Promise<SessionTokens & { profileId: string }> {
+export async function rotateRefreshToken(projectId: string, raw: string, onReuse?: (profileId: string) => void): Promise<SessionTokens & { profileId: string }> {
   const [row] = await getDb()
     .select()
     .from(refreshTokens)
@@ -87,6 +88,7 @@ export async function rotateRefreshToken(projectId: string, raw: string): Promis
   if (row.revoked) {
     logger.warn({ projectId, profileId: row.profileId, familyId: row.familyId }, "auth: refresh token reuse detected — revoking family");
     await revokeFamily(row.familyId);
+    onReuse?.(row.profileId);
     throw Errors.unauthorized("auth/refresh-reused", "Refresh token reuse detected");
   }
   // Already rotated: allow once inside the grace window (racing tabs); else it's reuse.
@@ -98,6 +100,7 @@ export async function rotateRefreshToken(projectId: string, raw: string): Promis
     }
     logger.warn({ projectId, profileId: row.profileId, familyId: row.familyId }, "auth: rotated refresh token reused past grace — revoking family");
     await revokeFamily(row.familyId);
+    onReuse?.(row.profileId);
     throw Errors.unauthorized("auth/refresh-reused", "Refresh token reuse detected");
   }
   if (row.expiresAt.getTime() < now) {

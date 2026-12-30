@@ -4,6 +4,7 @@ import { Hono } from "hono";
 import { and, eq } from "drizzle-orm";
 import { importPKCS8, SignJWT } from "jose";
 import type { Provider } from "@supabase/supabase-js";
+import { recordSecurityEvent } from "@agora/core/lib/security-events";
 import type { Variables } from "../http/context.js";
 import { Errors } from "../http/errors.js";
 import { requireAuth } from "../middleware/auth.js";
@@ -106,6 +107,7 @@ export const miscRoutes = new Hono<{ Variables: Variables }>()
       }
       await recordIdentity(projectId, profile.id, state.provider, providerUid);
       const tokens = await mintSession(projectId, profile.id, profile.role);
+      recordSecurityEvent(c, { type: "oauth_login", outcome: "success", profileId: profile.id, detail: { provider: state.provider } });
       await getDb().update(profiles).set({ lastActive: new Date() }).where(eq(profiles.id, profile.id));
       const frag = `accessToken=${encodeURIComponent(tokens.accessToken)}&refreshToken=${encodeURIComponent(tokens.refreshToken)}`;
       return c.redirect(`${base}#${frag}`, 302);

@@ -5,7 +5,7 @@ import { runWithDb, type Db } from "../db/index.js";
 import { logger } from "./logger.js";
 import {
   buildSecurityEventRow, DETAIL_KEYS, recordSecurityEvent, SECURITY_EVENT_TYPES, writeSecurityEvent,
-  type SecurityDetail, type SecurityEventInput, type SecurityEventRow,
+  type SecurityDetail, type SecurityEventInput, type SecurityEventRow, type SecurityService,
 } from "./security-events.js";
 
 const PROJECT_ID = "11111111-1111-1111-1111-111111111111";
@@ -95,11 +95,13 @@ describe("writeSecurityEvent", () => {
 
 describe("recordSecurityEvent", () => {
   /** Drive one request through a handler that records `input`, inside `db`'s request scope. */
-  async function request(db: Db, input: SecurityEventInput, projectId: string | null = PROJECT_ID) {
+  async function request(
+    db: Db, input: SecurityEventInput, projectId: string | null = PROJECT_ID, service?: SecurityService,
+  ) {
     const app = new Hono<{ Variables: Variables }>();
     app.get("/", (c) => {
       if (projectId) c.set("projectId", projectId);
-      recordSecurityEvent(c, input);
+      recordSecurityEvent(c, input, service);
       return c.text("ok");
     });
     const headers = { "x-forwarded-for": "198.51.100.1, 203.0.113.7", "user-agent": "agent/1" };
@@ -112,6 +114,12 @@ describe("recordSecurityEvent", () => {
     expect(insert).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       projectId: PROJECT_ID, profileId: "p", ip: "203.0.113.7", userAgent: "agent/1", service: "api",
     }));
+  });
+
+  it("stamps the service the caller names", async () => {
+    const insert = vi.fn(async () => undefined);
+    await request(fakeDb(insert), { type: "login", outcome: "success" }, PROJECT_ID, "secure-chat");
+    expect(insert).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ service: "secure-chat" }));
   });
 
   it("does not hold up the response while the insert is pending", async () => {
