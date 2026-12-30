@@ -49,6 +49,19 @@ _Last updated: 2026-12-29_
   [signal ledger](docs/superpowers/specs/2026-12-29-signal-ledger-design.md) — is implemented on branch
   `worktree-signal-ledger`, merge pending (see `CHANGELOG.md`). Projects 2–4 (detection, actions/appeals,
   account linking) are still BRAINSTORM only: no design, no plan.
+  - **Signal ledger follow-ups** (deferred by its final review; none designed):
+    flush the in-memory activity counters at shutdown (needs the wonder-logger signal handling replaced
+    in both entrypoints; covers `lib/metrics.ts` too) · reject unknown filter names on
+    `/admin/security/*` (do before the detection UI) · batch the retention purge and purge external
+    per-tenant databases · name the account on `email_verify` rows · count suspended requests on the
+    root-mounted connection routes · log the event-insert/project-delete race at `debug` like the
+    activity path.
+  - **Found on the way, not ledger work** (pre-existing; each needs its own decision): the rate limiter
+    trusts `X-Real-IP` when the forwarded chain is short · secure-chat never checks a token's project
+    against the URL's · `/oauth/authorize` stores an unvalidated provider name · `readPagination` accepts
+    fractional/huge values · `purge-tokens` is not in `apps/api/crontab` · `/auth/verify-external-user`
+    500s for a returning user with nothing to update · `/auth/sign-out` skips the token-project check ·
+    the `--profile demo` template pre-fills the full-operator `agora-admin` login.
 
 ## 🔬 Research horizon
 
