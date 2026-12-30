@@ -77,7 +77,9 @@ For client authors:
 - **Moderators see the files of a reported chat message, deleted and removed ones too.** An item of
   `GET /reports/moderated` has a new `files` list (id, type, size, dimensions, no address), and the new
   `GET /reports/:id/files/:fileId` gives the bytes to those who may read the report's words and to nobody else. The admin
-  app shows pictures in the review dialog and lets a moderator save other files. If you run it with a
+  app shows pictures in the review dialog and lets a moderator save other files. A settings-read-only login (`OPERATOR_RO_EMAILS`) gets no
+  files, only the words. One person can read 3 files at once and one API process 12 (`429` / `503` with `Retry-After`),
+  for at most 5 minutes each, so slow readers can't hold up uploads. If you run it with a
   Content-Security-Policy, `img-src` needs `blob:`.
 - **An upload for a chat message can't be attached to anything else.** `POST /storage` and `/storage/images` refuse a
   `chatMessageId` together with an `entityId`, `commentId` or `spaceId` (`400 storage/one-attachment`): it would have kept

@@ -41,11 +41,28 @@ describe("a reported message's files", () => {
   it("are read through the report, and only a plain picture keeps its type", async () => {
     blobOf("image/webp");
     expect((await openReportedFile("r1", file)).type).toBe("image/webp");
-    expect(vi.mocked(apiBlob).mock.calls).toEqual([["/reports/r1/files/f1"]]);
+    expect(vi.mocked(apiBlob).mock.calls).toEqual([["/reports/r1/files/f1", { signal: undefined }]]);
     for (const [listed, served] of [["text/html", "text/html"], ["image/svg+xml", "image/svg+xml"], ["image/webp", "text/html"], [null, "image/png"]] as const) {
       blobOf(served);
       expect((await openReportedFile("r1", { ...file, mimeType: listed })).type).toBe("application/octet-stream");
     }
+  });
+  it("are read one after the other, past one that failed or is no longer wanted", async () => {
+    vi.mocked(apiBlob).mockReset();
+    let fail = (_: Error) => {};
+    vi.mocked(apiBlob).mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }));
+    const first = openReportedFile("r1", file);
+    const closed = new AbortController();
+    const second = openReportedFile("r1", { ...file, id: "f2" }, closed.signal);
+    const third = openReportedFile("r1", { ...file, id: "f3" });
+    const outcomes = Promise.allSettled([first, second, third]);
+    await new Promise((r) => setTimeout(r));
+    expect(vi.mocked(apiBlob)).toHaveBeenCalledTimes(1);
+    closed.abort();
+    blobOf("image/webp");
+    fail(new Error("429"));
+    expect((await outcomes).map((o) => o.status)).toEqual(["rejected", "rejected", "fulfilled"]);
+    expect(vi.mocked(apiBlob).mock.calls.map(([path]) => path)).toEqual(["/reports/r1/files/f1", "/reports/r1/files/f3"]);
   });
 });
 

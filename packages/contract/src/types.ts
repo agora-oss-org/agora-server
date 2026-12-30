@@ -196,7 +196,7 @@ export interface ModeratedReport extends Report {
   // first reported. Null for entities and comments, which have their own reads, and when it is gone.
   target: Record<string, unknown> | null;
   targetState: ReportTargetState | null; // null for entities and comments
-  files: ReportedFile[]; // the reported message's, also when it was deleted or removed; [] otherwise
+  files: ReportedFile[]; // the reported message's, also when it was deleted or removed; [] otherwise, and for a settings-read-only login
   snapshot: ReportSnapshot | null; // the first report's; later reporters' are in `userReports`
   space: Record<string, unknown> | null;
   updatedAt: string;
@@ -213,7 +213,7 @@ export interface AuthContext {
   isProjectAdmin: boolean; // per-project admin (DB grant) — within-project moderation/config
   isSteward: boolean; // conflict-resolution steward (DB grant) — gates the Steward routes/tab
   // Agora extension: true when this identity is a settings-read-only principal (env allowlist,
-  // OPERATOR_RO_EMAILS) — blocked from settings saves, role grants/revokes and signal-ledger reads (the demo login).
+  // OPERATOR_RO_EMAILS) — blocked from settings saves, role grants/revokes, signal-ledger reads and reported messages' files (the demo login).
   settingsReadonly: boolean;
 }
 

@@ -9,7 +9,7 @@ import { reports, entities, comments } from "../db/schema/index.js";
 import { readPagination, paginate } from "../http/envelope.js";
 import { shapeReport, loadReportParticipants } from "../lib/shape.js";
 import { parseBody, createReportSchema, moderatedReportsQuerySchema } from "../lib/validation.js";
-import { Errors } from "../http/errors.js";
+import { ApiError, Errors } from "../http/errors.js";
 import { isProjectAdmin, requireProjectAdmin } from "../lib/project-roles.js";
 import { spaceRepGate } from "../middleware/space-rep.js";
 import { enrichSpaceReputation } from "../lib/space-reputation-enrich.js";
@@ -31,7 +31,10 @@ async function scopeReports(c: any, base: ReturnType<typeof and>): Promise<{ whe
 /** The caller, for the reads that serve a reported message's words and files (lib/reports.ts). */
 async function reportHandler(c: any): Promise<ReportHandler> {
   const viewer = { userId: c.var.auth.userId, policy: await removedPolicy(c) };
-  return { viewer, spaceIds: isProjectAdmin(c.var.auth) ? null : await moderatedSpaceIds(c.var.projectId, viewer.userId) };
+  return {
+    viewer, mayOpenFiles: !c.var.auth.settingsReadonly,
+    spaceIds: isProjectAdmin(c.var.auth) ? null : await moderatedSpaceIds(c.var.projectId, viewer.userId),
+  };
 }
 
 export const reportRoutes = new Hono<{ Variables: Variables }>()
@@ -78,11 +81,12 @@ export const reportRoutes = new Hono<{ Variables: Variables }>()
   .get("/moderated", requireAuth, async (c) => {
     const { page, limit, offset } = readPagination(c);
     const query = parseBody(moderatedReportsQuerySchema, c.req.query(), "reports");
-    const { viewer, spaceIds } = await reportHandler(c);
+    const handler = await reportHandler(c);
+    const { spaceIds } = handler;
     if (spaceIds && query.spaceId && !spaceIds.includes(query.spaceId.toLowerCase())) {
       throw Errors.forbidden("reports/forbidden", "Moderator access required for this space");
     }
-    const { data, total } = await listModeratedReports({ projectId: c.var.projectId, viewer, spaceIds, query, limit, offset });
+    const { data, total } = await listModeratedReports({ ...handler, projectId: c.var.projectId, query, limit, offset });
     return c.json(await enrichSpaceReputation(c, paginate(data, total, page, limit)));
   })
   // The bytes of a reported chat message's file, for whoever /moderated shows the report to. A deleted or removed
@@ -91,6 +95,9 @@ export const reportRoutes = new Hono<{ Variables: Variables }>()
   .get("/:id/files/:fileId", requireAuth, async (c) => {
     const { body, size, mimeType } = await openReportedFile({
       ...(await reportHandler(c)), projectId: c.var.projectId, reportId: c.req.param("id"), fileId: c.req.param("fileId"),
+    }).catch((err: unknown) => {
+      if (err instanceof ApiError && (err.status === 429 || err.status === 503)) c.header("Retry-After", "10");
+      throw err;
     });
     logger.info("a reported message's file was opened for review");
     const head = c.req.raw.method === "HEAD";

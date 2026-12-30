@@ -466,8 +466,11 @@ is unconditionally `[]`. The real engine is a separate future spec.
 >
 > **`GET /reports/:id/files/:fileId`** streams one of an item's `files`, also when the message was deleted or removed, or
 > its chat or space was deleted, and also once the report is handled. `:id` is any report on the message (`userReports[].id`).
-> For exactly those `/reports/moderated` shows the report to; everyone else, a wrong id and a file storage has lost get
-> `404 reports/file-not-found`. `503 reports/file-unavailable` when storage fails. Always `attachment` and `no-store`;
+> For exactly those `/reports/moderated` shows the report to, except a settings-read-only login (`OPERATOR_RO_EMAILS`), whose
+> items have `files: []` and a `target` without `files`; everyone else, a wrong id and a file storage has lost get
+> `404 reports/file-not-found`. `503 reports/file-unavailable` when storage fails or this
+> process is reading 12 already, `429 reports/too-many-files-open` when the caller is reading 3; both with `Retry-After`. A read is
+> cut off after 5 minutes. No range requests. Always `attachment` and `no-store`;
 > HTML, SVG, XML and scripts come as `application/octet-stream`. Images come in the original size only. No answer has an
 > address of a deleted or removed message's file.
 >

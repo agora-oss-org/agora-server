@@ -131,7 +131,8 @@ actionTaken?, target?, targetState?, files[{ id, type, mimeType?, size, width?, 
 one target's reports that are open together, or were handled together. `target` is the reported ChatMessage,
 also when its author deleted it or a moderator removed it (then without `files`), with `content` and `gif` **as first reported**;
 null for entities and comments, and when the message is gone. `files` (an Agora extension) are the message's, whatever
-became of it, without an address: `GET /reports/:id/files/:fileId` gives the bytes. `[]` for entities and comments. `snapshot` is `{ content?, gif?, takenAt }`, the
+became of it, without an address: `GET /reports/:id/files/:fileId` gives the bytes. `[]` for entities and comments, and for a
+settings-read-only login, whose `target` has no `files` either. `snapshot` is `{ content?, gif?, takenAt }`, the
 words at filing: the first report's on the item, each person's own in `userReports`. `targetState` is
 `{ edited, deleted, removed, gone, content?, gif? }`, what became of the message and its words now. None of them says
 that the whole chat was deleted: its messages are kept, so `deleted` and `gone` stay false. `on-hold` and `escalated` are never set. An item also carries the fields of the

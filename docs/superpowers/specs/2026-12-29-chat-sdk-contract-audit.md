@@ -393,6 +393,11 @@ moves too; new uploads can't be attached to both. Neither store's move has run a
   the space's now, so what is left concerns groups.
 - **A hard delete on Supabase can miss an old file with a `?` or `#` in its name** (`lib/storage-cleanup.ts` removes the key
   as recorded). New uploads have no such names.
+- **Nothing records who opened a reported message's file** (`GET /reports/:id/files/:fileId`). The signal ledger (`0067`) does
+  not fit as it is: its event types are a closed list of sign-in and account events, checked by the database, it promises
+  not to hold which post, person or conversation was requested, and it goes after 180 days. It needs a moderation access log, or a new event
+  type with a migration, its `DETAIL_KEYS`, the admin screen's list, and a new promise in SECURITY.
+- **A reported file comes whole:** no range requests, so a video can't be skipped through and a cut-off read starts again.
 - **Storage routes take any `entityId`, `commentId` or `spaceId` unchecked**, so a file can be attached to someone else's
   post. Only `chatMessageId` is checked. Outside chat, but the same hole.
 - **The SDK's handle hooks for entity and comment reports answer success and do nothing.** They send the report's id

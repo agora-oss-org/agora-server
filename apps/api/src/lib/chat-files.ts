@@ -201,7 +201,8 @@ function currentKeys(row: typeof files.$inferSelect, store: StorageProvider): st
 }
 
 /** The bytes of a stored original, wherever the move has got to; null when the store doesn't have it. The caller has
- *  decided who may read it. Throws when the store fails or doesn't start answering within `ms`. */
+ *  decided who may read it, and must bound the reading of `body`. Throws when the store fails or doesn't start answering
+ *  within `ms`. */
 export async function openMessageFile(id: string, ms = 30_000): Promise<StoredObject | null> {
   const store = getStorage();
   const abort = new AbortController();

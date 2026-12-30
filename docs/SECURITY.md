@@ -207,12 +207,20 @@ How Agora is *designed* to be secure — useful context for both operators and r
   marked as moved and not tried again; `files.relocation_missing_at` is set, `original_path` and `relocation` keep the
   addresses. Look whether they are in a store you no longer configure, where the old address may still open. To try
   again: `update files set relocation_missing_at = null where relocation_missing_at is not null`.
-- **Those who handle a report see the message's files through the API, never an address.** `GET /reports/moderated` lists
+- **Those who handle a report see the message's files through the API.** `GET /reports/moderated` lists
   them by id, type and size; `GET /reports/:id/files/:fileId` streams the original. Both ask the one rule in
   `apps/api/src/lib/reports.ts` (`readableBy`) that decides who reads the reported words: moderators of the report's space
   and project admins, never about their own message. The file must belong to the message of that very report; every
   refusal is the same `404`. The answer is `attachment`, `nosniff`, `no-store` and sandboxed by CSP, and types a browser
   could run are sent as plain bytes, because it is a stranger's upload on the API's origin.
+  **No response has the address of a deleted or removed message's file.** While a message is still in the chat, the
+  report's `target` has its files with the address its members already have; it stops working when the message is hidden.
+  A **settings-read-only login** (`OPERATOR_RO_EMAILS`) gets none of it: the same `404`, an empty `files` list, and a
+  `target` without files or their addresses. It still reads the reported words.
+  Someone who opens a file and doesn't read it can't use up the storage connections that uploads and moves need: one
+  person may read 3 at once (`429`), one API process 12 (`503`), both with `Retry-After`, and each read ends after
+  5 minutes (`apps/api/src/lib/report-file-reads.ts`). **Who opened a file is not recorded**: the signal ledger holds
+  sign-in and account events only.
 - **No storage key has text from a client in it.** An upload keeps its extension only if it is on a fixed list, image
   variants are numbered, and `uploadBytes` refuses any key with other characters. In a URL a `?`, `#` or `/../` means
   something else than in a key, so on Supabase such an object was stored elsewhere than its row said. Older rows may
@@ -300,7 +308,8 @@ How Agora is *designed* to be secure — useful context for both operators and r
   the full operator view yet is server-blocked (`assertSettingsWritable`, after the project-admin gate)
   from saving settings (feed, moderator, steward, social, webhooks, per-space read receipts) and from
   granting or revoking project roles and stewards (`403 settings/read-only`), and from reading the signal
-  ledger (`403 security/ledger-denied`). Its other admin powers, such as moderation and suspensions, are
+  ledger (`403 security/ledger-denied`), and from the files of reported chat messages (`404`, see above), though not
+  from the reported words. Its other admin powers, such as moderation and suspensions, are
   unaffected. Per-identity and server-enforced —
   independent of, and stricter than, the client-side `VITE_SETTINGS_READ_ONLY` display flag. Additive;
   no existing gate is relaxed.

@@ -66,10 +66,21 @@ export function reportedMessage(item: ModeratedReport, reportId: string): Report
 const DRAWABLE = new Set(["image/png", "image/jpeg", "image/webp", "image/gif", "image/avif"]);
 export const isDrawable = (file: ReportedFile): boolean => DRAWABLE.has(file.mimeType ?? "");
 
+let lastRead: Promise<void> = Promise.resolve();
+
 /** The bytes of a reported message's file, through the API: a deleted message's file has no address to give. A file
  *  to save comes back as plain bytes, so that a browser never runs it, whatever it is. */
-export async function openReportedFile(reportId: string, file: ReportedFile): Promise<Blob> {
-  const blob = await apiBlob(`/reports/${reportId}/files/${file.id}`);
+export async function openReportedFile(reportId: string, file: ReportedFile, signal?: AbortSignal): Promise<Blob> {
+  // One after the other: the API reads only a few at once for one person, and a message can have more pictures.
+  const before = lastRead;
+  let done = () => {};
+  lastRead = new Promise<void>((resolve) => { done = resolve; });
+  await before;
+  let blob: Blob;
+  try {
+    signal?.throwIfAborted();
+    blob = await apiBlob(`/reports/${reportId}/files/${file.id}`, { signal });
+  } finally { done(); }
   return isDrawable(file) && DRAWABLE.has(blob.type) ? blob : new Blob([blob], { type: "application/octet-stream" });
 }
 

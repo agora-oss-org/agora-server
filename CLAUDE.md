@@ -324,7 +324,7 @@ open-redirect guard, checked on both halves; unset → falls back to `PUBLIC_BAS
 `/oauth/*` fails closed with 503), `VOYAGE_API_KEY` (semantic search), `RATE_LIMIT_MAX`/`RATE_LIMIT_AUTH_MAX` (edge
 rate limiting, off unless set), `OPERATOR_USER_IDS`/`OPERATOR_EMAILS` (deployment-operator allowlist),
 `OPERATOR_RO_EMAILS` (comma-separated emails; operator view but blocked from settings saves and
-role/steward grants — `403 settings/read-only` — and from signal-ledger reads; powers the shared demo login),
+role/steward grants — `403 settings/read-only` — from signal-ledger reads and from reported messages' files; powers the shared demo login),
 `SECURITY_EVENT_RETENTION_DAYS` (180) / `SECURITY_ACTIVITY_RETENTION_DAYS` (90) (signal-ledger retention,
 applied by the purge cron; recording itself has no off switch),
 `NEO4J_URI`/`NEO4J_AUTH` (social graph — both scorer writes and API reads; unset →
@@ -362,7 +362,8 @@ marks accounts that get the full operator/admin view but are server-blocked
 `DELETE /roles/:userId/:role`, `POST /steward/stewards`, `DELETE /steward/stewards/:userId`) —
 `403 settings/read-only`. The cap follows the account's email, so any new route that grants privilege to
 another account must apply it too. Signal-ledger reads are refused separately (`requireLedgerReader`,
-`403 security/ledger-denied`). Non-destructive actions (`POST /webhooks/test`, constellation recompute) and
+`403 security/ledger-denied`), and so are a reported chat message's files (`mayOpenFiles` in `lib/reports.ts`, a uniform
+`404`; the words stay readable). Non-destructive actions (`POST /webhooks/test`, constellation recompute) and
 ordinary member writes stay available. Resolved by `lib/settings-readonly.ts`, stamped as the
 `settingsReadonly` JWT claim, read back as `c.var.auth.settingsReadonly`. Powers the shared public demo
 login `demo-admin@agora-oss.org`. Unset/empty → feature off.

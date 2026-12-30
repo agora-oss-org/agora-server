@@ -7,6 +7,7 @@ import { createApp } from "../../src/app.js";
 import { getDb } from "../../src/db/index.js";
 import { files, reports } from "../../src/db/schema/index.js";
 import { logger } from "../../src/lib/logger.js";
+import { MAX_READS, MAX_READS_PER_PERSON } from "../../src/lib/report-file-reads.js";
 import { setStorageForTest } from "../../src/lib/storage/index.js";
 import { api, base, createProject, createUser, deleteProject, signToken } from "./helpers.js";
 
@@ -78,6 +79,8 @@ const filesOf = (messageId: string) => getDb().select().from(files).where(eq(fil
 const item = async (u: TestUser, messageId: string) => (await api("GET", `${B}/reports/moderated?targetId=${messageId}`, { token: u.token })).body.data[0];
 const open = (u: TestUser | null, reportId: string, fileId: string, b = B, method = "GET") =>
   app.request(`${b}/reports/${reportId}/files/${fileId}`, { method, headers: u ? { authorization: `Bearer ${u.token}` } : {} });
+/** Reads it to the end: an unread body keeps one of the few places (lib/report-file-reads.ts). */
+const opens = async (u: TestUser, reportId: string, fileId: string) => { const res = await open(u, reportId, fileId); await res.arrayBuffer(); expect(res.status).toBe(200); };
 const moved = (messageId: string) => vi.waitFor(async () => { for (const r of await filesOf(messageId)) expect(r.relocatedAt).toBeInstanceOf(Date); }, 5000);
 const refused = async (u: TestUser, reportId: string, fileId: string) => {
   const res = await open(u, reportId, fileId);
@@ -166,7 +169,7 @@ describe("a reported message's files", () => {
     for (const deleted of [false, true]) {
       if (deleted) { await api("DELETE", `${B}/chat/conversations/${s.convo}/messages/${byMod}`, { token: s.mod.token }); await moved(byMod); }
       for (const u of [s.mod, asAdmin]) await refused(u, reportId, fileId);
-      expect((await open(s.owner, reportId, fileId)).status).toBe(200);
+      await opens(s.owner, reportId, fileId);
     }
   });
 
@@ -174,7 +177,7 @@ describe("a reported message's files", () => {
     fakeStore();
     const s = await scene();
     const fileId = (await filesOf(s.messageId))[0]!.id;
-    expect((await open(s.mod, s.reportId, fileId)).status).toBe(200);
+    await opens(s.mod, s.reportId, fileId);
     await api("PATCH", `${B}/spaces/${s.spaceId}/members/${s.mod.id}/role`, { token: s.owner.token, body: { role: "member" } });
     await refused(s.mod, s.reportId, fileId);
     await api("PATCH", `${B}/spaces/${s.spaceId}/members/${s.mod.id}/role`, { token: s.owner.token, body: { role: "moderator" } });
@@ -207,6 +210,63 @@ describe("a reported message's files", () => {
     const fileId = (await filesOf(messageId))[0]!.id;
     for (const u of [admin, s.owner]) for (const r of [row!, posing!]) await refused(u, r.id, fileId);
     expect((await item(s.owner, messageId)).files).toEqual([]);
+  });
+
+  it("reach no settings-read-only login, which still reads the words: same 404, no list, no address", async () => {
+    fakeStore();
+    const s = await scene();
+    // A message still in the chat, that quotes one with a file: neither address may show.
+    const form = new FormData();
+    form.append("content", "live");
+    form.append("quotedMessageId", s.messageId);
+    form.append("files", page());
+    const live = (await (await app.request(`${B}/chat/conversations/${s.convo}/messages`, { method: "POST", headers: { authorization: `Bearer ${s.author.token}` }, body: form })).json() as any).id as string;
+    const liveReport = (await report(s.member, live)).body.id as string;
+    const demoId = (await createUser(projectId)).id;
+    const demos = [
+      { id: demoId, token: await signToken(demoId, "visitor", true, false, false, false, projectId, true) },
+      { id: demoId, token: await signToken(demoId, "visitor", false, false, true, true, projectId, true) },
+      { id: s.mod.id, token: await signToken(s.mod.id, "visitor", false, false, false, false, projectId, true) },
+    ];
+    expect(JSON.stringify(await item(admin, live))).toContain("https://media.test/"); // what they would have seen
+    for (const deleted of [false, true]) {
+      if (deleted) { await api("DELETE", `${B}/chat/conversations/${s.convo}/messages/${s.messageId}`, { token: s.author.token }); await moved(s.messageId); }
+      for (const demo of demos) for (const [messageId, reportId, words] of [[s.messageId, s.reportId, "cruel"], [live, liveReport, "live"]] as const) {
+        const seen = await item(demo, messageId);
+        expect([seen.files, seen.target.content, "files" in seen.target]).toEqual([[], words, false]);
+        expect(JSON.stringify(seen)).not.toMatch(/media\.test|withheld/);
+        await refused(demo, reportId, (await filesOf(messageId))[0]!.id);
+        expect((await open(demo, reportId, (await filesOf(messageId))[0]!.id, B, "HEAD")).status).toBe(404);
+      }
+    }
+  });
+
+  it("are read a few at a time: unread ones hold a place until they are dropped", async () => {
+    fakeStore();
+    const s = await scene([page()]);
+    const fileId = (await filesOf(s.messageId))[0]!.id;
+    const admins = await Promise.all(Array.from({ length: MAX_READS / MAX_READS_PER_PERSON }, async () => {
+      const u = await createUser(projectId);
+      return { id: u.id, token: await signToken(u.id, "visitor", false, false, false, true, projectId) };
+    }));
+    const held: Response[] = [];
+    const answer = async (u: TestUser) => { const r = await open(u, s.reportId, fileId); return [r.status, r.headers.get("retry-after"), (await r.json() as any).code]; };
+    for (let i = 0; i < MAX_READS_PER_PERSON; i += 1) held.push(await open(admins[0]!, s.reportId, fileId));
+    expect(await answer(admins[0]!)).toEqual([429, "10", "reports/too-many-files-open"]);
+    for (const u of admins.slice(1)) for (let i = 0; i < MAX_READS_PER_PERSON; i += 1) held.push(await open(u, s.reportId, fileId));
+    expect(held.map((r) => r.status)).toEqual(Array(MAX_READS).fill(200));
+    expect(await answer(s.mod)).toEqual([503, "10", "reports/file-unavailable"]);
+    await refused(s.member, s.reportId, fileId); // who may not see it learns nothing of this
+    // Read to the end, or dropped: either gives the place back.
+    expect(await held.pop()!.text()).toBe("<script>alert(1)</script>");
+    expect(await (await open(s.mod, s.reportId, fileId)).text()).toBe("<script>alert(1)</script>");
+    for (const r of held) await r.body!.cancel();
+    // And so do a HEAD and a failed read.
+    for (let i = 0; i <= MAX_READS_PER_PERSON; i += 1) expect((await open(s.mod, s.reportId, fileId, B, "HEAD")).status).toBe(200);
+    const store = fakeStore(); // empty
+    for (let i = 0; i <= MAX_READS_PER_PERSON; i += 1) await refused(s.mod, s.reportId, fileId);
+    store.onGet = async () => { throw new Error("down"); };
+    for (let i = 0; i <= MAX_READS_PER_PERSON; i += 1) expect(await answer(s.mod)).toEqual([503, "10", "reports/file-unavailable"]);
   });
 
   it("can be read at any point of the move", async () => {
@@ -245,7 +305,7 @@ describe("a reported message's files", () => {
     await moved(s.messageId);
     const lines: unknown[] = [];
     for (const level of ["debug", "info", "warn", "error"] as const) vi.spyOn(logger, level).mockImplementation(((...a: unknown[]) => { lines.push(a.map((x) => (x instanceof Error ? String(x) : x))); }) as never);
-    expect((await open(s.mod, s.reportId, fileId)).status).toBe(200);
+    await opens(s.mod, s.reportId, fileId);
     store.onGet = async (key) => { throw new Error(`denied: https://media.test/${key}`); };
     const failed = await open(s.mod, s.reportId, fileId);
     expect([failed.status, await failed.text()]).toEqual([503, expect.not.stringMatching(/media\.test|withheld/)]);

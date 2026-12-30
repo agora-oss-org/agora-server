@@ -145,7 +145,8 @@ holds:
   finds it. **Whoever handles a report on the message can still see the files**, as they can its words: in a space's
   chat its moderators (its owner included) and the project admins, never the person reported, nor the reporter or any
   other member who doesn't moderate there. The API reads each file for them after that check
-  (`GET /reports/:id/files/:fileId`) and never gives them the address, but they can save what they see. This lasts as
+  (`GET /reports/:id/files/:fileId`) and never gives them the address, but they can save what they see. A settings-read-only
+  login (`OPERATOR_RO_EMAILS`, the shared demo one) can't open them, though it reads the reported words. Agora does not record who opened a file. This lasts as
   long as the report is kept, handled or not. The files of a direct or group message are shown to nobody. This happens moments after the delete, not in the same instant. Its limits:
   - A move that fails, or that a restart cuts short, is tried again **only if the `cron` service, or a schedule of your
     own, runs the sweep**. Without it the file stays at its old address.

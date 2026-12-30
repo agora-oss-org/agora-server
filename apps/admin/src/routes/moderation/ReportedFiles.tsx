@@ -21,7 +21,7 @@ export function ReportedFiles({ reportId, files }: { reportId: string; files: Re
 
 function Picture({ reportId, file }: { reportId: string; file: ReportedFile }) {
   // Kept no longer than the dialog is open.
-  const query = useQuery({ queryKey: ["reported-file", reportId, file.id], queryFn: () => openReportedFile(reportId, file), retry: false, gcTime: 0, staleTime: Infinity });
+  const query = useQuery({ queryKey: ["reported-file", reportId, file.id], queryFn: ({ signal }) => openReportedFile(reportId, file, signal), retry: false, gcTime: 0, staleTime: Infinity });
   const [src, setSrc] = useState<string | null>(null);
   useEffect(() => {
     if (!query.data) return;

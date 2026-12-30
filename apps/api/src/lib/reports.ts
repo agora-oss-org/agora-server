@@ -21,6 +21,7 @@ import { getDb } from "../db/index.js";
 import { chatMessages, conversationMembers, conversations, files, reports, spaceMembers, spaces } from "../db/schema/index.js";
 import { emitToConversation } from "../realtime/socket.js";
 import { openMessageFile, relocateHiddenFilesAsync } from "./chat-files.js";
+import { boundedBody, READ_MS, takeRead } from "./report-file-reads.js";
 import type { StoredObject } from "./storage/index.js";
 import { findConversationAccess, inLiveConversation, isConversationLive } from "./conversation-access.js";
 import { endSpaceMembership, type Tx } from "./conversation-membership.js";
@@ -59,8 +60,9 @@ export const notAboutOwnMessage = (viewerId: string): SQL =>
   sql`(${reports.targetType} <> 'message' or ${reports.targetUserId} is distinct from ${viewerId}::uuid)`;
 
 /** Who gets a report with the reported words and files, and nobody else does. `spaceIds` are the spaces the viewer
- *  moderates, null for a project admin, who has every space. */
-export interface ReportHandler { viewer: MessageViewer; spaceIds: string[] | null }
+ *  moderates, null for a project admin, who has every space. `mayOpenFiles` is false for a settings-read-only login
+ *  (the shared demo one, whose password can be public): it reads the words and gets no file, nor the address of one. */
+export interface ReportHandler { viewer: MessageViewer; spaceIds: string[] | null; mayOpenFiles: boolean }
 
 /** WHERE condition on `reports`: those this person may read with the words and the files. Handled ones too. A
  *  direct or group message's report has no space, so it is nobody's here. */
@@ -171,14 +173,22 @@ function statusSql(status: NonNullable<z.infer<typeof moderatedReportsQuerySchem
 const snapshotOf = (r: ReportRow): ReportSnapshot | null =>
   r.snapshotAt ? { content: r.snapshotContent, gif: safeGif(r.snapshotGif), takenAt: r.snapshotAt.toISOString() } : null;
 
+/** A shaped message, its quote and its parent, without their files. */
+function withoutFiles(message: ShapedMessage): ShapedMessage {
+  const { files: _files, ...rest } = message;
+  for (const link of ["quotedMessage", "parentMessage"]) if (rest[link]) rest[link] = withoutFiles(rest[link] as ShapedMessage);
+  return rest;
+}
+
 interface ReportedMessage { target: ShapedMessage | null; state: ReportTargetState; files: ReportedFile[] }
 
 /** By report id, the reported messages: as first reported, and what became of them. With the snapshots, the
  *  ONLY read that serves a deleted message's content. Its files come as ReportedFile, without an address: where a
- *  hidden message's file is now, nobody may learn (lib/chat-files.ts). The
+ *  hidden message's file is now, nobody may learn (lib/chat-files.ts). `target` of a message still in the chat has its
+ *  `files` with the address its members have, as everywhere else. The
  *  message must be in the chat of the report's own space, a deleted chat included; one that isn't, or no
  *  longer exists, is `gone`. */
-async function loadReportedMessages(projectId: string, rows: ReportRow[], viewer: MessageViewer): Promise<Map<string, ReportedMessage>> {
+async function loadReportedMessages(projectId: string, rows: ReportRow[], { viewer, mayOpenFiles }: ReportHandler): Promise<Map<string, ReportedMessage>> {
   const ofMessages = rows.filter((r) => r.targetType === "message" && r.spaceId);
   if (ofMessages.length === 0) return new Map();
   const found = await getDb().select({ m: chatMessages, spaceId: conversations.spaceId }).from(chatMessages)
@@ -186,9 +196,9 @@ async function loadReportedMessages(projectId: string, rows: ReportRow[], viewer
     .where(and(eq(chatMessages.projectId, projectId), eq(conversations.type, "space"), inArray(chatMessages.id, ofMessages.map((r) => r.targetId))));
   const [shaped, filesByMessage] = await Promise.all([
     hydrateMessages(projectId, found.map((f) => f.m), viewer, { review: true }),
-    loadReportedFiles(projectId, found.map((f) => f.m.id)),
+    mayOpenFiles ? loadReportedFiles(projectId, found.map((f) => f.m.id)) : new Map<string, ReportedFile[]>(),
   ]);
-  const byId = new Map(found.map((f, i) => [f.m.id, { spaceId: f.spaceId, row: f.m, message: shaped[i]! }]));
+  const byId = new Map(found.map((f, i) => [f.m.id, { spaceId: f.spaceId, row: f.m, message: mayOpenFiles ? shaped[i]! : withoutFiles(shaped[i]!) }]));
   return new Map(ofMessages.map((r): [string, ReportedMessage] => {
     const hit = byId.get(r.targetId);
     if (!hit || hit.spaceId !== r.spaceId) {
@@ -226,18 +236,22 @@ async function loadReportedFiles(projectId: string, messageIds: string[]): Promi
 /**
  * One file of a reported message, for someone who may read the report: its bytes, moved or not. The file must belong
  * to the message of this very report, in the chat of the report's own space (a deleted chat or space included). One
- * answer for every refusal, so it says nothing about which ids exist.
+ * answer for every refusal, so it says nothing about which ids exist. Only a few are read at once, and none for ever
+ * (lib/report-file-reads.ts); the caller must read or cancel `body`.
  */
 export async function openReportedFile(o: ReportHandler & { projectId: string; reportId: string; fileId: string }): Promise<StoredObject & { mimeType: string | null }> {
   const notFound = () => Errors.notFound("reports/file-not-found", "File not found");
-  if (!UUID_RE.test(o.reportId) || !UUID_RE.test(o.fileId) || o.spaceIds?.length === 0) throw notFound();
+  if (!UUID_RE.test(o.reportId) || !UUID_RE.test(o.fileId) || !o.mayOpenFiles || o.spaceIds?.length === 0) throw notFound();
   const [row] = await getDb().select({ id: files.id, mimeType: files.originalMimeType }).from(reports)
     .innerJoin(chatMessages, and(eq(chatMessages.id, reports.targetId), eq(chatMessages.projectId, reports.projectId)))
     .innerJoin(conversations, and(eq(conversations.id, chatMessages.conversationId), eq(conversations.type, "space"), eq(conversations.spaceId, reports.spaceId)))
     .innerJoin(files, and(eq(files.chatMessageId, chatMessages.id), eq(files.projectId, reports.projectId)))
     .where(and(readableBy(o.projectId, o), eq(reports.id, o.reportId), eq(reports.targetType, "message"), eq(files.id, o.fileId))).limit(1);
   if (!row) throw notFound();
-  let found: StoredObject | null;
+  const release = takeRead(o.viewer.userId);
+  if (release === "person") throw Errors.tooManyRequests("reports/too-many-files-open", "Too many files are being read, wait for one to finish");
+  if (release === "process") throw Errors.unavailable("reports/file-unavailable", "The file can't be read right now");
+  let found: StoredObject | null = null;
   try {
     found = await openMessageFile(row.id);
   } catch (err) {
@@ -245,16 +259,18 @@ export async function openReportedFile(o: ReportHandler & { projectId: string; r
     logger.error("reading a reported message's file from storage failed");
     logger.debug({ name: (err as Error | undefined)?.name }, "reading a reported message's file from storage failed");
     throw Errors.unavailable("reports/file-unavailable", "The file can't be read right now");
+  } finally {
+    if (!found) release();
   }
   if (!found) throw notFound();
-  return { ...found, mimeType: row.mimeType };
+  return { body: boundedBody(found.body, READ_MS, release), size: found.size, mimeType: row.mimeType };
 }
 
 /** The Content-Type to serve a stranger's upload under: the one it was stored with, unless a browser could run it. Pure. */
 export function safeContentType(mimeType: string | null): string {
   const bare = (mimeType ?? "").split(";")[0]!.trim().toLowerCase();
   if (!/^(image|video|audio|text|application|font)\/[a-z0-9][a-z0-9.+-]{0,99}$/.test(bare)) return "application/octet-stream";
-  return /html|xml|svg|script|flash/.test(bare.split("/")[1]!) ? "application/octet-stream" : bare;
+  return /html|xml|xsl|svg|script|flash/.test(bare.split("/")[1]!) ? "application/octet-stream" : bare;
 }
 
 /**
@@ -294,7 +310,7 @@ export async function listModeratedReports(o: ReportHandler & {
   const spaceIds = [...new Set(firsts.map((r) => r.spaceId).filter((id): id is string => !!id))];
   const [participants, messages, spaceRows] = await Promise.all([
     loadReportParticipants(o.projectId, firsts),
-    loadReportedMessages(o.projectId, firsts, o.viewer),
+    loadReportedMessages(o.projectId, firsts, o),
     spaceIds.length ? getDb().select().from(spaces).where(and(eq(spaces.projectId, o.projectId), inArray(spaces.id, spaceIds))) : [],
   ]);
   const spaceById = new Map(spaceRows.map((s) => [s.id, s]));
