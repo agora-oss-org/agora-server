@@ -19,13 +19,12 @@ import {
 import { Errors } from "../http/errors.js";
 import { getDb } from "../db/index.js";
 import { chatMessages, conversationMembers, conversations, files, reports, spaceMembers, spaces } from "../db/schema/index.js";
-import { emitToConversation } from "../realtime/socket.js";
 import { openMessageFile, relocateHiddenFilesAsync } from "./chat-files.js";
 import { boundedBody, READ_MS, takeRead } from "./report-file-reads.js";
 import type { StoredObject } from "./storage/index.js";
 import { findConversationAccess, inLiveConversation, isConversationLive } from "./conversation-access.js";
 import { endSpaceMembership, type Tx } from "./conversation-membership.js";
-import { hydrateMessages, type MessageViewer, type ShapedMessage } from "./chat-messages.js";
+import { announceMessageHidden, hydrateMessages, type MessageViewer, type ShapedMessage } from "./chat-messages.js";
 import { shouldHide } from "./moderation-visibility.js";
 import { loadReportParticipants, shapeReport, shapeSpace } from "./shape.js";
 import { logger } from "./logger.js";
@@ -354,10 +353,10 @@ async function removeMessage(tx: Tx, projectId: string, messageId: string, actor
   return rows.length > 0;
 }
 
-/** After the commit: tell the room, and move the message's files (lib/chat-files.ts). */
-function announceMessageRemoved(msg: Pick<MessageRow, "id" | "projectId" | "conversationId">): void {
-  emitToConversation(msg.conversationId, "message:removed", { messageId: msg.id, conversationId: msg.conversationId });
+/** After the commit: move the message's files (lib/chat-files.ts), and tell the people who can see it. */
+async function announceMessageRemoved(msg: Pick<MessageRow, "id" | "projectId" | "conversationId" | "parentMessageId">): Promise<void> {
   relocateHiddenFilesAsync({ projectId: msg.projectId, messageId: msg.id });
+  await announceMessageHidden(msg);
 }
 
 /**
@@ -431,7 +430,7 @@ export async function handleChatReport(o: {
   const removed = ban
     ? await endSpaceMembership(projectId, space.id, authorId!, write)
     : await getDb().transaction(write);
-  if (removed) announceMessageRemoved(msg!);
+  if (removed) await announceMessageRemoved(msg!);
 }
 
 /**
@@ -440,7 +439,9 @@ export async function handleChatReport(o: {
  * can't be removed, so its report stays open until it is dismissed, as on the space route.
  */
 export async function resolveMessageReport(projectId: string, report: ReportRow, actorId: string, remove: boolean, reason: string | null): Promise<void> {
-  const [msg] = await getDb().select({ id: chatMessages.id, projectId: chatMessages.projectId, conversationId: chatMessages.conversationId }).from(chatMessages)
+  const [msg] = await getDb().select({
+    id: chatMessages.id, projectId: chatMessages.projectId, conversationId: chatMessages.conversationId, parentMessageId: chatMessages.parentMessageId,
+  }).from(chatMessages)
     .where(and(eq(chatMessages.projectId, projectId), eq(chatMessages.id, report.targetId))).limit(1);
   if (!msg && remove) throw Errors.notFound("chat/message-not-found", "Message not found");
   const removed = await getDb().transaction(async (tx) => {
@@ -453,5 +454,5 @@ export async function resolveMessageReport(projectId: string, report: ReportRow,
     if (resolved.length === 0) throw Errors.conflict("reports/already-handled", "Someone else has already handled this report");
     return done;
   });
-  if (removed) announceMessageRemoved(msg!);
+  if (removed) await announceMessageRemoved(msg!);
 }

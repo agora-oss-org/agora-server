@@ -7,8 +7,10 @@ import { and, asc, eq, inArray, isNull, sql, type SQL } from "drizzle-orm";
 import { getDb } from "../db/index.js";
 import { chatMessages, chatMessageReactions, contentEmbeddings, conversationMembers, pendingEmbeddings } from "../db/schema/index.js";
 import { Errors } from "../http/errors.js";
+import { emitMessageHidden } from "../realtime/socket.js";
 import { relocateHiddenFilesAsync } from "./chat-files.js";
-import { inLiveConversation } from "./conversation-access.js";
+import { conversationRecipientIds, inLiveConversation } from "./conversation-access.js";
+import { logger } from "./logger.js";
 import { excludeRemovedSql, shouldHide, type RemovedPolicy } from "./moderation-visibility.js";
 import { loadMessageFiles, loadUsers, shapeChatMessage } from "./shape.js";
 
@@ -59,6 +61,50 @@ export async function softDeleteMessage(projectId: string, messageId: string): P
   });
   if (deletedAt) relocateHiddenFilesAsync({ projectId, messageId });
   return deletedAt;
+}
+
+/** WHERE condition for a message an inbox row may show as its `lastMessage`; the newest one that meets it is shown. Thread
+ *  replies are out, and what a moderator removed unless the viewer may see it. One its author deleted keeps its place. */
+export const mayBeLastMessage = (policy: RemovedPolicy): SQL =>
+  and(isNull(chatMessages.parentMessageId), excludeRemovedSql(policy, chatMessages))!;
+
+type HiddenMessage = Pick<ChatMessageRow, "id" | "projectId" | "conversationId" | "parentMessageId">;
+
+/** Whether inbox rows showed this message until it was hidden: nothing members see came after it. Compared in SQL,
+ *  because a JS date drops the microseconds. Someone who sees removed messages may have a later, removed one in their
+ *  row; the event names the message, so it changes nothing there. */
+async function wasLastMessage(msg: HiddenMessage): Promise<boolean> {
+  if (msg.parentMessageId) return false;
+  const [newer] = await getDb().select({ id: chatMessages.id }).from(chatMessages).where(and(
+    eq(chatMessages.conversationId, msg.conversationId),
+    mayBeLastMessage({ privileged: false }),
+    sql`${chatMessages.createdAt} > (select hidden.created_at from chat_messages hidden where hidden.id = ${msg.id}::uuid)`,
+  )).limit(1);
+  return !newer;
+}
+
+/**
+ * Tell people a message is hidden, by ids only: `message:deleted` when its author deleted it (`userDeletedAt` given),
+ * `message:removed` when a moderator removed it. Call it after the commit, on every path that hides one.
+ *
+ * It goes to the conversation's room, and for the newest message also to the own room of everyone with access: their
+ * inbox shows its words, and an inbox is not in the conversation's room. Not for an older one, which no inbox shows: a
+ * big space must not send every delete to every member.
+ *
+ * Never throws: the message is hidden either way. When the lookup fails, the conversation's room is still told.
+ */
+export async function announceMessageHidden(msg: HiddenMessage, userDeletedAt?: Date): Promise<void> {
+  let inboxes: string[] = [];
+  try {
+    if (await wasLastMessage(msg)) inboxes = await conversationRecipientIds(msg.conversationId);
+  } catch (err) {
+    logger.error("chat: finding the inboxes that show a hidden message failed");
+    // Not the error itself: a failed query names its parameters.
+    logger.debug({ name: (err as Error | undefined)?.name }, "chat: finding the inboxes that show a hidden message failed");
+  }
+  const ids = { messageId: msg.id, conversationId: msg.conversationId };
+  if (userDeletedAt) emitMessageHidden(msg.conversationId, msg.projectId, inboxes, "message:deleted", { ...ids, userDeletedAt });
+  else emitMessageHidden(msg.conversationId, msg.projectId, inboxes, "message:removed", ids);
 }
 
 /** WHERE condition for an unread message, the one behind both the inbox and the total badge: someone

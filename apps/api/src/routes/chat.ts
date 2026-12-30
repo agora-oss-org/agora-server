@@ -13,7 +13,7 @@ import {
 } from "../db/schema/index.js";
 import { shapeConversation, shapeConversationMember, shapeUser, loadMessageFiles, shapeConversationPreview, pickOtherMembers } from "../lib/shape.js";
 import {
-  findMessage, forEveryone, hydrateMessages, isUnread, markRead, messageCursors, softDeleteMessage, toggleMessageReaction,
+  announceMessageHidden, findMessage, forEveryone, hydrateMessages, isUnread, markRead, mayBeLastMessage, messageCursors, softDeleteMessage, toggleMessageReaction,
   type MessageViewer, type ShapedMessage,
 } from "../lib/chat-messages.js";
 import { relocateHiddenFilesAsync } from "../lib/chat-files.js";
@@ -111,7 +111,7 @@ async function assertLinkable(c: any, conversationId: string, messageId: string 
  *  id. One its author deleted keeps its place, blanked by the shaper. */
 async function loadLastMessages(projectId: string, conversationIds: string[], viewer: MessageViewer): Promise<Map<string, ShapedMessage>> {
   const rows = (await Promise.all(conversationIds.map((id) => getDb().select().from(chatMessages)
-    .where(and(eq(chatMessages.conversationId, id), isNull(chatMessages.parentMessageId), excludeRemovedSql(viewer.policy, chatMessages)))
+    .where(and(eq(chatMessages.conversationId, id), mayBeLastMessage(viewer.policy)))
     .orderBy(desc(chatMessages.createdAt)).limit(1)))).flat();
   return new Map((await hydrateMessages(projectId, rows, viewer)).map((m) => [m.conversationId as string, m]));
 }
@@ -565,7 +565,7 @@ export const chatRoutes = new Hono<{ Variables: Variables }>()
     // Always soft: the words are kept for moderation review and served to nobody here (lib/chat-messages.ts).
     // A repeat is a success that announces nothing.
     const userDeletedAt = await softDeleteMessage(c.var.projectId, msg.id);
-    if (userDeletedAt) emitToConversation(convo.id, "message:deleted", { messageId: msg.id, conversationId: convo.id, userDeletedAt });
+    if (userDeletedAt) await announceMessageHidden(msg, userDeletedAt);
     return c.json({ success: true });
   })
   .post("/conversations/:id/messages/:messageId/reactions", requireAuth, async (c) => {

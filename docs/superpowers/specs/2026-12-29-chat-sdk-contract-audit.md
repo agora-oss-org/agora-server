@@ -365,8 +365,9 @@ API drops it afterwards, so a project admin's search can return fewer results th
   `conversation:created` arrives first the group is listed twice and the admin role is lost.
 - **`conversation:created` should refetch the unread summary.** Someone added to a group with unread messages has a
   total badge that misses them.
-- **`message:deleted` does not update an open inbox's `lastMessage`**, so the old words stay there until a refetch. The
-  event goes to the conversation's room only, so the server would have to widen it as well.
+- **`message:deleted` does not update an open inbox's `lastMessage`**, so the old words stay there until a refetch.
+  **Server half done 2026-12-30:** the event, and `message:removed`, went to the conversation's room only; for the
+  newest message they now also go to the own room of everyone with access. What the row then shows is the client's part.
 - The limitations listed in section 5 stand.
 
 **Server follow-ups**

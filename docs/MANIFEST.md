@@ -693,8 +693,8 @@ so to people who have it open, unless the row says otherwise:
 |---|---|
 | `message:created` | `ChatMessage` with `user`, `quotedMessage`, `parentMessage`; `userReactions` is always `[]` in it, nested ones too (it goes to everyone). To the room and to the own room of everyone with access. A deleted parent or quote is blanked, a removed one null. The line posted when a mediation channel closes has `user: null` and goes to the room only |
 | `message:updated` | `{ messageId, conversationId, content, gif, mentions, metadata, editedAt }` |
-| `message:deleted` | `{ messageId, conversationId, userDeletedAt }` (once; a repeated delete emits nothing) |
-| `message:removed` | `{ messageId, conversationId }` (a space moderator, a project admin or a steward's escalation; no event restores one) |
+| `message:deleted` | `{ messageId, conversationId, userDeletedAt }` (once; a repeated delete emits nothing). To the room and, when it was the newest message (the one an inbox row shows as `lastMessage`), also to the own room of everyone with access |
+| `message:removed` | `{ messageId, conversationId }` (a space moderator, a project admin or a steward's escalation; no event restores one). To the same rooms as `message:deleted` |
 | `message:reaction` | `{ messageId, conversationId, emoji, userId, delta: 1\|-1, reactionCounts }` |
 | `thread:reply_count` | `{ messageId, conversationId, threadReplyCount }` |
 | `typing:start` | `{ userId, conversationId }` (not to the sender) |
@@ -733,9 +733,12 @@ unread without opening the thread (socket.io dedupes a socket present in both ro
 On a new direct/group conversation the server emits **`conversation:created`** to every member's user room,
 the creator's included (their other devices need it), so a brand-new chat appears in each list instantly; the
 SDK inserts it. The get-or-create direct branch does NOT re-emit when the conversation already existed.
-`member:left` and `conversation:deleted` reach those rooms too, so a chat that ended leaves the list. Edits,
-deletes, removals, reactions and `conversation:updated` do not: a list whose chat is not open keeps an old
-name or last message until it refetches. Connection request/accept run through the
+`member:left` and `conversation:deleted` reach those rooms too, so a chat that ended leaves the list, and so do
+`message:deleted` and `message:removed` of the newest message, so its words leave the row: the newest top-level message
+that a moderator has not removed, deleted ones included. After the event the preview's `lastMessage` is that message
+blanked when its author deleted it, and the one before it when a moderator removed it. Hiding an older message or a
+thread reply does not reach them, and neither do edits, reactions and `conversation:updated`: a list whose chat is not
+open keeps an old name or an edited message's old words until it refetches. Connection request/accept run through the
 same `notification:created` path (no dedicated `connection:*` events).
 
 > **Secure chat (Agora extension — not an SDK contract surface).** The end-to-end-encrypted secure-chat

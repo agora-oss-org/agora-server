@@ -521,6 +521,114 @@ describe("a conversation that is gone", () => {
   });
 });
 
+describe("hiding the message an inbox shows", () => {
+  type Hide = (at: { id: string; spaceId: string; author: TestUser; messageId: string }) => Promise<{ status: number }>;
+  const reported = async (at: { messageId: string }) =>
+    (await api("POST", `${B}/reports`, { token: owner.token, body: { targetType: "message", targetId: at.messageId, reason: "spam" } })).body.id as string;
+  const byAuthor: Hide = ({ id, author, messageId }) => api("DELETE", `${C(id)}/messages/${messageId}`, { token: author.token });
+  const byModerator: Hide = async (at) =>
+    api("PATCH", `${B}/spaces/${at.spaceId}/chat/reports/${await reported(at)}`, { token: owner.token, body: { actions: ["remove-message"] } });
+  const byProjectAdmin: Hide = async (at) =>
+    api("PATCH", `${B}/reports/${await reported(at)}/resolve`, { token: await signToken((await createUser(projectId)).id, "visitor", true), body: { action: "removed" } });
+  const bySteward: Hide = async ({ messageId }) => {
+    const token = await signToken((await createUser(projectId)).id, "visitor", false, true);
+    const opened = await api("POST", `${B}/steward/cases`, { token, body: { subjectType: "message", subjectId: messageId, summary: "x" } });
+    return api("POST", `${B}/steward/cases/${opened.body.id}/escalate`, { token, body: {} });
+  };
+  const PATHS: [string, string, Hide][] = [
+    ["its author deletes it", "message:deleted", byAuthor],
+    ["a space moderator removes it", "message:removed", byModerator],
+    ["a project admin removes it", "message:removed", byProjectAdmin],
+    ["a steward removes it", "message:removed", bySteward],
+  ];
+  const hiddenOnly = (events: ReturnType<typeof record>) => events.filter((e) => e.event === "message:deleted" || e.event === "message:removed");
+  async function scene() {
+    const spaceId = await newSpace();
+    const [author, member] = [await spaceMember(spaceId), await spaceMember(spaceId)];
+    return { spaceId, author, member, id: (await openChat(owner, spaceId)).body.id as string };
+  }
+
+  it.each(PATHS)("when %s, everyone with access is told once, by ids only, and nobody else", async (_label, event, hide) => {
+    const s = await scene();
+    const [left, removed, banned, outlived] = [await spaceMember(s.spaceId), await spaceMember(s.spaceId), await spaceMember(s.spaceId), await spaceMember(s.spaceId)];
+    const messageId = (await send(s.author, s.id, "secret words", { metadata: { k: "secret meta" } })).body.id;
+    await api("DELETE", `${B}/spaces/${s.spaceId}/leave`, { token: left.token });
+    await api("DELETE", `${B}/spaces/${s.spaceId}/members/${removed.id}`, { token: owner.token });
+    await api("PATCH", `${B}/spaces/${s.spaceId}/members/${banned.id}/ban`, { token: owner.token });
+    await getDb().delete(spaceMembers).where(and(eq(spaceMembers.spaceId, s.spaceId), eq(spaceMembers.userId, outlived.id)));
+
+    const inRoom = await connect(s.member); // in the conversation's room and in its own
+    await joinRoom(inRoom, s.id);
+    const told = [inRoom, await connect(s.member), await connect(owner)].map(record); // the last two never opened it
+    const notTold = (await Promise.all([left, removed, banned, outlived, await createUser(projectId)].map(connect))).map(record);
+
+    expect((await hide({ ...s, messageId })).status).toBe(200);
+    await settle();
+    const payload = { messageId, conversationId: s.id, ...(event === "message:deleted" ? { userDeletedAt: expect.any(String) } : {}) };
+    for (const events of told) expect(hiddenOnly(events)).toEqual([{ event, payload }]);
+    expect(JSON.stringify(told.map(hiddenOnly))).not.toContain("secret");
+    for (const events of notTold) expect(events).toEqual([]);
+  });
+
+  it.each(PATHS)("when it is an older message or a thread reply and %s, only the open chat is told", async (_label, event, hide) => {
+    const s = await scene();
+    const older = (await send(s.author, s.id, "older")).body.id;
+    const newest = (await send(s.author, s.id, "newest")).body.id;
+    const reply = (await send(s.author, s.id, "reply", { parentMessageId: newest })).body.id; // the latest of all, and in no inbox
+    const inRoom = await connect(s.member);
+    await joinRoom(inRoom, s.id);
+    const [room, inbox] = [record(inRoom), record(await connect(s.member))];
+    for (const messageId of [older, reply]) expect((await hide({ ...s, messageId })).status).toBe(200);
+    await settle();
+    expect(hiddenOnly(room).map((e) => [e.event, e.payload.messageId])).toEqual([[event, older], [event, reply]]);
+    expect(hiddenOnly(inbox)).toEqual([]);
+  });
+
+  it("follows what the inbox shows: a later reply or removed message does not count, a later deleted one does", async () => {
+    const s = await scene();
+    const [first, second, third] = [(await send(s.author, s.id, "1")).body.id, (await send(s.author, s.id, "2")).body.id, (await send(s.author, s.id, "3")).body.id];
+    await send(s.author, s.id, "reply", { parentMessageId: first });
+    const inbox = record(await connect(s.member));
+    const shown = async () => (await inboxRow(s.member, s.id)).lastMessage;
+
+    expect((await byModerator({ ...s, messageId: third })).status).toBe(200);
+    expect(await shown()).toMatchObject({ id: second, content: "2" }); // a removed one gives way to the one before
+    await byAuthor({ ...s, messageId: second });
+    expect(await shown()).toMatchObject({ id: second, content: null }); // a deleted one keeps its place, blank
+    await byAuthor({ ...s, messageId: first });
+    await byAuthor({ ...s, messageId: second }); // again: not news
+    await settle();
+    expect(hiddenOnly(inbox).map((e) => [e.event, e.payload.messageId])).toEqual([["message:removed", third], ["message:deleted", second]]);
+  });
+
+  it("reaches the other person of a direct chat, and nobody who left a group", async () => {
+    const [bob, carol] = [await createUser(projectId), await createUser(projectId)];
+    const direct = (await api("POST", `${B}/chat/conversations/direct`, { token: bob.token, body: { userId: carol.id } })).body.id;
+    const g = await group(bob, carol);
+    await api("DELETE", `${C(g)}/leave`, { token: carol.token });
+    const sent = [(await send(bob, direct)).body.id, (await send(bob, g)).body.id];
+    const seen = record(await connect(carol));
+    await byAuthor({ id: direct, spaceId: "", author: bob, messageId: sent[0] });
+    await byAuthor({ id: g, spaceId: "", author: bob, messageId: sent[1] });
+    await settle();
+    expect(seen.map((e) => [e.event, e.payload.messageId])).toEqual([["message:deleted", sent[0]]]);
+  });
+
+  it.each([
+    ["the chat", (s: { id: string }) => C(s.id)],
+    ["the space", (s: { spaceId: string }) => `${B}/spaces/${s.spaceId}`],
+  ])("tells nobody once %s is deleted", async (_label, path) => {
+    const s = await scene();
+    const messageId = (await send(s.author, s.id)).body.id;
+    expect((await api("DELETE", path(s), { token: owner.token })).status).toBe(200);
+    const seen = (await Promise.all([owner, s.author, s.member].map(connect))).map(record);
+    expect((await byAuthor({ ...s, messageId })).status).toBe(404);
+    expect((await bySteward({ ...s, messageId })).status).toBe(200); // still removed, for the record
+    await settle();
+    expect(seen.flat()).toEqual([]);
+  });
+});
+
 it("a project admin who is a plain member may post where admins only may, as with posts", async () => {
   const spaceId = await newSpace({ postingPermission: "admins" });
   const member = await spaceMember(spaceId);

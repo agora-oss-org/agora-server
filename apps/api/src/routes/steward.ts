@@ -22,7 +22,7 @@ import { logger } from "../lib/logger.js";
 import { stewardCases, stewardCaseEvents, reports, entities, comments, chatMessages, profiles } from "../db/schema/index.js";
 import { readPagination, paginate } from "../http/envelope.js";
 import { shapeCase, shapeCaseEvent, shapeEntity, shapeComment, shapeChatMessage, shapeConversation, loadUsers } from "../lib/shape.js";
-import { emitToConversation } from "../realtime/socket.js";
+import { announceMessageHidden } from "../lib/chat-messages.js";
 import { relocateHiddenFilesAsync } from "../lib/chat-files.js";
 import { inLiveConversation } from "../lib/conversation-access.js";
 import { notifyStewardCaseEvent } from "../lib/notifications.js";
@@ -269,7 +269,7 @@ export const stewardRoutes = new Hono<{ Variables: Variables }>()
       moderatedById: c.var.auth!.userId, moderatedByType: "user" as const,
     };
     let removed = false;
-    let msgConversationId: string | undefined;
+    let hiddenMessage: Parameters<typeof announceMessageHidden>[0] | undefined;
     if (row.subjectType === "entity") {
       const [u] = await getDb().update(entities).set(mod)
         .where(and(eq(entities.projectId, c.var.projectId), eq(entities.id, row.subjectId))).returning({ id: entities.id });
@@ -281,12 +281,12 @@ export const stewardRoutes = new Hono<{ Variables: Variables }>()
     } else {
       const [u] = await getDb().update(chatMessages).set(mod)
         .where(and(eq(chatMessages.projectId, c.var.projectId), eq(chatMessages.id, row.subjectId)))
-        .returning({ id: chatMessages.id, conversationId: chatMessages.conversationId });
+        .returning({ id: chatMessages.id, projectId: chatMessages.projectId, conversationId: chatMessages.conversationId, parentMessageId: chatMessages.parentMessageId });
       removed = !!u;
-      msgConversationId = u?.conversationId;
+      hiddenMessage = u;
     }
     if (!removed) throw Errors.notFound("steward/subject-not-found", "Case subject content not found");
-    if (msgConversationId) relocateHiddenFilesAsync({ projectId: c.var.projectId, messageId: row.subjectId });
+    if (hiddenMessage) relocateHiddenFilesAsync({ projectId: c.var.projectId, messageId: row.subjectId });
 
     const [updated] = await getDb().update(stewardCases).set({
       outcome: "escalated", state: "closed", closedAt: new Date(), resolutionNote: reason, updatedAt: new Date(),
@@ -304,7 +304,7 @@ export const stewardRoutes = new Hono<{ Variables: Variables }>()
         .where(and(eq(reports.projectId, c.var.projectId), closes, isNull(reports.resolvedAt), notAboutOwnMessage(c.var.auth!.userId)));
     }
     // Tell connected chat clients to drop the removed message live (entities/comments hide on next read).
-    if (msgConversationId) emitToConversation(msgConversationId, "message:removed", { messageId: row.subjectId, conversationId: msgConversationId });
+    if (hiddenMessage) await announceMessageHidden(hiddenMessage);
     await notifyStewardCaseEvent(c.var.projectId, {
       kind: "closed", caseId: row.id, actorId: c.var.auth!.userId, outcome: "escalated",
       complainantId: row.complainantId, respondentId: row.respondentId, subjectType: row.subjectType,
