@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.24.0] - 2026-12-29
+
 ### Security
 - **Remove-member now has a rank check.** `DELETE /spaces/:id/members/:memberId` let any moderator
   remove an admin, a fellow moderator, or the owner's own membership row. It now follows the ban
@@ -2592,7 +2594,8 @@ cloud Supabase — no stubbed endpoints remain.
   (`@agora/*`), a repointed fork of `@replyke/core`.
 - Backlog: rate limiting, refresh-token cleanup sweep, RLS write policies, turnkey deploy guide.
 
-[Unreleased]: https://github.com/jenova-marie/agora/compare/v0.23.0...HEAD
+[Unreleased]: https://github.com/jenova-marie/agora/compare/v0.24.0...HEAD
+[0.24.0]: https://github.com/jenova-marie/agora/compare/v0.23.0...v0.24.0
 [0.23.0]: https://github.com/jenova-marie/agora/compare/v0.22.1...v0.23.0
 [0.22.1]: https://github.com/jenova-marie/agora/compare/v0.22.0...v0.22.1
 [0.22.0]: https://github.com/jenova-marie/agora/compare/v0.21.0...v0.22.0
