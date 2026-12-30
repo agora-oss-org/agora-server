@@ -1,10 +1,11 @@
-// SSRF guard for the link-preview fetcher (routes/misc.ts `/utils/get-metadata`). The endpoint takes a
-// user-supplied URL and fetches it server-side, so it must NEVER reach an internal/private address — on
+// SSRF guard for requests to user-supplied URLs: the link-preview fetcher (routes/misc.ts
+// `/utils/get-metadata`, safeFetchText) and the security alerts (lib/security-alerts.ts, safePost). The
+// server makes the request itself, so it must NEVER reach an internal/private address — on
 // the initial URL OR any redirect hop. Two layers, dependency-free (Node ≥20 global fetch + node:net/dns):
 //   1. assertPublicUrl    — scheme allowlist + literal/encoded private-IP rejection (sync, no network)
 //   2. resolveAndAssertPublic — resolve the host and reject if ANY address is private (defeats DNS
 //                               tricks + decimal/octal/hex IP encodings the OS resolver normalizes)
-// safeFetchText follows redirects MANUALLY, re-validating every hop. Residual: a narrow DNS-rebinding
+// safeFetchText follows redirects MANUALLY, re-validating every hop; safePost follows none. Residual in both: a narrow DNS-rebinding
 // TOCTOU between our lookup and fetch's own resolution (see SECURITY.md) — closing it needs connection
 // pinning (a custom dispatcher), a later hardening.
 import { isIP } from "node:net";
@@ -178,4 +179,64 @@ export async function safeFetchText(
     return { url: u.toString(), html };
   }
   throw Errors.badRequest("utils/fetch-failed", "Too many redirects", "url");
+}
+
+// ─── safe POST, no redirects ────────────────────────────────────────────────
+/** Why a safePost got no answer. The message is fixed and there is no `cause`: the network's own text can
+ *  name internal hosts and ports, and a caller may log or store what it catches. */
+export class SafePostError extends Error {
+  constructor(public readonly kind: "refused" | "timeout" | "network") {
+    super(`outbound POST failed: ${kind}`);
+  }
+}
+
+/** Settles with `work`, or rejects with a "timeout" SafePostError once `signal` aborts. */
+export async function untilAborted<T>(signal: AbortSignal, work: Promise<T>): Promise<T> {
+  let onAbort!: () => void;
+  const aborted = new Promise<never>((_resolve, reject) => {
+    onAbort = () => reject(new SafePostError("timeout"));
+    if (signal.aborted) onAbort();
+    else signal.addEventListener("abort", onAbort, { once: true });
+  });
+  try {
+    return await Promise.race([work, aborted]);
+  } finally {
+    signal.removeEventListener("abort", onAbort);
+  }
+}
+
+/** POST to a user-supplied URL and return only the status. http(s) only; a private address is refused
+ *  unless `allowPrivate`, on the literal host and on every address it resolves to. A 3xx is returned as it
+ *  is, never followed. The response body is discarded unread. The timeout covers the lookup too. The
+ *  DNS-rebinding window described at the top of this file remains: fetch resolves the name again.
+ *  Throws only SafePostError. */
+export async function safePost(
+  url: string,
+  init: { headers: Record<string, string>; body: string },
+  opts: { allowPrivate: boolean; timeoutMs?: number },
+  deps: SafeFetchDeps = {},
+): Promise<{ status: number }> {
+  const signal = AbortSignal.timeout(opts.timeoutMs ?? 5000);
+  let target: URL;
+  try {
+    target = opts.allowPrivate ? new URL(url) : assertPublicUrl(url);
+  } catch {
+    throw new SafePostError("refused");
+  }
+  if (target.protocol !== "http:" && target.protocol !== "https:") throw new SafePostError("refused");
+
+  try {
+    if (!opts.allowPrivate) {
+      await untilAborted(signal, resolveAndAssertPublic(target.hostname.replace(/^\[|\]$/g, ""), deps.lookupImpl));
+    }
+    const res = await (deps.fetchImpl ?? fetch)(target, {
+      method: "POST", headers: init.headers, body: init.body, redirect: "manual", signal,
+    });
+    void res.body?.cancel().catch(() => {});
+    return { status: res.status };
+  } catch (err) {
+    if (err instanceof SafePostError) throw err;
+    if (err instanceof ApiError && err.code === "utils/blocked-url") throw new SafePostError("refused");
+    throw new SafePostError(signal.aborted ? "timeout" : "network");
+  }
 }

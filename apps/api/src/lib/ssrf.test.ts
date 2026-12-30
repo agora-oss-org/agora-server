@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { isPrivateIp, tryParseLegacyIpv4, assertPublicUrl, safeFetchText, type LookupFn } from "./ssrf.js";
+import { describe, expect, it, vi } from "vitest";
+import { isPrivateIp, tryParseLegacyIpv4, assertPublicUrl, safeFetchText, safePost, type LookupFn } from "./ssrf.js";
 
 // SSRF guard (lib/ssrf.ts) for the link-preview fetcher. These pin the host/IP classification and the
 // manual-redirect loop without touching the network (fetch + DNS are injected). The actual endpoint is
@@ -91,5 +91,71 @@ describe("safeFetchText", () => {
     const res = await safeFetchText("https://example.com", { maxBytes: 7 }, { fetchImpl, lookupImpl: publicLookup });
     expect(res.url).toContain("example.org");
     expect(res.html).toBe("<title>"); // sliced to maxBytes
+  });
+});
+
+describe("safePost", () => {
+  const init = { headers: { "content-type": "text/plain" }, body: "hello" };
+  const respond = (status: number, location?: string) =>
+    vi.fn(async (_url: unknown, _init?: RequestInit) => fakeRes({ status, location }));
+  const run = (url: string, fetchImpl: unknown, opts = {}, lookupImpl: LookupFn = publicLookup) =>
+    safePost(url, init, { allowPrivate: false, ...opts }, { fetchImpl: fetchImpl as typeof fetch, lookupImpl });
+
+  it("posts once, without following redirects, and returns only the status", async () => {
+    const fetchImpl = respond(204);
+    expect(await run("https://example.com/hook", fetchImpl)).toEqual({ status: 204 });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(fetchImpl.mock.calls[0]![1]).toMatchObject({ method: "POST", redirect: "manual", ...init });
+  });
+
+  it("returns a 3xx as it is", async () => {
+    const fetchImpl = respond(302, "http://127.0.0.1/admin");
+    expect(await run("https://example.com/hook", fetchImpl)).toEqual({ status: 302 });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it("cancels the response body instead of reading it", async () => {
+    const cancel = vi.fn();
+    await run("https://example.com/hook", async () => new Response(new ReadableStream({ cancel }), { status: 200 }));
+    expect(cancel).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["http://127.0.0.1/x", "http://[::1]/x", "http://localhost/x", "http://2130706433/x", "http://169.254.169.254/x"])(
+    "refuses the private address %s unless allowed", async (url) => {
+      const fetchImpl = respond(200);
+      await expect(run(url, fetchImpl)).rejects.toMatchObject({ kind: "refused" });
+      expect(fetchImpl).not.toHaveBeenCalled();
+      expect(await run(url, fetchImpl, { allowPrivate: true })).toEqual({ status: 200 });
+    });
+
+  it("refuses a name that resolves to a private address", async () => {
+    const fetchImpl = respond(200);
+    await expect(run("https://sneaky.example", fetchImpl, {}, async () => [{ address: "10.0.0.5", family: 4 }]))
+      .rejects.toMatchObject({ kind: "refused" });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it.each(["ftp://example.com/x", "file:///etc/passwd", "not a url"])("refuses %s even with private targets allowed", async (url) => {
+    const fetchImpl = respond(200);
+    await expect(run(url, fetchImpl, { allowPrivate: true })).rejects.toMatchObject({ kind: "refused" });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("times out a request, or a lookup, that never answers", async () => {
+    const hangingFetch = (_url: unknown, { signal }: RequestInit) =>
+      new Promise((_resolve, reject) => signal!.addEventListener("abort", () => reject(signal!.reason)));
+    await expect(run("https://example.com", hangingFetch, { timeoutMs: 20 })).rejects.toMatchObject({ kind: "timeout" });
+    await expect(run("https://example.com", respond(200), { timeoutMs: 20 }, () => new Promise(() => {})))
+      .rejects.toMatchObject({ kind: "timeout" });
+  });
+
+  it("carries no network text in its error", async () => {
+    const boom = async () => { throw new Error("connect ECONNREFUSED 203.0.113.10:8443"); };
+    for (const attempt of [() => run("https://example.com", boom), () => run("https://example.com", respond(200), {}, boom)]) {
+      const err = await attempt().catch((e: unknown) => e);
+      expect(err).toMatchObject({ kind: "network" });
+      expect(err).not.toHaveProperty("cause");
+      expect(String((err as Error).stack)).not.toContain("203.0.113.10");
+    }
   });
 });
