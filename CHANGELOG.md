@@ -17,7 +17,11 @@ For operators:
   used to answer is at `GET /reports/resolved`. An older admin app on the new API shows open reports as handled ones
   and can't act on a space's chat reports; the new admin app needs the new API.
 - **Run migrations `0068` to `0074` before starting the new API** (`node scripts/migrate.mjs`, as for every release).
-  `0068` detaches duplicate chats of one space (nothing is deleted) and blocks message sends while it runs. `0071` copies the reported words onto existing chat reports.
+  `0068` detaches duplicate chats of one space (nothing is deleted) and blocks message sends while it runs. `0071`
+  stores with each existing chat report the message as it is at the upgrade; what it said before an earlier edit is
+  not known.
+- **If you register a DB resolver** (`setDbResolver`), throw a 4xx `ApiError` for a project you refuse. While a socket
+  connects, any other error is now taken for a server failure, and the client retries instead of being refused.
 - **A deleted chat message is always kept, with its files**, whatever `CONTENT_DELETE_MODE` says. If you promised your
   members that deleting a chat message erases it, change that promise. Deleting a whole conversation still erases it.
 - **Direct database reads (RLS) that change:** `select *` on `reports` and on `conversation_members` now fails with
@@ -99,7 +103,8 @@ For client authors:
   reported message in full even after its author deleted it.
 - **A chat report keeps the words that were reported** (migration `0071`), so editing or deleting the message
   no longer hides them from the moderator, who also sees what became of it (`snapshot`, `targetState`). The
-  admin app's review dialog shows them. Existing reports get the message as it is at the upgrade. **Client impact:**
+  admin app's review dialog shows them. Existing reports get the message as it is at the upgrade,
+  and those from a space's chat its space, so its moderators see them too. **Client impact:**
   the new columns are closed to a reporter reading their own report directly (RLS), so `select *` on `reports` now
   fails with permission denied; list the columns.
 - **Chat messages carry `user`, `quotedMessage` and `parentMessage`** in the list, send and edit responses, the
@@ -178,8 +183,7 @@ For client authors:
   handshake was answered `unauthorized`, on which the socket client gives up, so someone with a valid token got no
   live events until it rotated (up to 30 minutes). The server now closes the connection after 2 to 5 seconds and
   the client reconnects by itself; it is never let in unchecked. A bad token and a suspension are refused as
-  before. If you register a DB resolver (`setDbResolver`), throw a 4xx `ApiError` for a project you refuse; any
-  other error is taken for a failure and retried.
+  before.
 - **Reacting to a chat message no longer drops your own highlight.** The toggle answered only
   `reactionCounts`; it now also answers `userReactions` and `delta`, which the SDK reads. Two toggles at
   once no longer fail or leave the counts wrong. **Client impact:** adding a reaction takes exactly one

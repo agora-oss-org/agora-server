@@ -295,7 +295,7 @@ Sections 1 to 8 describe the server at `6549e93` and are left as written. This s
 | 5 | fixed, not as proposed: the row keeps its words for moderation review (owner's decision, 2026-12-29) and nothing serves them but `GET /reports/moderated` | `0d0a482`, `6de6620` |
 | 6 | fixed | `534fce0`, `3c4f970` |
 | 7 | fixed on the server; the composer needs the app (below) | `801f881`; admin rights `0497ffe` |
-| 8 | server half fixed: a server error closes the transport and the client retries. Refreshing an expired token needs the SDK (below) | the commit adding `realtime-handshake.test.ts` |
+| 8 | server half fixed: a server error closes the transport and the client retries. Refreshing an expired token needs the SDK (below) | `23b86fb` |
 | 9 | fixed | `0497ffe` |
 | 10 | fixed | `member:left` `0497ffe`, `conversation:deleted` `801f881` |
 | 11 | fixed for chat reports; the entity and comment routes are not (below) | `add6895`, `70cf46e` |
@@ -359,8 +359,21 @@ gone answered success (`df7d89e`). Section 7's documentation errors are correcte
 
 **Server follow-ups**
 
-- **Secure chat's socket handshake still answers `unauthorized` for a server error** (`secure-socket.ts`), as standard
-  chat did before item 8. It also does not check that the token was minted for the project it asks for.
+- **Secure chat never checks that a token was minted for the project it is used on**, over REST or the socket.
+  `authWall`, which does, is mounted only in `apps/api/src/routes/index.ts`; `apps/secure-chat/src/app.ts` mounts
+  `resolveProject` alone, and `secure-socket.ts` takes the project from the query. Where one deployment hosts several
+  projects, someone in one who knows a user's id in another can list their devices, use up their one-time keys and
+  start a conversation with them. Existing chats stay closed: those routes ask for membership.
+- **Secure chat's typing events have no room check** (`secure:typing:start` / `stop`): anyone signed in who knows a
+  conversation's id can show themselves typing in it.
+- **Secure chat's socket handshake still answers `unauthorized` for a server error**, as standard chat did before item 8.
+- **During an outage a waiting client reconnects every few seconds, without growing pauses** (item 8): each opened
+  connection resets its backoff.
+- **None of this has run on a hosted Supabase database, or with Redis.**
+- **A direct chat someone left can't be reopened.** `POST /chat/conversations/direct` answers it with their inactive row,
+  and every other route then refuses them (`403 chat/not-a-member`). Reactivate the row there. Older than this branch.
+- **Deleting an account leaves its open sockets in their rooms**, so they receive messages until they disconnect.
+  Disconnect them in `/auth/confirm-account-deletion`. Older than this branch.
 - **16. `filters[hasReplies]` is ignored.** Nothing in a space's chat uses it.
 - **17. No `grants` and no `message:grant`.** Waits for the reputation grants feature.
 - **19. The change-role response has no `user`**, so the name disappears until a refetch. Groups only now.
@@ -371,7 +384,6 @@ gone answered success (`df7d89e`). Section 7's documentation errors are correcte
   the space's now, so what is left concerns groups.
 - **Storage routes take any `entityId`, `commentId` or `spaceId` unchecked**, so a file can be attached to someone else's
   post. Only `chatMessageId` is checked. Outside chat, but the same hole.
-- **Removing a space member has no rank check:** a moderator can remove an admin they could not ban.
 - **The SDK's handle hooks for entity and comment reports answer success and do nothing.** They send the report's id
   where the route reads the content's id. Those routes also store no resolution, so a dismissal reads as `actioned`.
 - **Entity and comment reports carry no space**, because the SDK sends none, so a space's moderators never get them. The

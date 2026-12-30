@@ -667,7 +667,8 @@ io(socketUrl, { auth: { token: accessToken }, query: { projectId }, autoConnect:
 `auth.token`, scope it by `query.projectId`.
 
 A refused handshake is a `connect_error` with the message `unauthorized` or `suspended`. `unauthorized`
-covers a missing, malformed, expired or wrongly signed token and one of another project. The socket client gives
+covers a missing `projectId`, a missing, malformed, expired or wrongly signed token, one of another project, and a
+project that a registered DB resolver refuses with a 4xx. The socket client gives
 up on any `connect_error`, whatever its message (the SDK reconnects when its access token next rotates), so a
 failure on the server's side is not one: the server logs it, waits 2 to 5 seconds and closes the transport, and
 the client reconnects by itself. It is never let in meanwhile.
@@ -688,7 +689,7 @@ so to people who have it open, unless the row says otherwise:
 | `member:left` | `{ conversationId, userId }` (to the conversation room and to that user's own room; also on leaving, being removed or being banned from the space) |
 | `conversation:updated` | `Partial<Conversation> & { id }` (`{ id, name, description }` after an edit, `{ id, postingPermission }` when a change to the space changes who may post in its chat) |
 | `conversation:deleted` | `{ conversationId }` (to the conversation room and to the own room of everyone who had access; also when a space with a chat is deleted) |
-| `conversation:created` | `ConversationPreview`, to the own room `user:<projectId>:<userId>` of every member when a direct or group chat is created, the creator included (`unreadCount: 0`, `lastMessage: null`, no `currentMember`), and of someone added to an existing group (the preview they would fetch, with `currentMember`); never for a space's chat |
+| `conversation:created` | `ConversationPreview`, to the own room `user:<projectId>:<userId>` of every member when a direct or group chat is created, the creator included (`unreadCount: 0`, `lastMessage: null`, no `currentMember`), and of someone added to an existing group (the preview they would fetch, with `currentMember`); never for a space's chat, nor for the channels a steward opens for mediation (their people get a notification instead) |
 | `message:grant` | in the SDK's types, **never sent**: reputation grants are not built |
 | `notification:created` | **not in the SDK's `ServerToClientEvents`** (Agora addition). `UnifiedAppNotification` (full shaped row; room `user:<projectId>:<userId>`, auto-joined on connect) |
 | `connect` / `disconnect` | (built-in) |
