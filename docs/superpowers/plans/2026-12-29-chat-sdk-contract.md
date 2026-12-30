@@ -54,6 +54,10 @@ The SDK source is at `/Users/jenova/projects/jenova-marie/agora-sdk/packages/cor
 - `requireMember` and the socket's room join also require active space membership or ownership
   for a `type: "space"` conversation, so stale rows grant nothing.
 - `member:joined` is emitted when the space-conversation read first adds someone.
+- A `type: "space"` conversation with no `spaceId` (a duplicate detached by Task 1's migration)
+  grants access to nobody through the chat routes or the socket.
+- A space's conversation can be deleted or updated only by the space's owner or admins, never by
+  whoever happened to open it first (`DELETE` / `PATCH /chat/conversations/:id`).
 - Socket hardening: typing is relayed only from a socket in that room; the token's project is
   compared with the handshake's.
 - Integration tests, negatives first: after leave, after remove and after ban, the REST list, send
