@@ -11,18 +11,26 @@ const inet = customType<{ data: string; driverData: string }>({
   dataType: () => "inet",
 });
 
+/** Every recordable event. Must match the migration's `security_events_event_type_chk` exactly. */
+export const SECURITY_EVENT_TYPES = [
+  "signup", "signup_rejected", "login", "logout", "oauth_login", "external_login",
+  "token_refresh", "token_reuse_detected", "password_change", "password_reset_request",
+  "password_reset_complete", "email_verify", "verification_email_request",
+  "account_deletion_request", "account_deletion_complete",
+] as const;
+
 export const securityEvents = pgTable("security_events", {
   id: uuid("id").primaryKey().defaultRandom(),
   projectId: uuid("project_id").notNull().references(() => projects.id, { onDelete: "cascade" }),
   occurredAt: timestamp("occurred_at", { withTimezone: true }).defaultNow().notNull(),
-  eventType: text("event_type").notNull(),
-  outcome: text("outcome").notNull(),
+  eventType: text("event_type", { enum: SECURITY_EVENT_TYPES }).notNull(),
+  outcome: text("outcome", { enum: ["success", "failure"] }).notNull(),
   profileId: uuid("profile_id"),
   ip: inet("ip"),
   userAgent: text("user_agent"),
   deviceId: text("device_id"),
   identifier: text("identifier"),
-  service: text("service").notNull(),
+  service: text("service", { enum: ["api", "secure-chat"] }).notNull(),
   detail: jsonb("detail").notNull().default(sql`'{}'::jsonb`),
 }, (t) => [
   index("security_events_time_idx").on(t.projectId, t.occurredAt.desc()),

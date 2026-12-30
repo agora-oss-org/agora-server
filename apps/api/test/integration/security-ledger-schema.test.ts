@@ -3,15 +3,10 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { randomUUID } from "node:crypto";
 import { eq, sql } from "drizzle-orm";
+import { SECURITY_EVENT_TYPES } from "@agora/core/lib/security-events";
 import { createProject, deleteProject } from "./helpers.js";
 import { getDb } from "../../src/db/index.js";
 import { securityActivityHourly, securityEvents } from "../../src/db/schema/index.js";
-
-const EVENT_TYPES = [
-  "signup", "signup_rejected", "login", "logout", "oauth_login", "external_login", "token_refresh",
-  "token_reuse_detected", "password_change", "password_reset_request", "password_reset_complete",
-  "email_verify", "verification_email_request", "account_deletion_request", "account_deletion_complete",
-];
 
 /** Run a statement expected to violate a constraint; returns the Postgres constraint name. */
 async function violatedConstraint(run: () => PromiseLike<unknown>): Promise<string | undefined> {
@@ -67,13 +62,13 @@ describe("security ledger schema (integration)", () => {
   it("accepts every event type for a profile_id that matches no profile", async () => {
     const profileId = randomUUID();
     await getDb().insert(securityEvents).values(
-      EVENT_TYPES.map((eventType) => ({
-        projectId, eventType, outcome: "success", service: "api", profileId, ip: "203.0.113.7",
+      SECURITY_EVENT_TYPES.map((eventType) => ({
+        projectId, eventType, outcome: "success" as const, service: "api" as const, profileId, ip: "203.0.113.7",
       })),
     );
 
     const rows = await getDb().select().from(securityEvents).where(eq(securityEvents.profileId, profileId));
-    expect(rows.map((r) => r.eventType).sort()).toEqual([...EVENT_TYPES].sort());
+    expect(rows.map((r) => r.eventType).sort()).toEqual([...SECURITY_EVENT_TYPES].sort());
     expect(rows[0]).toMatchObject({ ip: "203.0.113.7", detail: {}, identifier: null });
     expect(rows[0]!.occurredAt).toBeInstanceOf(Date);
   });
@@ -83,7 +78,10 @@ describe("security ledger schema (integration)", () => {
     ["outcome", { outcome: "maybe" }, "security_events_outcome_chk"],
     ["service", { service: "scorer" }, "security_events_service_chk"],
   ])("rejects an unknown %s", async (_column, override, constraint) => {
-    const row = { projectId, eventType: "login", outcome: "failure", service: "api", ...override };
+    // Cast: the column types already forbid these values; the check constraint is what's under test.
+    const row = {
+      projectId, eventType: "login", outcome: "failure", service: "api", ...override,
+    } as typeof securityEvents.$inferInsert;
     expect(await violatedConstraint(() => getDb().insert(securityEvents).values(row))).toBe(constraint);
   });
 
