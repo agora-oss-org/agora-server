@@ -12,7 +12,7 @@ import { invalidateAuthProvider } from "../../src/lib/auth/index.js";
 import { NativeAuthProvider } from "../../src/lib/auth/native-provider.js";
 import { setEmailSender, type EmailSender } from "../../src/lib/auth/email/sender.js";
 import { env } from "../../src/lib/env.js";
-import { mintSession } from "../../src/lib/tokens.js";
+import { mintSession, revokeAllForProfile } from "../../src/lib/tokens.js";
 
 // The OAuth callback's only un-hermetic step is Supabase's code exchange; stub that one boundary and
 // run the rest of the handler (state lookup, profile upsert, session mint, redirect) for real.
@@ -21,6 +21,12 @@ vi.mock("../../src/lib/oauth.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../src/lib/oauth.js")>()),
   oauthConfigured: () => true,
   pkceClient: () => ({ client: { auth: oauth }, dump: () => ({}) }),
+}));
+
+// The allowlist is read from env at import; stand in for it so the session responses can be checked both ways.
+const readonlyLogin = vi.hoisted(() => ({ email: "" }));
+vi.mock("../../src/lib/settings-readonly.js", () => ({
+  isSettingsReadonly: (p: { email?: string | null }) => !!p.email && p.email === readonlyLogin.email,
 }));
 
 type EventType = (typeof securityEvents.$inferSelect)["eventType"];
@@ -246,6 +252,18 @@ describe("auth paths write security events (integration)", () => {
     });
   });
 
+  it("tells a client whether its login is settings-read-only, at sign-in and at refresh", async () => {
+    readonlyLogin.email = "demo@example.com";
+    for (const [email, expected] of [["demo@example.com", true], ["plain@example.com", false]] as const) {
+      await account(email);
+      const signed = await signIn(email);
+      expect(signed.body.user.settingsReadonly).toBe(expected);
+      const refreshed = await post("/request-new-access-token", { refreshToken: signed.body.refreshToken });
+      expect(refreshed.body.user.settingsReadonly).toBe(expected);
+    }
+    readonlyLogin.email = "";
+  });
+
   describe("refresh tokens", () => {
     const refresh = (refreshToken: string) => post("/request-new-access-token", { refreshToken });
 
@@ -265,15 +283,27 @@ describe("auth paths write security events (integration)", () => {
       await getDb().update(refreshTokens).set({ rotatedAt: new Date(Date.now() - 120_000) })
         .where(eq(refreshTokens.tokenHash, createHash("sha256").update(refreshToken).digest("hex")));
 
-      for (const count of [1, 2]) { // 1: rotated past grace · 2: already revoked
+      // 1: rotated past grace · 2: the family is revoked by then
+      for (const [count, reason] of [[1, "rotated"], [2, "revoked"]] as const) {
         const res = await refresh(refreshToken);
         expect(res.status).toBe(401);
         expect(res.body.code).toBe("auth/refresh-reused");
         expect(await lastEvent(projectId, "token_reuse_detected", count)).toMatchObject({
-          outcome: "failure", profileId: user.id, detail: {},
+          outcome: "failure", profileId: user.id, detail: { reason },
         });
       }
       expect(await rowsOf(projectId, "token_refresh")).toHaveLength(1);
+    });
+
+    it("records reuse after a global sign-out as revoked, not rotated", async () => {
+      const user = await createUser(projectId);
+      const { refreshToken } = await mintSession(projectId, user.id, "visitor");
+      await revokeAllForProfile(user.id);
+
+      expect((await refresh(refreshToken)).status).toBe(401);
+      expect(await lastEvent(projectId, "token_reuse_detected")).toMatchObject({
+        outcome: "failure", profileId: user.id, detail: { reason: "revoked" },
+      });
     });
 
     it("records nothing for an unknown token", async () => {

@@ -17,7 +17,9 @@ function parseFilters<Output>(schema: z.ZodType<Output, z.ZodTypeDef, unknown>, 
   const result = schema.safeParse(c.req.query());
   if (!result.success) {
     const issue = result.error.issues[0];
-    throw Errors.badRequest("security/invalid-filter", issue?.message ?? "Invalid filter", issue?.path.join(".") || undefined);
+    // An unknown name has no path of its own; name it as the field.
+    const field = issue?.code === "unrecognized_keys" ? issue.keys[0] : issue?.path.join(".");
+    throw Errors.badRequest("security/invalid-filter", issue?.message ?? "Invalid filter", field || undefined);
   }
   return result.data;
 }
@@ -35,6 +37,7 @@ export const adminSecurityRoutes = new Hono<{ Variables: Variables }>()
     if (q.outcome) filters.push(eq(t.outcome, q.outcome));
     if (q.profileId) filters.push(sql`${t.profileId} = ${q.profileId}::uuid`);
     if (q.ip) filters.push(sql`${t.ip} = ${q.ip}::inet`);
+    if (q.ipRange) filters.push(sql`${t.ip} <<= ${q.ipRange}::cidr`);
     if (q.identifier) filters.push(eq(t.identifier, q.identifier));
     if (q.since) filters.push(sql`${t.occurredAt} >= ${q.since}::timestamptz`);
     if (q.until) filters.push(sql`${t.occurredAt} < ${q.until}::timestamptz`);
@@ -57,6 +60,7 @@ export const adminSecurityRoutes = new Hono<{ Variables: Variables }>()
     const filters: SQL[] = [eq(t.projectId, c.var.projectId)];
     if (q.profileId) filters.push(sql`${t.profileId} = ${q.profileId}::uuid`);
     if (q.ip) filters.push(sql`${t.ip} = ${q.ip}::inet`);
+    if (q.ipRange) filters.push(sql`${t.ip} <<= ${q.ipRange}::cidr`);
     if (q.routeClass) filters.push(eq(t.routeClass, q.routeClass));
     if (q.since) filters.push(sql`${t.hour} >= ${q.since}::timestamptz`);
     if (q.until) filters.push(sql`${t.hour} < ${q.until}::timestamptz`);

@@ -90,7 +90,7 @@ async function sessionResponse(projectId: string, profile: ProfileRow) {
     authBits(projectId, profile),
   ]);
   const { accessToken, refreshToken } = await mintSession(projectId, profile.id, profile.role, operator, steward, owner, admin, settingsReadonly);
-  return { user: shapeAuthUser(profile, suspensions, operator, steward, owner, admin), accessToken, refreshToken };
+  return { user: shapeAuthUser(profile, suspensions, operator, steward, owner, admin, settingsReadonly), accessToken, refreshToken };
 }
 
 export const authRoutes = new Hono<{ Variables: Variables }>()
@@ -155,8 +155,8 @@ export const authRoutes = new Hono<{ Variables: Variables }>()
   .post("/request-new-access-token", async (c) => {
     const projectId = c.var.projectId;
     const body = parseBody(refreshSchema, await c.req.json().catch(() => ({})), "auth");
-    const { profileId, ...tokens } = await rotateRefreshToken(projectId, body.refreshToken, (reusedBy) =>
-      recordSecurityEvent(c, { type: "token_reuse_detected", outcome: "failure", profileId: reusedBy }));
+    const { profileId, ...tokens } = await rotateRefreshToken(projectId, body.refreshToken, (reusedBy, reason) =>
+      recordSecurityEvent(c, { type: "token_reuse_detected", outcome: "failure", profileId: reusedBy, detail: { reason } }));
     recordSecurityEvent(c, { type: "token_refresh", outcome: "success", profileId });
     // Return the user with the rotated tokens. The SDK's refresh/session-restore path calls
     // setUser(result.user), so omitting it would wipe the current user from the store on every
@@ -170,7 +170,7 @@ export const authRoutes = new Hono<{ Variables: Variables }>()
     return c.json({
       ...tokens,
       user: profile && bits
-        ? shapeAuthUser(profile, suspensions, bits.operator, bits.steward, bits.owner, bits.admin)
+        ? shapeAuthUser(profile, suspensions, bits.operator, bits.steward, bits.owner, bits.admin, bits.settingsReadonly)
         : undefined,
     });
   })

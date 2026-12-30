@@ -61,6 +61,11 @@ describe("shapeAuthUser", () => {
     expect(u.suspensions).toEqual([{ reason: "rule", startDate: iso, endDate: null }]);
   });
 
+  it("carries the settings-read-only flag, false unless set", () => {
+    expect(shapeAuthUser(row).settingsReadonly).toBe(false);
+    expect(shapeAuthUser(row, [], false, false, false, false, true).settingsReadonly).toBe(true);
+  });
+
   it("defaults suspensions to an empty array", () => {
     expect(shapeAuthUser(row).suspensions).toEqual([]);
   });

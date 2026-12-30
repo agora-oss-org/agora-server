@@ -70,6 +70,8 @@ For client authors:
   `/secure` handshake `unauthorized`.
 
 ### Changed
+- **The signal ledger reads reject unknown query parameters** with `400 security/invalid-filter`; they were
+  ignored before, so a misspelt filter returned unfiltered rows.
 - **A space member's `joinedAt` is when they became a member**: approving a join request and lifting a ban now
   set it. It was when they asked to join, or first joined, so member lists order them by the new date.
 - **Deleting a chat message hides it and keeps it**, whatever `CONTENT_DELETE_MODE` says, so a moderator can
@@ -142,6 +144,9 @@ For client authors:
   the same `404` instead of a `500`.
 
 ### Added
+- **Signal ledger reads take `ipRange`** (CIDR, IPv4 or IPv6) on `GET /admin/security/events` and `/activity`.
+- **`token_reuse_detected` records why:** `detail.reason` is `rotated` or `revoked`.
+- **The auth user carries `settingsReadonly`** (sign-in, sign-up and token refresh responses).
 - **`POST /chat/conversations` answers the creator's inbox row**: `currentMember`, `unreadCount`, `lastMessage` and
   `otherMembers` besides what it answered before. The SDK's `createGroup` puts the reply straight into its inbox,
   where a new group had no members to name it by and its creator no admin role.

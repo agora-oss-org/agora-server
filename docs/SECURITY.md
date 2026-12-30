@@ -349,7 +349,7 @@ off switch**. If you run Agora, **your privacy notice should reflect this sectio
 | IP address | Empty when no valid address was forwarded |
 | User agent | As sent by the client, cut to 512 characters |
 | Attempted email | Lower-cased. Stored on email sign-ups (accepted and rejected), failed sign-ins, password-reset requests and verification-email requests, whether or not an account exists |
-| Small fixed details | Reason for a rejected sign-up or failed sign-in, sign-in method, whether a sign-up needs confirmation, OAuth provider, whether an OAuth or external sign-in created the account, whether an OAuth callback was a sign-in or a link, verification type, deletion mode. Each event has a fixed list of allowed fields; anything else is discarded |
+| Small fixed details | Reason for a rejected sign-up or failed sign-in, sign-in method, whether a sign-up needs confirmation, OAuth provider, whether an OAuth or external sign-in created the account, whether an OAuth callback was a sign-in or a link, verification type, deletion mode, whether a reused refresh token had been rotated or revoked. Each event has a fixed list of allowed fields; anything else is discarded |
 | Service, device id | The service is always `api` today; the device id column is reserved and always empty |
 
 **`security_activity_hourly` — request totals, not individual requests.** One row per hour, account (empty

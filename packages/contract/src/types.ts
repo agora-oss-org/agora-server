@@ -112,6 +112,9 @@ export interface AuthUser extends User {
   // Agora extension: true when this identity holds a steward grant (DB-backed, operator-granted) —
   // a trust tier between member and operator that gates the admin Steward (conflict-resolution) tab.
   isSteward: boolean;
+  // Agora extension: true for a settings-read-only login (env allowlist), which is refused settings saves,
+  // role grants and the signal ledger. Lets a client hide those screens; the server enforces regardless.
+  settingsReadonly: boolean;
 }
 
 // ─── reports / moderation ──────────────────────────────────────────────────

@@ -36,7 +36,9 @@ lastActive, createdAt, updatedAt, spaceReputation?`
 - `spaceReputation?` (number): space-scoped reputation, present only when the request supplies
   `spaceReputationId` (v7.8.2 #6); absent for spaces the caller can't read.
 - **User** (public) = UserFull minus `email, secureMetadata, isVerified, isActive, lastActive, updatedAt`
-- **AuthUser** = UserFull minus `secureMetadata`, plus `suspensions[]{reason?, startDate, endDate?}`, `authMethods[]`
+- **AuthUser** = UserFull minus `secureMetadata`, plus `suspensions[]{reason?, startDate, endDate?}`, `authMethods[]`, and the Agora flags `isOperator`,
+  `isProjectOwner`, `isProjectAdmin`, `isSteward`, `settingsReadonly` (refused settings saves, role grants
+  and the signal ledger)
 - `GET /users/suggestions?query=` — username/name substring search, bare `User[]`.
 - **Session response** (sign-in, and sign-up with auto-confirm) = `{ user: AuthUser, accessToken, refreshToken }`
 - **Sign-up with email confirmation enabled** returns `{ status: "confirmation_required", email }` (`200`,

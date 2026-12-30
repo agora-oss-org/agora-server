@@ -325,7 +325,8 @@ export function shapeAuthUser(
   isOperator = false,
   isSteward = false,
   isProjectOwner = false,
-  isProjectAdmin = false
+  isProjectAdmin = false,
+  settingsReadonly = false
 ): AuthUser {
   return {
     ...(shapeUser(row) as User),
@@ -344,6 +345,7 @@ export function shapeAuthUser(
     isSteward,
     isProjectOwner,
     isProjectAdmin,
+    settingsReadonly,
   };
 }
 

@@ -630,12 +630,17 @@ URL, and a token minted for another project gets `401` from the auth wall.
 | `identifier` | ✅ | — | attempted email, exact match, case ignored |
 | `routeClass` | — | ✅ | one of the route classes below |
 | `profileId` | ✅ | ✅ | account UUID |
-| `ip` | ✅ | ✅ | one exact IPv4 or IPv6 address (no ranges) |
+| `ip` | ✅ | ✅ | one exact IPv4 or IPv6 address |
+| `ipRange` | ✅ | ✅ | a network in CIDR form, IPv4 or IPv6 (`10.0.0.0/8`, `2001:db8:1:2::/64`); no address bits set past the prefix |
 | `since` | ✅ | ✅ | inclusive; ISO 8601 in UTC, ending in `Z` |
 | `until` | ✅ | ✅ | exclusive; same format. On activity both bounds compare with the **start** of the hour |
 
-An invalid value is `400 security/invalid-filter` with `field` naming the parameter. An unrecognised
-parameter **name** is ignored, so a misspelt filter returns unfiltered rows.
+An invalid value, or an unrecognised parameter **name**, is `400 security/invalid-filter` with `field`
+naming the parameter, so a misspelt filter never returns unfiltered rows.
+
+`token_reuse_detected` events carry `detail.reason`: `rotated` (a token already exchanged, used again past
+the grace window) or `revoked` (a token ended by sign-out, password change, suspension or an earlier reuse).
+Events recorded before this was added have no reason.
 
 - **Event types:** `signup`, `signup_rejected`, `login`, `logout`, `oauth_login`, `external_login`,
   `token_refresh`, `token_reuse_detected`, `password_change`, `password_reset_request`,
