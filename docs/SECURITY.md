@@ -367,6 +367,10 @@ ciphertext, conversation or group ids.
 |---|---|---|
 | `security_events` | `SECURITY_EVENT_RETENTION_DAYS` | 180 days |
 | `security_activity_hourly` | `SECURITY_ACTIVITY_RETENTION_DAYS` | 90 days |
+| `security_flags` (what the detection rules raised; holds IPs and emails) | `SECURITY_EVENT_RETENTION_DAYS`, counted from when the flag was last seen, whatever its status | 180 days |
+| `security_alert_deliveries` (when an alert was sent, no IPs or emails) | `SECURITY_EVENT_RETENTION_DAYS`, counted from its creation | 180 days |
+
+A flag's evidence can outlive the hourly counts it was drawn from.
 
 **Nothing expires unless the purge runs.** `POST /internal/cron/purge-security-ledger` deletes older rows.
 The bundled `cron` service calls it daily at 03:30 UTC and needs `CRON_SECRET` set; without that service,
@@ -379,7 +383,7 @@ backups keep their own copies.
 ### Who can read it
 
 - **Project owners and admins, and platform operators**, for one project at a time, through
-  `GET /v7/:projectId/admin/security/events` and `…/activity` ([MANIFEST](MANIFEST.md), *admin/security*).
+  `GET /v7/:projectId/admin/security/events` and `…/activity`, and `…/flags` for detection flags ([MANIFEST](MANIFEST.md), *admin/security*).
 - **Never settings-read-only logins** (`OPERATOR_RO_EMAILS`), even when they own the project
   (`403 security/ledger-denied`).
 - ⚠️ **Anyone who can open an exposed demo with its default login.** The `demo` compose profile pre-fills its

@@ -641,7 +641,8 @@ entrypoint — firewall the now-internal `:4000`/`:4001`/
 
 **Your instance records IP addresses and emails.** Agora always keeps sign-in/account events (IP, user
 agent, attempted email) for `SECURITY_EVENT_RETENTION_DAYS` (default 180) and hourly request counts per
-account and IP for `SECURITY_ACTIVITY_RETENTION_DAYS` (default 90). The bundled `cron` service purges older
+account and IP for `SECURITY_ACTIVITY_RETENTION_DAYS` (default 90). Security
+flags and alert records are kept as long as events. The bundled `cron` service purges older
 rows daily, but only when `CRON_SECRET` is set. Keep `RATE_LIMIT_TRUSTED_HOPS` equal to your proxy count or
 a wrong or empty IP is recorded; with a proxy in front of the bundled Caddy, set `TRUSTED_PROXIES` too
 ([how](../deploy/proxy/README.md#plain-http--behind-an-external-tls-terminator)). Your privacy notice should cover this: see

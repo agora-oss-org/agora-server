@@ -64,7 +64,8 @@ and `/v7/:projectId/...` shape (contract in `docs/MANIFEST.md`):
 
 - **Signal ledger** (`§admin/security`) — project-admin reads over recorded security evidence:
   `GET /admin/security/events` (sign-in and account events) and `GET /admin/security/activity` (hourly
-  request counts), filterable by account, IP and time. Refused to settings-read-only logins. See
+  request counts), filterable by account, IP and time; `GET /admin/security/flags` (what the detection rules
+  raised; dismiss and annotate) and `GET /admin/security/status`. Refused to settings-read-only logins. See
   [[Security]].
 
 New contract-affecting behavior is announced in-band: legacy sort aliases (e.g. `sortBy=new`) now emit

@@ -159,3 +159,21 @@ exceptions:
   - subject: GET /admin-security/activity
     target: docs/MANIFEST.md
     reason: nested mount; documented under its real path, /admin/security/activity
+  - subject: GET /admin-security/flags
+    target: docs/MANIFEST.md
+    reason: nested mount; documented under its real path, /admin/security/flags
+  - subject: GET /admin-security/flags/:id
+    target: docs/MANIFEST.md
+    reason: nested mount; documented under its real path, /admin/security/flags/:id
+  - subject: POST /admin-security/flags/:id/dismiss
+    target: docs/MANIFEST.md
+    reason: nested mount; documented under its real path, /admin/security/flags/:id/dismiss
+  - subject: PATCH /admin-security/flags/:id
+    target: docs/MANIFEST.md
+    reason: nested mount; documented under its real path, /admin/security/flags/:id
+  - subject: GET /admin-security/status
+    target: docs/MANIFEST.md
+    reason: nested mount; documented under its real path, /admin/security/status
+  - subject: POST /admin-security/alerts/test
+    target: docs/MANIFEST.md
+    reason: nested mount; documented under its real path, /admin/security/alerts/test

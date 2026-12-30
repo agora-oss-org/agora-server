@@ -92,7 +92,8 @@ A few deploy-significant knobs beyond the data plane:
   demo login without risking the deployment's own config. Unset = off.
 - **Security ledger** — Agora always records sign-in/account events (IP, user agent, attempted email) and
   hourly request counts per account and IP; there is no off switch. `SECURITY_EVENT_RETENTION_DAYS`
-  (default 180) and `SECURITY_ACTIVITY_RETENTION_DAYS` (default 90) set how long rows are kept, applied by
+  (default 180, also for security flags and alert records) and `SECURITY_ACTIVITY_RETENTION_DAYS` (default 90)
+  set how long rows are kept, applied by
   a daily job in the bundled `cron` service — which needs `CRON_SECRET`, or nothing expires. Reflect this
   in your privacy notice. See [[Security]].
 - **Security alert targets** — `SECURITY_ALERT_ALLOW_PRIVATE_TARGETS` (default `false`) will let security

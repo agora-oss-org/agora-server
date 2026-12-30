@@ -150,8 +150,15 @@ For client authors:
   runs each project's detection rules over the signal ledger and writes `security_flags`. A flag is updated while
   its rule keeps matching, expires after 24 hours without a match, and is not raised again for a dismissed subject
   until the dismissal ends. The bundled `cron` service calls it every 2 minutes and needs `CRON_SECRET`; without that
-  service, schedule one of the two yourself. There is no API to read flags yet. New counters:
+  service, schedule one of the two yourself. New counters:
   `agora_security_flags_raised_total` and `agora_security_rule_failures_total`.
+- **Security flags API** (project admins, not settings-read-only logins): `GET /admin/security/flags` (filterable,
+  paginated) and `/flags/:id`, `POST /flags/:id/dismiss` (raises nothing for that rule and subject for 24 hours),
+  `PATCH /flags/:id` (note), and `GET /admin/security/status` (last run, which rules can run, last alert, and recent
+  events without a usable IP address).
+- **The security ledger purge also deletes flags and alert records** older than `SECURITY_EVENT_RETENTION_DAYS`, flags
+  of every status by when they were last seen. `POST /internal/cron/purge-security-ledger` answers `flags` and
+  `deliveries` counts as well.
 - **`GET` / `PATCH /settings/security`**: per-project security-detection settings (each rule's switch, severity and
   thresholds, public mail domains, alert cooldown and alert target). Reading needs a ledger reader, saving a project
   owner who is not settings-read-only. The alert URL, secret and token are never returned, and pointing the URL at

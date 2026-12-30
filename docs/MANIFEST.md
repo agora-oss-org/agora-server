@@ -609,7 +609,7 @@ operator JWT; `400 social/read-receipts-disabled` if the project's `readReceipts
 | GET | `/admin/social/read-receipts` (operator; live coverage → `SocialReadReceipts { spaces: ReceiptSpace[], asOf }`) | ✅ |
 | PATCH | `/admin/social/read-receipts/spaces/:spaceId` (operator; `{ enabled: boolean }` → `{ spaceId, readReceiptsEnabled }`) | ✅ |
 
-### admin/security — signal ledger and alerts (Agora extension; project-admin, not an SDK hook)
+### admin/security — signal ledger, detection flags and alerts (Agora extension; project-admin, not an SDK hook)
 Read-only access to the security events and hourly request counters Agora records (what is stored, for how
 long, and its limits: [`SECURITY.md`](SECURITY.md#-what-agora-records-about-requests)). Responses carry IP
 addresses and attempted sign-in emails: never relay them to a member-facing surface. `userAgent` and
@@ -618,13 +618,18 @@ addresses and attempted sign-in emails: never relay them to a member-facing surf
 |---|---|---|
 | GET | `/admin/security/events` (project-admin; newest first → `{ data: SecurityEvent[], pagination }`) | ✅ |
 | GET | `/admin/security/activity` (project-admin; newest hour first → `{ data: SecurityActivity[], pagination }`) | ✅ |
+| GET | `/admin/security/flags` (project-admin; most recently seen first → `{ data: SecurityFlag[], pagination }`) | ✅ |
+| GET | `/admin/security/flags/:id` (project-admin; → `SecurityFlag`) | ✅ |
+| POST | `/admin/security/flags/:id/dismiss` (project-admin; `{ note? }`; open flags only → `SecurityFlag`) | ✅ |
+| PATCH | `/admin/security/flags/:id` (project-admin; `{ note: string \| null }`, any status → `SecurityFlag`) | ✅ |
+| GET | `/admin/security/status` (project-admin; → `SecurityDetectorStatus`) | ✅ |
 | POST | `/admin/security/alerts/test` (project **owner**, not settings-read-only; no body; sends a marked sample to the saved alert target → `{ status: "sent" \| "not-configured" }` or `{ status: "failed", reason }`, all `200`; one per project per 10 s unless `not-configured`, else `429 security/alert-test-too-soon`) | ✅ |
 
 **Gate.** Project admin, owner or platform operator, else `403`; a settings-read-only principal is refused
 even when it is an owner (`403 security/ledger-denied`). Results are always limited to the project in the
 URL, and a token minted for another project gets `401` from the auth wall.
 
-**Query parameters** (all optional, combined with AND; plus the standard `page` / `limit`, max 100):
+**Query parameters of `events` and `activity`** (all optional, combined with AND; plus the standard `page` / `limit`, max 100):
 
 | Parameter | events | activity | Value |
 |---|---|---|---|
@@ -654,6 +659,29 @@ Events recorded before this was added have no reason.
   `admin`, `steward`, `roles`, `social`, `push-notifications`, `match`, `secure-chat`, `other`.
 
 Response shapes: [`MODELS.md`](MODELS.md) → *SecurityEvent / SecurityActivity*.
+
+**Flags.** A detection rule that matches raises one flag per subject and updates it while it keeps matching.
+A flag is evidence, not a verdict. It carries IP addresses and emails under the same gate as the ledger.
+- **Filters** on `GET /flags`, all optional and combined with AND, plus `page` / `limit`: `status` (`open` \|
+  `dismissed` \| `expired`), `severity` (`low` \| `medium` \| `high`), `rule` (a rule key), `subjectType` (`ip` \|
+  `ip_range` \| `profile` \| `email` \| `email_domain`), `subjectValue` (exact match, up to 320 characters), `since`
+  (inclusive) and `until` (exclusive), both compared with `lastSeenAt`. Errors as above.
+- **Dismissing** sets `suppressUntil` 24 hours ahead. Until then the same rule and subject raise nothing; after it a
+  match raises a new flag. A flag that is not open is `409 security/flag-not-open`. Without a `note` (or a body) the
+  flag keeps the note it has.
+- **Notes** are trimmed, 1 to 2,000 characters, with no control characters except newline and tab. `null` on `PATCH`
+  clears one; an empty string is refused. A bad body, or an unknown key in it, is `400 security/invalid-body`.
+- An `:id` that is not a UUID is `400 security/invalid-filter` with `field: "id"`. A flag of another project is
+  `404 security/flag-not-found`, as a missing one is.
+
+**Detector status.** `GET /status` reports the last run, whether one is `running`, and per rule whether it is `on`,
+`off` (`reason: "disabled"`) or `unavailable` (`ledger-too-young`: the ledger doesn't cover the dormant period yet;
+`retention-too-short`: it never will at the present retention). All run fields are null or zero for a project that was
+never checked. `alerts.lastDelivery` is the latest alert, without its target. `ledger` counts the events of the last
+24 hours that have no IP address, or a private one: the IP rules can't use those, and many of them mean the proxy
+chain is mis-set.
+
+Response shapes: [`MODELS.md`](MODELS.md) → *SecurityFlag / SecurityDetectorStatus*.
 
 **Security alerts.** When the checker finds new `medium` or `high` flags, it sends the alert target from
 `/settings/security` one `POST` per rule, at most once per `alertCooldownMinutes`; flags raised meanwhile are

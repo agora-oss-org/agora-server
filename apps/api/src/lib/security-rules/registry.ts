@@ -1,5 +1,5 @@
 // Every detection rule, in one list. A rule over another data source implements the same shape.
-import type { ResolvedSecurityConfig, SecurityRuleKey } from "@agora-server/contract";
+import type { ResolvedSecurityConfig, SecurityRuleStatus } from "@agora-server/contract";
 import { ACTIVITY_RULES, dormantCoverage } from "./activity-rules.js";
 import { EVENT_RULES } from "./event-rules.js";
 import type { Rule } from "./types.js";
@@ -10,12 +10,7 @@ export const RULES: readonly Rule[] = [...EVENT_RULES, ...ACTIVITY_RULES];
 export const runnableRules = (config: ResolvedSecurityConfig): Rule[] =>
   RULES.filter((rule) => config.rules[rule.key].enabled);
 
-export type RuleAvailability = {
-  rule: SecurityRuleKey;
-  /** `unavailable`: switched on, but it can't judge anything yet or with this deployment's settings. */
-  state: "on" | "off" | "unavailable";
-  reason?: "disabled" | "ledger-too-young" | "retention-too-short";
-};
+export type RuleAvailability = Omit<SecurityRuleStatus, "title">;
 
 /** Whether each rule is running for the project, and if not, why. */
 export function ruleAvailability(

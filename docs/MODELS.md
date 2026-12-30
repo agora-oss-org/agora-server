@@ -212,3 +212,14 @@ identifier?(attempted email, lower-cased), service(api|secure-chat; only api tod
 SecurityActivity: `hour(start of the hour, UTC), profileId?, ip?, routeClass, isWrite, requests,
 denied(401+403), notFound(404), rateLimited(429), errors(5xx)`. One row per hour + account + IP + route
 class + read/write.
+
+## SecurityFlag / SecurityDetectorStatus (Agora extension; project-admin only)
+SecurityFlag: `id, source(ledger), rule, ruleTitle, severity(low|medium|high), status(open|dismissed|expired),
+subjectType(ip|ip_range|profile|email|email_domain), subjectValue, count(at the last match), peakCount,
+evidence(jsonb, fixed keys per rule), firstSeenAt, lastSeenAt, alerted(bool), alertSeverity?(when last alerted),
+dismissedById?, dismissedAt?, suppressUntil?, note?, createdAt, updatedAt`. Absent values are `null`.
+SecurityDetectorStatus: `lastStartedAt?, lastFinishedAt?, lastError?, rulesRun, rulesFailed, rowsCapped(rules that hit
+the subject limit), running(bool), rules[{rule, title, state(on|off|unavailable),
+reason?(disabled|ledger-too-young|retention-too-short)}], alerts{configured(bool), lastDelivery?{rule,
+status(pending|sent|failed), attempts, lastError?, createdAt, sentAt?}}, ledger{recentRowsWithoutIp,
+recentRowsWithPrivateIp}`. Only `reason` is left out when it doesn't apply; the others are `null`.

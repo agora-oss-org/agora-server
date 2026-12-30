@@ -1,6 +1,7 @@
 // Security detection: the literal sets shared by the database schema, the API and the admin app.
 // Rules read the signal ledger and raise flags; high and medium flags alert by webhook.
 import { z } from "zod";
+import { pageParams, timeFilter } from "./query-filters.js";
 
 export const SECURITY_RULES = [
   "signup_flood_ip", "signup_flood_domain", "login_guessing_source", "login_guessing_target",
@@ -165,4 +166,98 @@ export interface ResolvedSecurityConfig {
 /** What the API returns. The alert URL, secret and token are write-only. */
 export interface SecurityConfigView extends Omit<ResolvedSecurityConfig, "alert"> {
   alert: { format: AlertFormat; configured: boolean; host: string | null; secretSet: boolean; tokenSet: boolean };
+}
+
+// ── Flags and detector status (GET /admin/security/flags, /status) ──
+// Project-admin evidence: like the ledger's, these shapes carry IPs and emails and must never be embedded
+// in a member-facing response.
+
+export interface SecurityFlag {
+  id: string;
+  /** What the rule read: always "ledger" today. */
+  source: string;
+  rule: SecurityRuleKey;
+  ruleTitle: string;
+  severity: FlagSeverity;
+  status: FlagStatus;
+  subjectType: FlagSubjectType;
+  subjectValue: string;
+  /** The rule's headline number at its last match, and the highest it has been. */
+  count: number;
+  peakCount: number;
+  /** Allowlisted per rule. Sample emails in it are client-supplied: untrusted text. */
+  evidence: Record<string, unknown>;
+  firstSeenAt: string;
+  lastSeenAt: string;
+  /** Whether an alert has covered this flag, and the severity it had then. */
+  alerted: boolean;
+  alertSeverity: FlagSeverity | null;
+  dismissedById: string | null;
+  dismissedAt: string | null;
+  /** Until then the same rule and subject raise nothing. */
+  suppressUntil: string | null;
+  note: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** `since` is inclusive, `until` exclusive; both compare against `lastSeenAt`. */
+export const securityFlagsQuerySchema = z.object({
+  status: z.enum(FLAG_STATUSES).optional(),
+  severity: z.enum(FLAG_SEVERITIES).optional(),
+  rule: z.enum(SECURITY_RULES).optional(),
+  subjectType: z.enum(FLAG_SUBJECT_TYPES).optional(),
+  subjectValue: z.string().trim().min(1).max(320).refine((v) => !v.includes("\0"), "Invalid subject").optional(),
+  since: timeFilter.optional(),
+  until: timeFilter.optional(),
+  ...pageParams,
+}).strict();
+export type SecurityFlagsQuery = z.infer<typeof securityFlagsQuerySchema>;
+
+export const SECURITY_FLAG_NOTE_MAX = 2000;
+const flagNote = z.string().trim().min(1).max(SECURITY_FLAG_NOTE_MAX)
+  .refine((v) => !UNSTORABLE.test(v.replace(/[\n\t]/g, "")), "Control characters are not allowed");
+
+/** POST /admin/security/flags/:id/dismiss. Without a note, the flag keeps the one it has. */
+export const dismissSecurityFlagSchema = z.object({ note: flagNote.optional() }).strict();
+export type DismissSecurityFlag = z.infer<typeof dismissSecurityFlagSchema>;
+
+/** PATCH /admin/security/flags/:id. `null` clears the note. */
+export const updateSecurityFlagSchema = z.object({ note: flagNote.nullable() }).strict();
+export type UpdateSecurityFlag = z.infer<typeof updateSecurityFlagSchema>;
+
+export interface SecurityRuleStatus {
+  rule: SecurityRuleKey;
+  title: string;
+  /** `unavailable`: switched on, but it can't judge anything yet or with this deployment's settings. */
+  state: "on" | "off" | "unavailable";
+  reason?: "disabled" | "ledger-too-young" | "retention-too-short";
+}
+
+/** Response of GET /admin/security/status. */
+export interface SecurityDetectorStatus {
+  /** Null, like `lastFinishedAt`, when the checker has never run (or finished) for the project. */
+  lastStartedAt: string | null;
+  lastFinishedAt: string | null;
+  /** A fixed message naming at most the rules that failed. */
+  lastError: string | null;
+  rulesRun: number;
+  rulesFailed: number;
+  /** Rules that hit the per-run subject limit, so there may be more subjects than were flagged. */
+  rowsCapped: number;
+  running: boolean;
+  rules: SecurityRuleStatus[];
+  alerts: {
+    configured: boolean;
+    lastDelivery: {
+      rule: SecurityRuleKey;
+      status: AlertDeliveryStatus;
+      attempts: number;
+      lastError: string | null;
+      createdAt: string;
+      sentAt: string | null;
+    } | null;
+  };
+  /** Events of the last 24 hours the IP rules can't use. High numbers mean the proxy chain is mis-set. */
+  ledger: { recentRowsWithoutIp: number; recentRowsWithPrivateIp: number };
 }

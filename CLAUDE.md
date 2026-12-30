@@ -404,7 +404,7 @@ separation / protection).
 per project per hour: flow counts + cumulative totals + leaderboard/top-post snapshots; re-derives a
 trailing 25h window each run so a missed run self-heals — `lib/community-stats.ts`; read back by the
 operator-only `GET /admin/community/overview` powering the admin **Community** dashboard),
-`/internal/cron/purge-security-ledger` (signal-ledger retention; daily in `apps/api/crontab`),
+`/internal/cron/purge-security-ledger` (retention of the signal ledger, security flags and alert deliveries; daily in `apps/api/crontab`),
 `/internal/cron/security-detect` (every 2 minutes: runs the detection rules per project under a lease and
 updates `security_flags` — `lib/security-detector.ts`),
 `/internal/cron/relocate-chat-files` (every 5 minutes: moves the stored files of deleted/removed chat messages, and of
@@ -614,7 +614,8 @@ and `CHANGELOG.md` for what each migration did. Only the non-obvious conventions
   `security_activity_hourly` (per-account/IP request counts from BOTH api and secure-chat), migration
   `0067`. Code in `@agora/core` (`lib/security-events.ts`, `lib/security-activity.ts`,
   `middleware/security-activity.ts`, `lib/security-ledger-purge.ts`). Read via
-  `GET /admin/security/events` + `/admin/security/activity` (`routes/admin-security.ts`). A new auth path
+  `GET /admin/security/events` + `/admin/security/activity` (`routes/admin-security.ts`, which also serves the
+  detection flags and `/admin/security/status` behind the same gate). A new auth path
   must call `recordSecurityEvent`; any ledger-derived read must go through `requireLedgerReader`, never
   into a member-facing response. `c.var.ledgerProfileId` is ledger-only, never authentication. What is
   stored + known limits: `docs/SECURITY.md`. Recording only — detection/actions are unbuilt (ROADMAP).
