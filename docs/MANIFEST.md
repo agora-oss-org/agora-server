@@ -739,7 +739,8 @@ than 5 newer (top-level, not removed by a moderator, deleted ones included). Not
 last message it was sent, and a slow upload is announced late; so a client must match `messageId` and ignore the event
 when its row shows another message. When it was the newest, the preview's `lastMessage` is then that message blanked if
 its author deleted it, and the one before it if a moderator removed it. Hiding an older message or a thread reply does not
-reach them, and neither do edits, reactions and `conversation:updated`: a list whose chat is not
+reach them, so a row still showing a message that five or more later ones have passed (a slow or failed upload in a
+busy chat) keeps its words until it refetches; and neither do edits, reactions and `conversation:updated`: a list whose chat is not
 open keeps an old name or an edited message's old words until it refetches. Connection request/accept run through the
 same `notification:created` path (no dedicated `connection:*` events).
 
