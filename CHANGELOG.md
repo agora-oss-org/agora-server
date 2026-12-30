@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Scorer CI lint no longer depends on which ruff is installed.** `services/scorer/pyproject.toml` had no
+  `select`, so the rule set was the installed ruff's defaults; a newer ruff (0.17) widened them and the
+  `scorer` job failed with 110 errors on unchanged code. The rules are now listed explicitly
+  (`E4`, `E7`, `E9`, `F`).
+
 ## [0.24.0] - 2026-12-29
 
 ### Security
