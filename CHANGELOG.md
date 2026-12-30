@@ -158,6 +158,9 @@ For client authors:
   each person with access, once, with the same payload (ids, no words). Hiding one with 5 or more newer messages, or a
   thread reply, still tells only the open chat. **Client impact:** the message named may not be the one your inbox row
   shows; match `messageId`.
+- **`message:updated` reaches the inbox when a recent message is edited**, by the same rule and with the payload the open
+  chat gets, new words included; only people with access get it. Until now everyone else's inbox kept the old words until a
+  refresh. An edit whose message is deleted or removed before it is announced is not announced.
 - **Reporting a chat message through `POST /reports`** (`targetType: "message"`), which the SDK's
   `useCreateReport` sends and the server refused. The report carries the space of the space's chat it came
   from, so its moderators get it. Reporting the same message again returns the open report.

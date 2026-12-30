@@ -4,10 +4,11 @@
 // A message id from a request is only ever resolved INSIDE the conversation the caller was let into
 // (findMessage, toggleMessageReaction). Membership of one conversation must say nothing about another.
 import { and, asc, eq, inArray, isNull, sql, type SQL } from "drizzle-orm";
+import { safeGif } from "@agora-server/contract";
 import { getDb } from "../db/index.js";
 import { chatMessages, chatMessageReactions, contentEmbeddings, conversationMembers, pendingEmbeddings } from "../db/schema/index.js";
 import { Errors } from "../http/errors.js";
-import { emitMessageHidden } from "../realtime/socket.js";
+import { emitMessageChanged } from "../realtime/socket.js";
 import { relocateHiddenFilesAsync } from "./chat-files.js";
 import { conversationRecipientIds, inLiveConversation } from "./conversation-access.js";
 import { logger } from "./logger.js";
@@ -68,27 +69,64 @@ export async function softDeleteMessage(projectId: string, messageId: string): P
 export const mayBeLastMessage = (policy: RemovedPolicy): SQL =>
   and(isNull(chatMessages.parentMessageId), excludeRemovedSql(policy, chatMessages))!;
 
-type HiddenMessage = Pick<ChatMessageRow, "id" | "projectId" | "conversationId" | "parentMessageId">;
+type AnnouncedMessage = Pick<ChatMessageRow, "id" | "projectId" | "conversationId" | "parentMessageId">;
 
-/** How many newer messages a hidden one may have and an inbox still be told. More than none, because an open inbox shows
+/** How many newer messages an edited or hidden one may have and an inbox still be told. More than none, because an open inbox shows
  *  the last message it was SENT, which is not always the newest by `created_at`:
  *   - one with a slow upload is announced after a quicker, later one;
  *   - one whose upload failed is stored but never announced;
  *   - the line a closing mediation posts goes to the conversation's room only.
- *  Telling one inbox too many is harmless (ids only, to people with access, and a client matches on the message's id);
- *  one too few leaves the words there. */
+ *  Telling one inbox too many is harmless (only people with access are told, and a client matches on the message's id);
+ *  one too few leaves the old words there. */
 export const INBOX_NEWER_LIMIT = 5;
 
 /** Whether an open inbox row may be showing this message: fewer than INBOX_NEWER_LIMIT that members could see there came
  *  after it. Compared in SQL, because a JS date drops the microseconds. */
-async function mayBeShownInInbox(msg: HiddenMessage): Promise<boolean> {
+async function mayBeShownInInbox(msg: AnnouncedMessage): Promise<boolean> {
   if (msg.parentMessageId) return false;
   const newer = await getDb().select({ id: chatMessages.id }).from(chatMessages).where(and(
     eq(chatMessages.conversationId, msg.conversationId),
     mayBeLastMessage({ privileged: false }),
-    sql`${chatMessages.createdAt} > (select hidden.created_at from chat_messages hidden where hidden.id = ${msg.id}::uuid)`,
+    sql`${chatMessages.createdAt} > (select this.created_at from chat_messages this where this.id = ${msg.id}::uuid)`,
   )).limit(INBOX_NEWER_LIMIT);
   return newer.length < INBOX_NEWER_LIMIT;
+}
+
+function logInboxLookupFailure(err: unknown): void {
+  logger.error("chat: finding the inboxes that show a changed message failed");
+  // Not the error itself: a failed query names its parameters.
+  logger.debug({ name: (err as Error | undefined)?.name }, "chat: finding the inboxes that show a changed message failed");
+}
+
+/**
+ * Tell people a message was edited, with its new words. Call it after the commit. It goes where announceMessageHidden
+ * sends a hidden one: the conversation's room, and for one of the newest messages the own room of everyone with access.
+ *
+ * The lookups take time in which the message can be edited again, or hidden. So it is read again with the recipients, as
+ * late as possible: what goes out is what it says now, and nothing does when it is hidden, because its words must not
+ * follow the event that hid it. This narrows that race; it does not close it.
+ *
+ * Never throws: the edit is stored either way. When a lookup fails, the conversation's room is still told.
+ */
+export async function announceMessageEdited(edited: ChatMessageRow): Promise<void> {
+  let msg = edited;
+  let inboxes: string[] = [];
+  try {
+    const recent = await mayBeShownInInbox(edited);
+    const [now, recipients] = await Promise.all([
+      findMessage(edited.projectId, edited.conversationId, edited.id),
+      recent ? conversationRecipientIds(edited.conversationId) : [],
+    ]);
+    if (!now || now.userDeletedAt || now.moderationStatus === "removed") return;
+    msg = now;
+    inboxes = recipients;
+  } catch (err) {
+    logInboxLookupFailure(err);
+  }
+  emitMessageChanged(msg.conversationId, msg.projectId, inboxes, "message:updated", {
+    messageId: msg.id, conversationId: msg.conversationId, content: msg.content, gif: safeGif(msg.gif),
+    mentions: msg.mentions, metadata: msg.metadata as Record<string, unknown>, editedAt: msg.editedAt,
+  });
 }
 
 /**
@@ -101,18 +139,16 @@ async function mayBeShownInInbox(msg: HiddenMessage): Promise<boolean> {
  *
  * Never throws: the message is hidden either way. When the lookup fails, the conversation's room is still told.
  */
-export async function announceMessageHidden(msg: HiddenMessage, userDeletedAt?: Date): Promise<void> {
+export async function announceMessageHidden(msg: AnnouncedMessage, userDeletedAt?: Date): Promise<void> {
   let inboxes: string[] = [];
   try {
     if (await mayBeShownInInbox(msg)) inboxes = await conversationRecipientIds(msg.conversationId);
   } catch (err) {
-    logger.error("chat: finding the inboxes that show a hidden message failed");
-    // Not the error itself: a failed query names its parameters.
-    logger.debug({ name: (err as Error | undefined)?.name }, "chat: finding the inboxes that show a hidden message failed");
+    logInboxLookupFailure(err);
   }
   const ids = { messageId: msg.id, conversationId: msg.conversationId };
-  if (userDeletedAt) emitMessageHidden(msg.conversationId, msg.projectId, inboxes, "message:deleted", { ...ids, userDeletedAt });
-  else emitMessageHidden(msg.conversationId, msg.projectId, inboxes, "message:removed", ids);
+  if (userDeletedAt) emitMessageChanged(msg.conversationId, msg.projectId, inboxes, "message:deleted", { ...ids, userDeletedAt });
+  else emitMessageChanged(msg.conversationId, msg.projectId, inboxes, "message:removed", ids);
 }
 
 /** WHERE condition for an unread message, the one behind both the inbox and the total badge: someone

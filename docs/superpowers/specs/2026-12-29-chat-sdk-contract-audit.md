@@ -368,6 +368,9 @@ API drops it afterwards, so a project admin's search can return fewer results th
 - **`message:deleted` does not update an open inbox's `lastMessage`**, so the old words stay there until a refetch.
   **Server half done 2026-12-30:** the event, and `message:removed`, went to the conversation's room only; for
   one of the newest messages (fewer than 5 newer) they now also go to the own room of everyone with access. What the row then shows is the client's part.
+- **An edit does not reach an open inbox**, whose row keeps the old words until a refetch.
+  **Server half done 2026-12-30:** `message:updated` now goes to the same people, by the same rule. Putting the new words in the
+  row is the client's part.
 - The limitations listed in section 5 stand.
 
 **Server follow-ups**
