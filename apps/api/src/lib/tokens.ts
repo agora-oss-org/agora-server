@@ -24,8 +24,8 @@ export interface SessionTokens {
 /** Sign a 30-minute access JWT (HS256). sub=profileId; verified by middleware/auth.ts.
  *  `operator` carries the deployment-operator flag, `steward` the conflict-resolution role, and
  *  `powner`/`padmin` the per-project owner/admin grants, and `settingsReadonly` the demo settings-lock
- *  (blocks the five settings-save endpoints), so handlers read all of them without a DB
- *  hit. `projectId` is stamped as the `pid` claim, so root-mounted routes can learn their project
+ *  (blocks settings saves, role grants/revokes and signal-ledger reads), so handlers
+ *  read all of them without a DB hit. `projectId` is stamped as the `pid` claim, so root-mounted routes can learn their project
  *  from the token alone (c.var.auth.projectId). */
 export async function signAccessToken(projectId: string, profileId: string, role: string, operator = false, steward = false, owner = false, admin = false, settingsReadonly = false): Promise<string> {
   return new SignJWT({ role, operator, steward, powner: owner, padmin: admin, settingsReadonly, pid: projectId })

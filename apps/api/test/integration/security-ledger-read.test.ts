@@ -3,6 +3,7 @@
 // (public demo) principal, never another project's rows, never via a member-facing read.
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { api, base, createProject, createUser, deleteProject, signToken } from "./helpers.js";
+import { mintSession } from "../../src/lib/tokens.js";
 import { getDb } from "../../src/db/index.js";
 import { securityActivityHourly, securityEvents } from "../../src/db/schema/index.js";
 
@@ -149,6 +150,23 @@ describe("security ledger read API", () => {
       expect(res.status).toBe(403);
       expect(res.body.code).toBe("security/ledger-denied");
       expect(res.body.data).toBeUndefined();
+    });
+
+    it("a settings-read-only owner cannot reach the ledger by granting admin to a second account", async () => {
+      const second = await createUser(projectId);
+      const session = await mintSession(projectId, second.id, "visitor");
+      const grant = await api("POST", `${B}/roles`, { token: demoOwnerToken, body: { userId: second.id, role: "admin" } });
+      expect(grant.status).toBe(403);
+      expect(grant.body.code).toBe("settings/read-only");
+
+      // Grants take effect at refresh, so check with a freshly rotated token.
+      const rotated = await api("POST", `${B}/auth/request-new-access-token`, { body: { refreshToken: session.refreshToken } });
+      expect(rotated.status).toBe(200);
+      for (const path of ENDPOINTS) {
+        const res = await api("GET", `${B}${path}`, { token: rotated.body.accessToken });
+        expect(res.status).toBe(403);
+        expect(res.body.code).toBe("roles/admin-only");
+      }
     });
 
     it.each(ENDPOINTS)("GET %s → 401 for another project's admin", async (path) => {
