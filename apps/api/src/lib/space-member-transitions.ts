@@ -36,16 +36,30 @@ export type SpaceRole = "admin" | "moderator" | "member";
 
 const RANK = { owner: 3, admin: 2, moderator: 1, member: 0 } as const;
 
-/** null when the ban is allowed, else the ApiError to throw. */
-export function banRefusal(o: {
+type RankCheck = {
   actor: BanActor;
   isSelf: boolean;
   targetIsSpaceOwner: boolean;
   target: { role: SpaceRole; status: SpaceMemberStatus } | null;
-}) {
+};
+
+const outranks = (o: RankCheck) =>
+  RANK[o.actor] > (o.target && o.target.status === "active" ? RANK[o.target.role] : 0);
+
+/** null when the ban is allowed, else the ApiError to throw. */
+export function banRefusal(o: RankCheck) {
   if (o.isSelf) return Errors.badRequest("spaces/cannot-ban-self", "You cannot ban yourself");
   if (o.targetIsSpaceOwner) return Errors.forbidden("spaces/cannot-ban-owner", "The space owner cannot be banned");
-  const targetRank = o.target && o.target.status === "active" ? RANK[o.target.role] : 0;
-  if (RANK[o.actor] <= targetRank) return Errors.forbidden("spaces/insufficient-role", "Insufficient space role");
+  if (!outranks(o)) return Errors.forbidden("spaces/insufficient-role", "Insufficient space role");
+  return null;
+}
+
+/** Remove-member follows the same ladder as ban: you can only remove someone BELOW you, and the
+ *  space owner can never be removed. The one difference: removing YOURSELF is allowed — it is the
+ *  same as leaving (and, like leave, never deletes a banned row). null when allowed. */
+export function removeRefusal(o: RankCheck) {
+  if (o.targetIsSpaceOwner) return Errors.forbidden("spaces/cannot-remove-owner", "The space owner cannot be removed");
+  if (o.isSelf) return null;
+  if (!outranks(o)) return Errors.forbidden("spaces/insufficient-role", "Insufficient space role");
   return null;
 }

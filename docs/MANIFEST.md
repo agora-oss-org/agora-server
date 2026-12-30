@@ -275,7 +275,7 @@ content is reachable anonymously.
 | DELETE | `/spaces/:id/leave` | ✅ |
 | GET | `/spaces/:id/members?…` | ✅ — `status`/`role` filters. Non-moderators read **active** members only; `status=pending\|rejected\|banned` (and those rows in the unfiltered list) are for the owner, active admins/moderators and project admins — otherwise `403 spaces/insufficient-role`. Unknown `status`/`role` → `400 spaces/invalid-status` / `spaces/invalid-role`. |
 | — | *`:id` after `/members/` on the six routes below may be the **membership id** or the member's **user id** (membership id of that space wins; non-UUID → `404 spaces/member-not-found`).* | |
-| DELETE | `/spaces/:id/members/:id` | ✅ — never deletes a `banned` row: `409 spaces/member-banned` (use `…/unban`) |
+| DELETE | `/spaces/:id/members/:id` | ✅ — caller must outrank the target (`403 spaces/insufficient-role`; owner `403 spaces/cannot-remove-owner`; self allowed = leave). Never deletes a `banned` row: `409 spaces/member-banned` (use `…/unban`) |
 | PATCH | `/spaces/:id/members/:id/role` | ✅ |
 | PATCH | `/spaces/:id/members/:id/approve` | ✅ — only a `pending` row; otherwise `409 spaces/request-not-pending` |
 | PATCH | `/spaces/:id/members/:id/decline` | ✅ — only a `pending` row; otherwise `409 spaces/request-not-pending` |

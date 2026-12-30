@@ -7,6 +7,55 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+- **Remove-member now has a rank check.** `DELETE /spaces/:id/members/:memberId` let any moderator
+  remove an admin, a fellow moderator, or the owner's own membership row. It now follows the ban
+  ladder (`removeRefusal`): only someone **below** the caller can be removed
+  (`403 spaces/insufficient-role`), and the space owner never (`403 spaces/cannot-remove-owner`).
+  Removing yourself stays allowed — it is leaving.
+- **A shared read-only owner login could hand out admin rights.** The settings-read-only cap follows the
+  account's email and covered only settings saves, so anyone signed in as the public demo owner could grant
+  `admin` to an account of their own and escape it. Role and steward grants/revokes are now refused.
+  **Existing grants are not removed:** if you ran such a login, audit `project_roles` for rows whose
+  `granted_by_id` is that account, and for grants made by those grantees (`docs/SECURITY.md` → *Upgrading*).
+- **A ban can no longer be shed by leaving and rejoining.** `DELETE /spaces/:id/leave` deleted the
+  caller's membership row whatever its status, so a banned member could leave and `POST …/join`
+  again with a clean row. Leave now keeps a `banned` row (same `200` reply); a rejoin returns the
+  existing banned membership.
+- **Removing a member no longer erases a ban.** `DELETE /spaces/:id/members/:memberId` deleted the row
+  whatever its status, so removing a banned member cleared the ban and let them rejoin. A banned row
+  is now kept and the call returns `409 spaces/member-banned`; lifting a ban is `…/unban` only.
+- **Approve / decline / unban act only on the status they are for.** They updated the member's row
+  unconditionally, so a stale Decline flipped an **active** member to `rejected`, Approve lifted a
+  ban, and Unban approved a pending request. Each now carries its required status in the `UPDATE`
+  (`pending` for approve/decline, `banned` for unban — `lib/space-member-transitions.ts`), atomically,
+  so two moderators racing can't both win. A stale action is `409 spaces/request-not-pending` /
+  `409 spaces/member-not-banned`; no membership row is still `404 spaces/member-not-found`.
+- **A space's join requests are no longer readable by everyone who can see the space.**
+  `GET /spaces/:id/members` applied only the discovery gate, so any signed-in account that could see
+  a space could pass `?status=pending` and list who had asked to join it — and the unfiltered list
+  returned pending, rejected and banned rows (and counted them) to everyone too. Only **active**
+  members are now readable by ordinary viewers; `pending`, `rejected` and `banned` rows are for the
+  space owner, its **active** admins/moderators, and project admins/operators
+  (`lib/space-member-list.ts`). A non-moderator asking for a private status gets
+  `403 spaces/insufficient-role` rather than a misleading empty list, and the unfiltered list's
+  `totalItems` counts active members only. An unknown `status` or `role` is now a `400`
+  (`spaces/invalid-status` / `spaces/invalid-role`) instead of a `500` from the enum cast.
+  **Client impact:** a non-moderator screen that listed non-active members now gets a 403 or fewer rows.
+- **GIF addresses must be GIPHY.** A comment's or chat message's `gif` was stored unchecked
+  (`z.unknown()`), and every reader's device fetches those addresses directly — so a hostile client
+  could plant any URL (a tracking pixel harvesting reader IPs, for one) in a thread or conversation.
+  The new `gifSchema` (`@agora-server/contract`) accepts only the SDK's `GifData` shape, with `url`,
+  `gifUrl` and `gifPreviewUrl` each required to be an `https` address on `giphy.com` or a subdomain —
+  no credentials, no explicit port — and stores the **normalised** address so every client resolves
+  the host that was checked. Unknown keys are dropped. Enforced on all five write paths: comment
+  create/update, message send (JSON **and** the multipart path, which previously skipped body
+  validation for `gif` entirely) and message edit; a bad gif is `400 <feature>/invalid-body`.
+  On the read side, `shapeComment`/`shapeChatMessage` and the `message:updated` socket payload now
+  return `gif: null` for any stored gif that fails the check, so rows written before this change
+  can't reach a client either. **Client impact:** a non-GIPHY GIF source (Tenor, self-hosted) is now
+  rejected, and `altText`/`aspectRatio` must match the SDK's `GifData` (`aspectRatio` a decimal string).
+
 ### Changed
 - **⚠️ Behaviour change: settings-read-only logins can no longer grant or revoke roles.** Accounts in
   `OPERATOR_RO_EMAILS` (the shared demo login) now get `403 settings/read-only` from `POST /roles`,
@@ -62,50 +111,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   never be banned (`403 spaces/cannot-ban-owner`); nobody bans themselves
   (`400 spaces/cannot-ban-self`); an id that isn't an account in the project is
   `404 spaces/member-not-found`. Idempotent. Returns `{ message, membership: { id, status } }`.
-
-### Security
-- **A shared read-only owner login could hand out admin rights.** The settings-read-only cap follows the
-  account's email and covered only settings saves, so anyone signed in as the public demo owner could grant
-  `admin` to an account of their own and escape it. Role and steward grants/revokes are now refused.
-  **Existing grants are not removed:** if you ran such a login, audit `project_roles` for rows whose
-  `granted_by_id` is that account, and for grants made by those grantees (`docs/SECURITY.md` → *Upgrading*).
-- **A ban can no longer be shed by leaving and rejoining.** `DELETE /spaces/:id/leave` deleted the
-  caller's membership row whatever its status, so a banned member could leave and `POST …/join`
-  again with a clean row. Leave now keeps a `banned` row (same `200` reply); a rejoin returns the
-  existing banned membership.
-- **Removing a member no longer erases a ban.** `DELETE /spaces/:id/members/:memberId` deleted the row
-  whatever its status, so removing a banned member cleared the ban and let them rejoin. A banned row
-  is now kept and the call returns `409 spaces/member-banned`; lifting a ban is `…/unban` only.
-- **Approve / decline / unban act only on the status they are for.** They updated the member's row
-  unconditionally, so a stale Decline flipped an **active** member to `rejected`, Approve lifted a
-  ban, and Unban approved a pending request. Each now carries its required status in the `UPDATE`
-  (`pending` for approve/decline, `banned` for unban — `lib/space-member-transitions.ts`), atomically,
-  so two moderators racing can't both win. A stale action is `409 spaces/request-not-pending` /
-  `409 spaces/member-not-banned`; no membership row is still `404 spaces/member-not-found`.
-- **A space's join requests are no longer readable by everyone who can see the space.**
-  `GET /spaces/:id/members` applied only the discovery gate, so any signed-in account that could see
-  a space could pass `?status=pending` and list who had asked to join it — and the unfiltered list
-  returned pending, rejected and banned rows (and counted them) to everyone too. Only **active**
-  members are now readable by ordinary viewers; `pending`, `rejected` and `banned` rows are for the
-  space owner, its **active** admins/moderators, and project admins/operators
-  (`lib/space-member-list.ts`). A non-moderator asking for a private status gets
-  `403 spaces/insufficient-role` rather than a misleading empty list, and the unfiltered list's
-  `totalItems` counts active members only. An unknown `status` or `role` is now a `400`
-  (`spaces/invalid-status` / `spaces/invalid-role`) instead of a `500` from the enum cast.
-  **Client impact:** a non-moderator screen that listed non-active members now gets a 403 or fewer rows.
-- **GIF addresses must be GIPHY.** A comment's or chat message's `gif` was stored unchecked
-  (`z.unknown()`), and every reader's device fetches those addresses directly — so a hostile client
-  could plant any URL (a tracking pixel harvesting reader IPs, for one) in a thread or conversation.
-  The new `gifSchema` (`@agora-server/contract`) accepts only the SDK's `GifData` shape, with `url`,
-  `gifUrl` and `gifPreviewUrl` each required to be an `https` address on `giphy.com` or a subdomain —
-  no credentials, no explicit port — and stores the **normalised** address so every client resolves
-  the host that was checked. Unknown keys are dropped. Enforced on all five write paths: comment
-  create/update, message send (JSON **and** the multipart path, which previously skipped body
-  validation for `gif` entirely) and message edit; a bad gif is `400 <feature>/invalid-body`.
-  On the read side, `shapeComment`/`shapeChatMessage` and the `message:updated` socket payload now
-  return `gif: null` for any stored gif that fails the check, so rows written before this change
-  can't reach a client either. **Client impact:** a non-GIPHY GIF source (Tenor, self-hosted) is now
-  rejected, and `altText`/`aspectRatio` must match the SDK's `GifData` (`aspectRatio` a decimal string).
+- **`bootstrap-gotrue-role.sql` — GoTrue's database role on a Postgres that isn't `supabase/postgres`.**
+  `deploy/db/init-auth-role.sql` only covers the `supabase/postgres` image (whose `supabase_auth_admin`
+  role pre-exists). On a plain Postgres the naive `CREATE ROLE` + `GRANT` still crash-loops GoTrue
+  twice (`permission denied for schema public` — its `schema_migrations` table follows `search_path`;
+  `must be owner of function uid` — it ships its own `auth.uid()`). The new idempotent script pins
+  `search_path`, transfers `auth` schema + function ownership, and takes the password as a psql
+  variable; verified on `postgres:17` (16 tables in `auth`, nothing in `public`, RLS's `auth.uid()`
+  still callable). `docs/SELF-HOSTING.md` gained a "GoTrue on your own Postgres" section, a
+  production deployment checklist, and a troubleshooting table of real failures; `docs/SECURITY.md`
+  gained the GoTrue/SSO posture (§10); the stale "OAuth is unavailable without Supabase" statements in
+  SELF-HOSTING and the cheat-sheet's `DEFAULT_AUTH_PROVIDER=native` default were corrected.
 
 ### Fixed
 - **The compose `demo` service passed only 7 of the demo image's 11 runtime knobs.** Three of the four
@@ -131,19 +147,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `.env.*.example` templates now ship `/**` globs and list the API origin alongside the front ends;
   `docs/SELF-HOSTING.md` (with a browser-free `state`-JWT verification snippet), `docs/CHEAT-SHEET.md`
   and `wiki/Deployment.md` document the trap.
-
-### Added
-- **`bootstrap-gotrue-role.sql` — GoTrue's database role on a Postgres that isn't `supabase/postgres`.**
-  `deploy/db/init-auth-role.sql` only covers the `supabase/postgres` image (whose `supabase_auth_admin`
-  role pre-exists). On a plain Postgres the naive `CREATE ROLE` + `GRANT` still crash-loops GoTrue
-  twice (`permission denied for schema public` — its `schema_migrations` table follows `search_path`;
-  `must be owner of function uid` — it ships its own `auth.uid()`). The new idempotent script pins
-  `search_path`, transfers `auth` schema + function ownership, and takes the password as a psql
-  variable; verified on `postgres:17` (16 tables in `auth`, nothing in `public`, RLS's `auth.uid()`
-  still callable). `docs/SELF-HOSTING.md` gained a "GoTrue on your own Postgres" section, a
-  production deployment checklist, and a troubleshooting table of real failures; `docs/SECURITY.md`
-  gained the GoTrue/SSO posture (§10); the stale "OAuth is unavailable without Supabase" statements in
-  SELF-HOSTING and the cheat-sheet's `DEFAULT_AUTH_PROVIDER=native` default were corrected.
 
 ## [0.23.0] - 2026-08-25
 

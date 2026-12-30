@@ -263,6 +263,43 @@ describe("space membership transitions (integration)", () => {
     });
   });
 
+  describe("remove-member rank check", () => {
+    const remove = (target: { id: string }, token: string) =>
+      api("DELETE", `${B}/spaces/${spaceId}/members/${target.id}`, { token });
+    const seedRole = async (role: "admin" | "moderator"): Promise<U> => {
+      const u = await createUser(projectId);
+      await getDb().insert(spaceMembers).values({ projectId, spaceId, userId: u.id, role, status: "active" });
+      return u;
+    };
+
+    it("a moderator cannot remove an admin or a fellow moderator; an admin cannot remove an admin → 403", async () => {
+      const [mod, mod2, admin, admin2] = [await seedRole("moderator"), await seedRole("moderator"), await seedRole("admin"), await seedRole("admin")];
+      for (const [target, actor] of [[admin, mod], [mod2, mod], [admin2, admin]] as const) {
+        const res = await remove(target, actor.token);
+        expect([res.status, res.body.code]).toEqual([403, "spaces/insufficient-role"]);
+        expect(await statusOf(target)).toBe("active");
+      }
+      // the ladder still lets each tier remove the one below
+      expect((await remove(mod2, admin.token)).status).toBe(200);
+      expect(await statusOf(mod2)).toBeNull();
+      const plain = await seed("active");
+      expect((await remove(plain, mod.token)).status).toBe(200);
+      expect((await remove(admin2, owner.token)).status).toBe(200);
+    });
+
+    it("the space owner cannot be removed", async () => {
+      const admin = await seedRole("admin");
+      const res = await remove(owner, admin.token);
+      expect([res.status, res.body.code]).toEqual([403, "spaces/cannot-remove-owner"]);
+    });
+
+    it("a moderator may remove themselves (same as leaving)", async () => {
+      const mod = await seedRole("moderator");
+      expect((await remove(mod, mod.token)).status).toBe(200);
+      expect(await statusOf(mod)).toBeNull();
+    });
+  });
+
   it("someone with no membership row → 404", async () => {
     const stranger = await createUser(projectId);
     const res = await act(stranger, "approve");

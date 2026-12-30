@@ -76,3 +76,38 @@ describe("banRefusal — who may ban whom", () => {
     expect(run("moderator", active("moderator"), { isSelf: true })).toBe("spaces/cannot-ban-self");
   });
 });
+
+import { removeRefusal } from "./space-member-transitions.js";
+
+describe("removeRefusal — remove-member follows the ban ladder", () => {
+  const active = (role: SpaceRole) => ({ role, status: "active" as const });
+  const run = (actor: BanActor, target: { role: SpaceRole; status: any } | null, extra = {}) =>
+    removeRefusal({ actor, isSelf: false, targetIsSpaceOwner: false, target, ...extra })?.code ?? null;
+
+  it.each([
+    ["moderator", "member", true],
+    ["moderator", "moderator", false],
+    ["moderator", "admin", false],
+    ["admin", "member", true],
+    ["admin", "moderator", true],
+    ["admin", "admin", false],
+    ["owner", "admin", true],
+  ] as const)("%s removing an active %s → allowed=%s", (actor, role, ok) => {
+    expect(run(actor, active(role))).toBe(ok ? null : "spaces/insufficient-role");
+  });
+
+  it("a pending/rejected row carries no rank — a moderator may clear it", () => {
+    expect(run("moderator", { role: "admin", status: "pending" })).toBeNull();
+    expect(run("moderator", null)).toBeNull();
+  });
+
+  it("the space owner can never be removed — by anyone, including themselves", () => {
+    expect(run("owner", active("admin"), { targetIsSpaceOwner: true })).toBe("spaces/cannot-remove-owner");
+    expect(run("owner", active("admin"), { targetIsSpaceOwner: true, isSelf: true })).toBe("spaces/cannot-remove-owner");
+  });
+
+  it("removing yourself is allowed (it is leaving), even at equal rank", () => {
+    expect(run("moderator", active("moderator"), { isSelf: true })).toBeNull();
+    expect(run("admin", active("admin"), { isSelf: true })).toBeNull();
+  });
+});
