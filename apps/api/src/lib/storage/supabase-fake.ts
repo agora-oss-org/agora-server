@@ -8,6 +8,7 @@ const notFound = () => answer(400, { statusCode: "404", error: "not_found", mess
 
 export function fakeSupabaseStorage() {
   const objects = new Map<string, string>(); // real key -> content type
+  const bytes = new Map<string, ArrayBuffer>();
   const client = createClient("http://supabase.test", "key", {
     auth: { autoRefreshToken: false, persistSession: false },
     global: {
@@ -21,10 +22,13 @@ export function fakeSupabaseStorage() {
           if (type === undefined) return notFound();
           objects.delete(sourceKey!);
           objects.set(destinationKey!, type);
+          bytes.set(destinationKey!, bytes.get(sourceKey!)!);
           return answer(200, { message: "Successfully moved" });
         }
         const key = decodeURIComponent(pathname.slice(`${ROOT}agora/`.length));
         if (req.method === "HEAD") return objects.has(key) ? new Response(null, { status: 200 }) : new Response(null, { status: 400 });
+        if (req.method === "GET") return objects.has(key) ? new Response(bytes.get(key)) : notFound();
+        bytes.set(key, await req.arrayBuffer());
         objects.set(key, req.headers.get("content-type") ?? "");
         return answer(200, { Id: "1", Key: `agora/${key}` });
       },

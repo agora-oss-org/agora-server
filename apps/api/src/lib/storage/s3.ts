@@ -9,11 +9,12 @@ import {
   CopyObjectCommand,
   DeleteObjectCommand,
   DeleteObjectsCommand,
+  GetObjectCommand,
   HeadObjectCommand,
 } from "@aws-sdk/client-s3";
 import { env } from "../env.js";
 import { logger } from "../logger.js";
-import type { StorageProvider } from "./provider.js";
+import type { StorageProvider, StoredObject } from "./provider.js";
 
 /** Anonymous public-read policy (`s3:GetObject` on every object), matching the Supabase public bucket. */
 function publicReadPolicy(bucket: string): string {
@@ -100,6 +101,16 @@ export class S3StorageProvider implements StorageProvider {
     } catch (err) {
       // A HEAD answer has no body, so the SDK names it by its status. Anything else (403, …) is not an answer.
       if ((err as { name?: string }).name === "NotFound") return false;
+      throw err;
+    }
+  }
+
+  async get(key: string, abortSignal?: AbortSignal): Promise<StoredObject | null> {
+    try {
+      const { Body, ContentLength } = await this.client.send(new GetObjectCommand({ Bucket: this.bucket, Key: key }), { abortSignal });
+      return Body ? { body: Body.transformToWebStream() as ReadableStream<Uint8Array<ArrayBuffer>>, size: ContentLength ?? null } : null;
+    } catch (err) {
+      if ((err as { name?: string }).name === "NoSuchKey") return null;
       throw err;
     }
   }

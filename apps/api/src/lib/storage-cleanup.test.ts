@@ -83,7 +83,7 @@ describe("removeMedia", () => {
     const removed: string[][] = [];
     setStorageForTest({
       put: async () => "",
-      publicUrl: () => "", move: async () => true,
+      publicUrl: () => "", move: async () => true, get: async () => null,
       remove: async (keys) => {
         removed.push(keys);
       },
@@ -95,7 +95,7 @@ describe("removeMedia", () => {
 
   it("is a no-op for zero rows (provider not touched)", async () => {
     const remove = vi.fn();
-    setStorageForTest({ put: async () => "", publicUrl: () => "", move: async () => true, remove } satisfies StorageProvider);
+    setStorageForTest({ put: async () => "", publicUrl: () => "", move: async () => true, get: async () => null, remove } satisfies StorageProvider);
     await removeMedia([], "test");
     expect(remove).not.toHaveBeenCalled();
   });
@@ -103,7 +103,7 @@ describe("removeMedia", () => {
   it("never throws when the provider rejects", async () => {
     setStorageForTest({
       put: async () => "",
-      publicUrl: () => "", move: async () => true,
+      publicUrl: () => "", move: async () => true, get: async () => null,
       remove: async () => {
         throw new Error("s3 down");
       },

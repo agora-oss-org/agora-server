@@ -20,7 +20,7 @@ export interface FileRowLike {
 }
 
 /** 256 random bits in a fixed folder: where the file of a hidden chat message moves (lib/chat-files.ts). */
-const MOVED_KEY = /withheld\/[0-9a-f]{64}$/;
+export const MOVED_KEY = /withheld\/[0-9a-f]{64}$/;
 
 /** The keys of an image row's variants, as they were recorded. */
 export function variantKeys(row: Pick<FileRowLike, "image">): string[] {

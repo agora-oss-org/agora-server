@@ -156,6 +156,17 @@ export interface ReportUserReport {
   snapshot: ReportSnapshot | null;
 }
 
+// A file of a reported chat message. It has no address: GET /reports/:reportId/files/:id gives its bytes, to
+// whoever may see the report.
+export interface ReportedFile {
+  id: string;
+  type: string; // image | video | document | other
+  mimeType: string | null;
+  size: number; // bytes
+  width: number | null; // images only
+  height: number | null;
+}
+
 export interface ReportSnapshot {
   content: string | null;
   gif: unknown;
@@ -185,6 +196,7 @@ export interface ModeratedReport extends Report {
   // first reported. Null for entities and comments, which have their own reads, and when it is gone.
   target: Record<string, unknown> | null;
   targetState: ReportTargetState | null; // null for entities and comments
+  files: ReportedFile[]; // the reported message's, also when it was deleted or removed; [] otherwise
   snapshot: ReportSnapshot | null; // the first report's; later reporters' are in `userReports`
   space: Record<string, unknown> | null;
   updatedAt: string;

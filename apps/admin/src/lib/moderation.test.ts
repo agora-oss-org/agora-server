@@ -1,9 +1,9 @@
 import { beforeEach, describe, it, expect, vi } from "vitest";
 import type { ModeratedReport, Report } from "@agora-server/contract";
-import { ApiError, api } from "./api.js";
-import { actOnReport, reportedMessage } from "./moderation.js";
+import { ApiError, api, apiBlob } from "./api.js";
+import { actOnReport, openReportedFile, reportedMessage } from "./moderation.js";
 
-vi.mock("./api.js", async (original) => ({ ...(await original<typeof import("./api.js")>()), api: vi.fn() }));
+vi.mock("./api.js", async (original) => ({ ...(await original<typeof import("./api.js")>()), api: vi.fn(), apiBlob: vi.fn() }));
 
 const snap = (content: string) => ({ content, gif: null, takenAt: "2026-01-01T00:00:00.000Z" });
 const state = { edited: false, deleted: false, removed: false, gone: false, content: "first", gif: null };
@@ -26,6 +26,26 @@ describe("reportedMessage", () => {
     const m = reportedMessage(item({ target: null, targetState: { ...state, gone: true, content: null } }), "r1")!;
     expect(m.content).toBe("first");
     expect(m.notes).toHaveLength(1);
+  });
+});
+
+describe("a reported message's files", () => {
+  const file = { id: "f1", type: "image", mimeType: "image/webp", size: 3, width: 1, height: 1 };
+  const blobOf = (type: string) => vi.mocked(apiBlob).mockResolvedValueOnce(new Blob(["abc"], { type }));
+
+  it("come from the report's own list, never from an address on the message", () => {
+    const m = reportedMessage(item({ files: [file], target: { content: "first", files: [{ originalPath: "https://bucket.test/x" }] } }), "r2")!;
+    expect(m).toMatchObject({ reportedFiles: [file], reportId: "r2" });
+    expect(JSON.stringify(m)).not.toContain("bucket.test");
+  });
+  it("are read through the report, and only a plain picture keeps its type", async () => {
+    blobOf("image/webp");
+    expect((await openReportedFile("r1", file)).type).toBe("image/webp");
+    expect(vi.mocked(apiBlob).mock.calls).toEqual([["/reports/r1/files/f1"]]);
+    for (const [listed, served] of [["text/html", "text/html"], ["image/svg+xml", "image/svg+xml"], ["image/webp", "text/html"], [null, "image/png"]] as const) {
+      blobOf(served);
+      expect((await openReportedFile("r1", { ...file, mimeType: listed })).type).toBe("application/octet-stream");
+    }
   });
 });
 

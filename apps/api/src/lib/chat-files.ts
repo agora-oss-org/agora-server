@@ -14,6 +14,9 @@
 // Only an object known to be at its new key has moved. One that is at neither key leaves the row as it was, with its
 // old address on record, and sets `relocation_missing_at` (0077): no run tries it again until someone clears that.
 //
+// The one way to such a file is openMessageFile(), which gives its bytes and never its address: for whoever handles a
+// report on the message (lib/reports.ts).
+//
 // Never log a key or an address here, at any level, nor a raw error, which can carry one.
 import { randomBytes } from "node:crypto";
 import { context, createContextKey } from "@opentelemetry/api";
@@ -23,8 +26,8 @@ import { getDb } from "../db/index.js";
 import { chatMessages, conversations, files } from "../db/schema/index.js";
 import { logger } from "./logger.js";
 import { hiddenMessageReasons } from "./moderation-visibility.js";
-import { variantKeys, type FileRowLike } from "./storage-cleanup.js";
-import { getStorage, type StorageProvider } from "./storage/index.js";
+import { MOVED_KEY, variantKeys, type FileRowLike } from "./storage-cleanup.js";
+import { getStorage, type StorageProvider, type StoredObject } from "./storage/index.js";
 
 /** What to look through: one message, one conversation, or everything. */
 export type HiddenFilesScope = { projectId: string; messageId: string } | { projectId: string; conversationId: string } | null;
@@ -184,4 +187,39 @@ export function relocateHiddenFilesAsync(scope: NonNullable<HiddenFilesScope>): 
     logger.error("looking for hidden chat messages' files failed; the next run tries again");
     logger.debug({ name: (err as Error | undefined)?.name }, "looking for hidden chat messages' files failed");
   });
+}
+
+/** The keys the original may be at now, likeliest first. Never leaves this file. */
+function currentKeys(row: typeof files.$inferSelect, store: StorageProvider): string[] {
+  const moved = MOVED_KEY.exec(row.originalPath)?.[0];
+  if (row.relocatedAt) return moved ? [moved] : [];
+  const original = originalKey(row, store);
+  if (!original) return [];
+  const old = objectKey(row, original, store);
+  const to = (row.relocation as Record<string, string> | null)?.[original]; // a move under way, or one cut short
+  return [to, old].filter((k): k is string => !!k);
+}
+
+/** The bytes of a stored original, wherever the move has got to; null when the store doesn't have it. The caller has
+ *  decided who may read it. Throws when the store fails or doesn't start answering within `ms`. */
+export async function openMessageFile(id: string, ms = 30_000): Promise<StoredObject | null> {
+  const store = getStorage();
+  const abort = new AbortController();
+  let timer: NodeJS.Timeout | undefined;
+  const expired = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => { reject(new Error("storage did not answer in time")); abort.abort(); }, ms);
+  });
+  expired.catch(() => {});
+  try {
+    // Twice, because the file may move between reading its row and reading the object.
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const [row] = await getDb().select().from(files).where(eq(files.id, id));
+      if (!row) return null;
+      for (const key of currentKeys(row, store)) {
+        const found = await Promise.race([untraced(() => store.get(key, abort.signal)), expired]);
+        if (found) return found;
+      }
+    }
+    return null;
+  } finally { clearTimeout(timer); }
 }

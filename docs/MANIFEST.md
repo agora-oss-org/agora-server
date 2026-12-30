@@ -445,6 +445,7 @@ is unconditionally `[]`. The real engine is a separate future spec.
 |---|---|---|
 | POST | `/reports` (`{ targetType: "entity"\|"comment"\|"message", targetId, reason, details?, spaceId? }` → `201` with the single report). `spaceId` counts only for an entity or comment, and the SDK sends none: its reports on those reach project admins, not the space's moderators | ✅ |
 | GET | `/reports/moderated?spaceId=&targetType=&targetId=&status=&sortBy=new\|old&page=&limit=` | ✅ |
+| GET | `/reports/:id/files/:fileId` (the bytes of a reported chat message's file) | 🔶 (Agora extension) |
 | GET | `/reports/pending`, `/reports/resolved` | 🔶 (admin app) |
 | PATCH | `/reports/:id/resolve` (project admins; `{ action: "removed"\|"approved"\|"dismiss", reason? }` → `{ success: true }`) | 🔶 (admin app) |
 
@@ -462,6 +463,13 @@ is unconditionally `[]`. The real engine is a separate future spec.
 > an Agora extension. A report keeps the message's `content` and `gif` as they were when it was filed, so an
 > edit, a delete or a deleted chat doesn't lose them. This list is the **only** read that serves them, or a
 > chat message's content after its author deleted it.
+>
+> **`GET /reports/:id/files/:fileId`** streams one of an item's `files`, also when the message was deleted or removed, or
+> its chat or space was deleted, and also once the report is handled. `:id` is any report on the message (`userReports[].id`).
+> For exactly those `/reports/moderated` shows the report to; everyone else, a wrong id and a file storage has lost get
+> `404 reports/file-not-found`. `503 reports/file-unavailable` when storage fails. Always `attachment` and `no-store`;
+> HTML, SVG, XML and scripts come as `application/octet-stream`. Images come in the original size only. No answer has an
+> address of a deleted or removed message's file.
 >
 > **Nobody sees a report about their own chat message**, or a steward case opened from one, whatever their
 > role: it names the reporter.

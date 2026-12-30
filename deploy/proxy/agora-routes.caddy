@@ -29,7 +29,7 @@
 		X-Frame-Options "SAMEORIGIN"
 		-Server
 		# A strict CSP is SPA-specific — enable + tune for your build, e.g.:
-		# Content-Security-Policy "default-src 'self'; img-src 'self' data: https:; connect-src 'self' https: wss:"
+		# Content-Security-Policy "default-src 'self'; img-src 'self' data: blob: https:; connect-src 'self' https: wss:"
 	}
 
 	# secure-chat REST: /v7/<projectId>/secure-chat/... — MUST win over /v7/* (nginx evaluated this

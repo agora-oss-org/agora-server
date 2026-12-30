@@ -15,6 +15,13 @@ export interface StorageProvider {
    *  an earlier attempt; false when it is at neither. Throws when that is not known. Safe to repeat with the same keys.
    *  `signal` asks to give up; a backend that can't may ignore it. */
   move(from: string, to: string, signal?: AbortSignal): Promise<boolean>;
+  /** Read a stored object, or null when nothing is at `key`. `signal` covers the wait for the first byte and the body. */
+  get(key: string, signal?: AbortSignal): Promise<StoredObject | null>;
   /** Batch-delete stored objects. Missing keys are not an error (idempotent); empty list is a no-op. */
   remove(keys: string[]): Promise<void>;
+}
+
+export interface StoredObject {
+  body: ReadableStream<Uint8Array<ArrayBuffer>>;
+  size: number | null; // in bytes, null when the store didn't say
 }

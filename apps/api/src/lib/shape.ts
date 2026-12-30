@@ -648,7 +648,8 @@ export function shapeChatMessage(
  * Returns a Map keyed by chatMessageId; messages with no files are absent from the map.
  *
  * A deleted or removed message, or one in the chat of a deleted space or a deleted chat, has none, for any viewer and in the report view: its files
- * are moving to an address nobody may learn (lib/chat-files.ts). Decided in the query that reads the address, so a
+ * are moving to an address nobody may learn (lib/chat-files.ts). The report view lists them another way, without an
+ * address (lib/reports.ts). Decided in the query that reads the address, so a
  * message hidden a moment ago can't slip through.
  */
 export async function loadMessageFiles(

@@ -117,7 +117,7 @@ there is none and when the message list would not show it to this viewer: a mode
 null for everyone but project admins, one in a deleted conversation is null in the report view, and a deleted one has the same blanked shape as in the list.
 A message its author deleted has `userDeletedAt` set and `content` and `gif` null, `mentions` `[]`, `metadata`
 `{}` and no `files`, for everyone, its author included. The row keeps them all; only
-`GET /reports/moderated` serves them, except `files`. A message its author deleted, one a moderator removed, and one in
+`GET /reports/moderated` serves them, the files without their address (`Report.files`). A message its author deleted, one a moderator removed, and one in
 a deleted chat never have `files`, for any viewer: they have moved to an address nobody is told.
 `userReactions` is the viewer's own, and `[]` in socket events and webhooks. Built by
 `hydrateMessages` (`apps/api/src/lib/chat-messages.ts`) for the list, send, edit, `lastMessage` and the report
@@ -127,10 +127,11 @@ on it and those handling a report on it receive.
 ## Report
 `id, projectId, spaceId?, targetId, targetType(entity|comment|message), reporterCount,
 userReports[{ id, userId?, reason, details?, createdAt, snapshot? }], status(pending|on-hold|escalated|dismissed|actioned),
-actionTaken?, target?, targetState?, snapshot?, space?, createdAt, updatedAt, deletedAt?`, from `GET /reports/moderated`. One item is
+actionTaken?, target?, targetState?, files[{ id, type, mimeType?, size, width?, height? }], snapshot?, space?, createdAt, updatedAt, deletedAt?`, from `GET /reports/moderated`. One item is
 one target's reports that are open together, or were handled together. `target` is the reported ChatMessage,
 also when its author deleted it or a moderator removed it (then without `files`), with `content` and `gif` **as first reported**;
-null for entities and comments, and when the message is gone. `snapshot` is `{ content?, gif?, takenAt }`, the
+null for entities and comments, and when the message is gone. `files` (an Agora extension) are the message's, whatever
+became of it, without an address: `GET /reports/:id/files/:fileId` gives the bytes. `[]` for entities and comments. `snapshot` is `{ content?, gif?, takenAt }`, the
 words at filing: the first report's on the item, each person's own in `userReports`. `targetState` is
 `{ edited, deleted, removed, gone, content?, gif? }`, what became of the message and its words now. None of them says
 that the whole chat was deleted: its messages are kept, so `deleted` and `gone` stay false. `on-hold` and `escalated` are never set. An item also carries the fields of the

@@ -67,12 +67,16 @@ For client authors:
 - **A deleted chat message's files leave their address** (migrations `0076`, `0077`). The bucket is public, so everyone who had
   seen the file could still open it. When a message is deleted by its author or removed by a moderator, or its chat or
   space is deleted, each file and every image variant now moves to a random address that no route or event gives anyone. So a
-  removed message has no `files` for project admins any more, and `GET /reports/moderated` shows a deleted or removed
-  message without them. The delete does not wait for storage; a move that fails is retried by the new
+  removed message has no `files` for project admins any more; those who handle a report on it still see them (next point). The delete does not wait for storage; a move that fails is retried by the new
   `POST /internal/cron/relocate-chat-files` (every 5 minutes in `apps/api/crontab`; also
   `scripts/relocate-chat-files.mjs`). A file the store has at neither address is not counted as moved: the row keeps
   its old address, is marked (`files.relocation_missing_at`) and the API logs an error (`docs/SECURITY.md`). The files of
   posts and comments are not touched, but one that was attached to a chat message as well moves and is gone from there.
+- **Moderators see the files of a reported chat message, deleted and removed ones too.** An item of
+  `GET /reports/moderated` has a new `files` list (id, type, size, dimensions, no address), and the new
+  `GET /reports/:id/files/:fileId` gives the bytes to those who may read the report's words and to nobody else. The admin
+  app shows pictures in the review dialog and lets a moderator save other files. If you run it with a
+  Content-Security-Policy, `img-src` needs `blob:`.
 - **An upload for a chat message can't be attached to anything else.** `POST /storage` and `/storage/images` refuse a
   `chatMessageId` together with an `entityId`, `commentId` or `spaceId` (`400 storage/one-attachment`): it would have kept
   the file in place when the message was removed.

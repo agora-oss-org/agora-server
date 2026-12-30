@@ -196,7 +196,7 @@ How Agora is *designed* to be secure — useful context for both operators and r
 - **A hidden chat message's files move to an address nobody is told.** The bucket is public-read, so an address is a
   file's only lock. When a message is deleted, removed by a moderator, or goes with its chat or its space, every stored
   object of it moves to a key of 256 random bits (`apps/api/src/lib/chat-files.ts`, `0076`, `0077`). `loadMessageFiles` serves no file of
-  such a message to anyone, project admins and the report view included, from the moment it is hidden; keys are never
+  such a message to anyone, project admins included, from the moment it is hidden; keys are never
   logged, and the store requests are left out of traces. The move runs after the delete has answered. What fails, or a
   restart cuts short, is finished by `POST /internal/cron/relocate-chat-files`, every 5 minutes in `apps/api/crontab`:
   **if you don't run the bundled `cron` service, schedule it or `apps/api/scripts/relocate-chat-files.mjs` yourself.**
@@ -207,6 +207,12 @@ How Agora is *designed* to be secure — useful context for both operators and r
   marked as moved and not tried again; `files.relocation_missing_at` is set, `original_path` and `relocation` keep the
   addresses. Look whether they are in a store you no longer configure, where the old address may still open. To try
   again: `update files set relocation_missing_at = null where relocation_missing_at is not null`.
+- **Those who handle a report see the message's files through the API, never an address.** `GET /reports/moderated` lists
+  them by id, type and size; `GET /reports/:id/files/:fileId` streams the original. Both ask the one rule in
+  `apps/api/src/lib/reports.ts` (`readableBy`) that decides who reads the reported words: moderators of the report's space
+  and project admins, never about their own message. The file must belong to the message of that very report; every
+  refusal is the same `404`. The answer is `attachment`, `nosniff`, `no-store` and sandboxed by CSP, and types a browser
+  could run are sent as plain bytes, because it is a stranger's upload on the API's origin.
 - **No storage key has text from a client in it.** An upload keeps its extension only if it is on a fixed list, image
   variants are numbered, and `uploadBytes` refuses any key with other characters. In a URL a `?`, `#` or `/../` means
   something else than in a key, so on Supabase such an object was stored elsewhere than its row said. Older rows may

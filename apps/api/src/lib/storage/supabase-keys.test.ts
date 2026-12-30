@@ -24,10 +24,12 @@ describe("SupabaseStorageProvider.storedKey", () => {
     expect([...fake.objects.keys()]).toEqual([real]);
     expect(store.storedKey(key)).toBe(real);
     if (key !== real && /[?#]/.test(key)) expect(await store.move(key, "withheld/x")).toBe(false); // why storedKey is needed
+    expect(new Uint8Array(await new Response((await store.get(real))!.body).arrayBuffer())).toEqual(new Uint8Array([1]));
     if (/[?#]/.test(key)) expect(fake.opens(address)).toBe(true);
     expect(await store.move(real, "withheld/n")).toBe(true);
     expect([...fake.objects.keys()]).toEqual(["withheld/n"]);
     expect(await store.move(real, "withheld/n")).toBe(true); // again: already there
+    expect(await store.get(real)).toBeNull();
   });
 
   it("is null for what no URL could have carried, or what left the bucket", () => {

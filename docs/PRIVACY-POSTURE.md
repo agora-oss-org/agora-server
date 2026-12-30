@@ -142,7 +142,11 @@ holds:
   **Its files leave their address.** Stored files are public to anyone who has the address, so when a message is
   deleted, or removed by a moderator, or its whole chat or space is deleted, each file moves to a new, random address that
   no route or event ever tells anyone, moderators included; only someone who can read the database or the storage
-  finds it. This happens moments after the delete, not in the same instant. Its limits:
+  finds it. **Whoever handles a report on the message can still see the files**, as they can its words: in a space's
+  chat its moderators (its owner included) and the project admins, never the person reported, nor the reporter or any
+  other member who doesn't moderate there. The API reads each file for them after that check
+  (`GET /reports/:id/files/:fileId`) and never gives them the address, but they can save what they see. This lasts as
+  long as the report is kept, handled or not. The files of a direct or group message are shown to nobody. This happens moments after the delete, not in the same instant. Its limits:
   - A move that fails, or that a restart cuts short, is tried again **only if the `cron` service, or a schedule of your
     own, runs the sweep**. Without it the file stays at its old address.
   - It can't reach a copy that exists already. A CDN or a browser cache may go on serving the old address for a while,
@@ -158,7 +162,7 @@ holds:
   to nobody, project admins included, and answers as if it had never existed; no route brings it back. Its
   messages, reactions, member list and files **stay in the database and in storage**, for as long as any other
   message, whatever `CONTENT_DELETE_MODE` says; the files move to a new address, as above. A message
-  reported before the deletion can still be reviewed, without its files, by those named above; nobody can file a new report,
+  reported before the deletion can still be reviewed, its files included, by those named above; nobody can file a new report,
   so everything else in it is readable only in the database. Its search embeddings and queued text are removed.
   A space, or the same two people, can start a new chat, which has nothing of the old one. Deleting a **space** closes
   its chat in the same way and moves the chat's files as well. Tell your members.

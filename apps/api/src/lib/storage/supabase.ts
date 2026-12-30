@@ -1,7 +1,7 @@
 // Supabase Storage backend (the default). Bytes live in a public bucket; the `files` table holds
 // metadata. This is the original lib/storage.ts logic, moved verbatim behind the StorageProvider seam.
 import { getSupabase } from "../supabase.js";
-import type { StorageProvider } from "./provider.js";
+import type { StorageProvider, StoredObject } from "./provider.js";
 
 const BUCKET = "agora";
 const OBJECTS = `/storage/v1/object/${BUCKET}/`;
@@ -45,6 +45,15 @@ export class SupabaseStorageProvider implements StorageProvider {
     if (!/^object not found$/i.test(error.message)) throw error;
     // Answers false with an error for a 404, and throws or answers another error for what is not an answer.
     return (await bucket.exists(to)).data;
+  }
+
+  async get(key: string, signal?: AbortSignal): Promise<StoredObject | null> {
+    // The client puts the key into the URL as it is, and here it must mean itself.
+    const path = key.split("/").map(encodeURIComponent).join("/");
+    const { data, error } = await getSupabase().storage.from(BUCKET).download(path, {}, { signal }).asStream();
+    if (error && /^object not found$/i.test(error.message)) return null;
+    if (error) throw error;
+    return { body: data as ReadableStream<Uint8Array<ArrayBuffer>>, size: null };
   }
 
   async remove(keys: string[]): Promise<void> {

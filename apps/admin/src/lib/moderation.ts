@@ -1,7 +1,7 @@
 // Moderation data access. Listing the queues uses the role-scoped /reports endpoints; taking action
 // uses the space-scoped moderation + report-resolution endpoints (so a report must carry a spaceId).
-import type { ModeratedReport, PaginatedResponse, Report, Entity, Comment, ReportTargetType, User, UserSummary } from "@agora-server/contract";
-import { ApiError, api } from "./api";
+import type { ModeratedReport, PaginatedResponse, Report, ReportedFile, Entity, Comment, ReportTargetType, User, UserSummary } from "@agora-server/contract";
+import { ApiError, api, apiBlob } from "./api";
 import { PUBLIC_APP_URL } from "../config";
 
 /** Display label for a poster/flagger: @username → name → "—". */
@@ -35,7 +35,8 @@ export function getTargetContent(targetType: ReportTargetType, targetId: string)
 export interface ReportedMessage {
   content: string | null;
   gif?: unknown;
-  files?: unknown[];
+  reportedFiles?: ReportedFile[]; // without an address: see openReportedFile
+  reportId?: string;
   user?: User | null;
   moderationStatus?: string | null;
   notes: string[]; // what became of it since
@@ -54,7 +55,22 @@ export function reportedMessage(item: ModeratedReport, reportId: string): Report
   if (state && !state.gone && state.content !== content) notes.push(`Edited. It now reads: ${state.content || "(no text)"}`);
   if (state?.deleted) notes.push("Deleted by its author.");
   if (state?.removed) notes.push("Already removed by a moderator.");
-  return { ...target, content, gif: snapshot ? snapshot.gif : target?.gif, notes };
+  // `target.files` (a message still in the chat has it) is left out: every file goes through the API.
+  return {
+    user: target?.user, moderationStatus: target?.moderationStatus, content, gif: snapshot ? snapshot.gif : target?.gif, notes,
+    reportedFiles: item.files ?? [], reportId,
+  };
+}
+
+// The only types drawn in the page. Anything else is a download: a stranger's file must not open in the admin app.
+const DRAWABLE = new Set(["image/png", "image/jpeg", "image/webp", "image/gif", "image/avif"]);
+export const isDrawable = (file: ReportedFile): boolean => DRAWABLE.has(file.mimeType ?? "");
+
+/** The bytes of a reported message's file, through the API: a deleted message's file has no address to give. A file
+ *  to save comes back as plain bytes, so that a browser never runs it, whatever it is. */
+export async function openReportedFile(reportId: string, file: ReportedFile): Promise<Blob> {
+  const blob = await apiBlob(`/reports/${reportId}/files/${file.id}`);
+  return isDrawable(file) && DRAWABLE.has(blob.type) ? blob : new Blob([blob], { type: "application/octet-stream" });
 }
 
 /** Fetch the reported target (for the report ReviewDialog). A chat message's words come from the

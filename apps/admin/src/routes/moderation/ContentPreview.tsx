@@ -6,6 +6,7 @@ import type { Comment, Entity, ReportTargetType } from "@agora-server/contract";
 import type { ReportedMessage, ReviewTarget } from "../../lib/moderation";
 import { Badge } from "../../components/ui/Badge";
 import { shortId } from "../../lib/time";
+import { ReportedFiles } from "./ReportedFiles";
 
 // Resolve a renderable image URL from an uploaded file record (medium variant → original).
 // Mirrors agora-demo's fileImageSrc so the admin shows exactly what users see.
@@ -50,7 +51,10 @@ export function ContentPreview({
   const status = target?.moderationStatus;
   const notes = targetType === "message" ? (target as ReportedMessage | null)?.notes ?? [] : [];
   const media = collectMedia(target);
+  const message = targetType === "message" ? (target as ReportedMessage | null) : null;
+  const reportedFiles = message?.reportedFiles ?? [];
   const hasMedia = media.images.length > 0 || media.files.length > 0 || !!media.gif;
+  const hasFiles = reportedFiles.length > 0;
 
   return (
     <div className="space-y-2 rounded-lg border border-border bg-bg p-4">
@@ -66,7 +70,7 @@ export function ContentPreview({
         <p className="text-sm text-muted">Couldn't load the content (it may have been deleted).</p>
       ) : targetType === "message" && !target ? (
         <p className="text-sm text-muted">The text of this message isn't available here.</p>
-      ) : !hasMedia ? (
+      ) : !hasMedia && !hasFiles ? (
         <p className="text-sm text-muted">(no text content)</p>
       ) : null}
       {hasMedia ? (
@@ -87,6 +91,7 @@ export function ContentPreview({
           ))}
         </div>
       ) : null}
+      {hasFiles && message?.reportId ? <ReportedFiles reportId={message.reportId} files={reportedFiles} /> : null}
       {notes.map((n) => <p key={n} className="whitespace-pre-wrap break-words text-xs text-warning">{n}</p>)}
       {author ? <p className="text-xs text-faint">by @{author.username ?? shortId(author.id)}</p> : null}
       {deepLink ? (

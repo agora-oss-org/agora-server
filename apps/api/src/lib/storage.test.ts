@@ -70,7 +70,7 @@ describe("uploadBytes", () => {
   afterEach(() => setStorageForTest(null));
   it("stores under a key every store reads as it is, and refuses any other", async () => {
     const put = vi.fn(async (key: string) => key);
-    setStorageForTest({ put, publicUrl: (k) => k, move: async () => true, remove: async () => {} });
+    setStorageForTest({ put, publicUrl: (k) => k, move: async () => true, get: async () => null, remove: async () => {} });
     for (const key of ["p/files/3a-1", "p/files/3a-1.txt", "p/a/b_c/3a/v1.webp"]) expect(await uploadBytes(key, new Uint8Array(), "text/plain")).toBe(key);
     for (const key of ["", "f", "/p/f", "p/f.txt?y", "p/f #3", "p/../f", "p/./f", "p//f", "p/f.a.b", "p/f%20", "p/é", "p/f.txt\n"]) {
       await expect(uploadBytes(key, new Uint8Array(), "text/plain")).rejects.toThrow(/^refusing an unsafe storage key$/);

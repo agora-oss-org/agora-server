@@ -111,7 +111,7 @@ async function loadUserReactions(messageIds: string[], userId: string): Promise<
  * reads), or (an id stored before ids were checked) from another conversation.
  *
  * `review` keeps the content, but not the files, of the rows themselves when their author has deleted them. It is for the
- * report view alone (lib/reports.ts) and never reaches a quote or parent, which nobody reported.
+ * report view alone (lib/reports.ts, which lists the files without an address) and never reaches a quote or parent, which nobody reported.
  */
 export async function hydrateMessages(
   projectId: string, rows: ChatMessageRow[], viewer: MessageViewer, { review = false }: { review?: boolean } = {},

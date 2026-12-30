@@ -45,11 +45,15 @@ vi.mock("@aws-sdk/client-s3", () => {
     __type = "DeleteObjects";
     constructor(public input: unknown) {}
   }
+  class GetObjectCommand {
+    __type = "GetObject";
+    constructor(public input: unknown) {}
+  }
   class HeadObjectCommand {
     __type = "HeadObject";
     constructor(public input: unknown) {}
   }
-  return { S3Client, PutObjectCommand, CreateBucketCommand, PutBucketPolicyCommand, HeadObjectCommand, CopyObjectCommand, DeleteObjectCommand, DeleteObjectsCommand, __calls, __onSend };
+  return { S3Client, PutObjectCommand, CreateBucketCommand, PutBucketPolicyCommand, GetObjectCommand, HeadObjectCommand, CopyObjectCommand, DeleteObjectCommand, DeleteObjectsCommand, __calls, __onSend };
 });
 
 const mock = awsS3 as unknown as {
@@ -240,6 +244,23 @@ describe("S3StorageProvider.move", () => {
   it("throws when the old object could not be deleted", async () => {
     failOn(["DeleteObject", "AccessDenied"]);
     await expect(new S3StorageProvider().move("a", "b")).rejects.toMatchObject({ name: "AccessDenied" });
+  });
+});
+
+describe("S3StorageProvider.get", () => {
+  beforeEach(setS3Env);
+  it("streams the object with its size, and is null when it is not there", async () => {
+    const body = new ReadableStream();
+    mock.__onSend.fn = async () => ({ Body: { transformToWebStream: () => body }, ContentLength: 7 });
+    const { signal } = new AbortController();
+    expect(await new S3StorageProvider().get("withheld/a", signal)).toEqual({ body, size: 7 });
+    expect(mock.__calls[0]).toMatchObject({ __type: "GetObject", input: { Bucket: "agora", Key: "withheld/a" }, options: { abortSignal: signal } });
+    for (const [name, result] of [["NoSuchKey", null], ["AccessDenied", "throws"]] as const) {
+      mock.__onSend.fn = async () => { throw Object.assign(new Error("x"), { name }); };
+      const got = new S3StorageProvider().get("a");
+      if (result === null) expect(await got).toBeNull();
+      else await expect(got).rejects.toMatchObject({ name });
+    }
   });
 });
 

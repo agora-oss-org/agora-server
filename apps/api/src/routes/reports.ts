@@ -14,7 +14,7 @@ import { isProjectAdmin, requireProjectAdmin } from "../lib/project-roles.js";
 import { spaceRepGate } from "../middleware/space-rep.js";
 import { enrichSpaceReputation } from "../lib/space-reputation-enrich.js";
 import { removedPolicy } from "../lib/moderation-visibility.js";
-import { fileMessageReport, listModeratedReports, moderatedSpaceIds, notAboutOwnMessage, resolveMessageReport } from "../lib/reports.js";
+import { fileMessageReport, listModeratedReports, moderatedSpaceIds, notAboutOwnMessage, openReportedFile, resolveMessageReport, safeContentType, type ReportHandler } from "../lib/reports.js";
 
 // Narrow a base report condition to what the caller may see: project admins (operator ‖ owner ‖ admin)
 // see everything; everyone else is limited to reports in spaces they moderate. `empty: true` means "no
@@ -26,6 +26,12 @@ async function scopeReports(c: any, base: ReturnType<typeof and>): Promise<{ whe
   const spaceIds = await moderatedSpaceIds(c.var.projectId, c.var.auth.userId);
   if (spaceIds.length === 0) return { where: base, empty: true };
   return { where: and(base, inArray(reports.spaceId, spaceIds)), empty: false };
+}
+
+/** The caller, for the reads that serve a reported message's words and files (lib/reports.ts). */
+async function reportHandler(c: any): Promise<ReportHandler> {
+  const viewer = { userId: c.var.auth.userId, policy: await removedPolicy(c) };
+  return { viewer, spaceIds: isProjectAdmin(c.var.auth) ? null : await moderatedSpaceIds(c.var.projectId, viewer.userId) };
 }
 
 export const reportRoutes = new Hono<{ Variables: Variables }>()
@@ -72,13 +78,31 @@ export const reportRoutes = new Hono<{ Variables: Variables }>()
   .get("/moderated", requireAuth, async (c) => {
     const { page, limit, offset } = readPagination(c);
     const query = parseBody(moderatedReportsQuerySchema, c.req.query(), "reports");
-    const viewer = { userId: c.var.auth!.userId, policy: await removedPolicy(c) };
-    const spaceIds = isProjectAdmin(c.var.auth!) ? null : await moderatedSpaceIds(c.var.projectId, viewer.userId);
+    const { viewer, spaceIds } = await reportHandler(c);
     if (spaceIds && query.spaceId && !spaceIds.includes(query.spaceId.toLowerCase())) {
       throw Errors.forbidden("reports/forbidden", "Moderator access required for this space");
     }
     const { data, total } = await listModeratedReports({ projectId: c.var.projectId, viewer, spaceIds, query, limit, offset });
     return c.json(await enrichSpaceReputation(c, paginate(data, total, page, limit)));
+  })
+  // The bytes of a reported chat message's file, for whoever /moderated shows the report to. A deleted or removed
+  // message's file is at an address nobody may learn, so it goes through here: never a redirect, never an address.
+  // It is a stranger's upload, so the browser is told to save it and to run nothing in it.
+  .get("/:id/files/:fileId", requireAuth, async (c) => {
+    const { body, size, mimeType } = await openReportedFile({
+      ...(await reportHandler(c)), projectId: c.var.projectId, reportId: c.req.param("id"), fileId: c.req.param("fileId"),
+    });
+    logger.info("a reported message's file was opened for review");
+    const head = c.req.raw.method === "HEAD";
+    if (head) await body.cancel();
+    return c.body((head ? null : body) as typeof body, 200, {
+      "Content-Type": safeContentType(mimeType),
+      ...(size === null ? {} : { "Content-Length": String(size) }),
+      "Content-Disposition": "attachment",
+      "Content-Security-Policy": "default-src 'none'; sandbox",
+      "X-Content-Type-Options": "nosniff",
+      "Cache-Control": "no-store",
+    });
   })
   // Resolved reports, one row per report — same role scope as the pending queue. Most-recently-resolved
   // first. The admin app's list; /moderated served this before it followed the SDK.
