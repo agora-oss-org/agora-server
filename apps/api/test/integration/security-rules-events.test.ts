@@ -203,6 +203,49 @@ describe("security event rules", () => {
     expect(await run(key)).toEqual([]);
   });
 
+  describe("IPv6 networks and addresses that are never a subject", () => {
+    const inside = (i: number) => `2001:db8:1:2::${(i + 1).toString(16)}`;
+    const NETWORK = { subjectType: "ip_range", subjectValue: "2001:db8:1:2::/64" };
+
+    it.each([
+      ["signup_flood_ip", (ip: (i: number) => string) => signups(5).map((r, i) => ({ ...r, ip: ip(i) })), 5],
+      ["login_guessing_source", (ip: (i: number) => string) =>
+        failedLogins(10, (i) => ({ ip: ip(i), identifier: `u${i}@example.com` })), 10],
+      ["login_guessing_pair", (ip: (i: number) => string) => failedLogins(20, (i) => ({ ip: ip(i) })), 20],
+    ] as const)("%s: rotating inside one /64 is one subject, a private address none", async (key, rows, count) => {
+      await seed(rows(() => "10.0.0.222"));
+      await seed(rows(() => "::ffff:192.168.0.1"));
+      await seed(rows((i) => `fe80::${i + 1}`));
+      expect(await run(key)).toEqual([]);
+      await seed(rows(inside));
+      expect(await run(key, { limit: 1 })).toMatchObject([{ ...NETWORK, count }]);
+    });
+
+    it("counts an IPv4-mapped address with the IPv4 address", async () => {
+      await seed([...signups(3), ...signups(2, { ip: `::ffff:${IP}` })]);
+      expect(await run("signup_flood_ip")).toMatchObject([{ subjectType: "ip", subjectValue: IP, count: 5 }]);
+    });
+
+    it("login_guessing_target counts networks, not addresses", async () => {
+      const networks = ["2001:db8:1:2::1", "2001:db8:1:2::2", "192.0.2.1"];
+      await seed(failedLogins(30, (i) => ({ ip: networks[i % 3] })));
+      expect(await run("login_guessing_target")).toEqual([]);
+      await seed(failedLogins(1, () => ({ ip: "2001:db8:1:3::1" })));
+      expect(await run("login_guessing_target")).toMatchObject([{ count: 31, evidence: { distinctIps: 3 } }]);
+    });
+
+    it.each([
+      ["takeover_hint", [{ eventType: "login", ago: 20 }, { eventType: "password_change", ago: 10 }]],
+      ["reset_new_network", [{ eventType: "password_reset_complete", ago: 10 }]],
+    ] as const)("%s: another address in a known /64 is not new, another /64 is", async (key, events) => {
+      const from = (ip: string) => events.map((e): Row => ({ ...e, profileId: someone, ip }));
+      await seed([{ eventType: "login", profileId: someone, ip: inside(0), ago: 5000 }, ...from(inside(1))]);
+      expect(await run(key)).toEqual([]);
+      await seed(from("2001:db8:1:3::1"));
+      expect(await run(key)).toMatchObject([{ subjectValue: someone, count: 1 }]);
+    });
+  });
+
   describe("signup_flood_domain", () => {
     it("never matches a public mail provider, built in or added by the project", async () => {
       await seed(times(20, (i) => ({ eventType: "signup", ip: IP, identifier: `a${i}@Gmail.com` })));

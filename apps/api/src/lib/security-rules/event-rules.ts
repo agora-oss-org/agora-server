@@ -7,7 +7,7 @@ import { getDb } from "../../db/index.js";
 import { effectivePublicMailDomains } from "../security-config.js";
 import { buildEvidence, EVIDENCE_SAMPLE_MAX } from "./evidence.js";
 import {
-  emailDomainSubject, emailSubject, ipGroupExpr, ipSubject, isSubjectIp, profileSubject,
+  emailDomainSubject, emailSubject, ipGroupExpr, ipNetwork, ipSubject, isSubjectIp, profileSubject,
 } from "./subjects.js";
 import type { Rule, Subject } from "./types.js";
 
@@ -133,11 +133,11 @@ const loginGuessingTarget = eventRule({
   settings: ({ failures, distinctIps }) => ({ minFailures: failures, minDistinctIps: distinctIps }),
   query: ({ rule, inWindow }) => sql`
     select ${EMAIL} as "subject", count(*)::int as "count",
-      count(distinct e.ip)::int as "distinctIps", ${SAMPLE_IPS} as "sampleIps"
+      count(distinct ${ipNetwork(IP)})::int as "distinctIps", ${SAMPLE_IPS} as "sampleIps"
     from security_events e
     where ${inWindow} and ${FAILED_LOGIN}
     group by 1
-    having count(*) >= ${rule.failures}::int and count(distinct e.ip) >= ${rule.distinctIps}::int`,
+    having count(*) >= ${rule.failures}::int and count(distinct ${ipNetwork(IP)}) >= ${rule.distinctIps}::int`,
 });
 
 const loginGuessingPair = eventRule({
@@ -172,14 +172,14 @@ const tokenReplay = eventRule({
     group by 1`,
 });
 
-/** Event `e` came from an IP its account had never used, and the account has a history to compare
+/** Event `e` came from a network its account had never used, and the account has a history to compare
  *  with. Looks back over the whole ledger, not just the window. */
-const fromNewIp = (projectId: string): SQL => {
+const fromNewNetwork = (projectId: string): SQL => {
   const earlier = sql`select 1 from security_events h
     where h.project_id = ${projectId}::uuid and h.profile_id = e.profile_id and h.occurred_at < e.occurred_at`;
   return sql`e.ip is not null
     and exists (${earlier} and h.ip is not null)
-    and not exists (${earlier} and h.ip = e.ip)`;
+    and not exists (${earlier} and ${ipNetwork(sql`h.ip`)} = ${ipNetwork(IP)})`;
 };
 
 /** The password change is the event inside the window. The sign-in may precede it by up to the same
@@ -206,7 +206,7 @@ const takeoverHint = eventRule({
           and c.event_type = 'password_change' and c.outcome = 'success'
           and c.occurred_at > ${windowStart}::timestamptz and c.occurred_at <= ${windowEnd}::timestamptz
           and c.occurred_at > e.occurred_at and c.occurred_at <= e.occurred_at + make_interval(mins => ${rule.windowMinutes}::int))
-      and ${fromNewIp(projectId)}
+      and ${fromNewNetwork(projectId)}
     group by 1`,
 });
 
@@ -218,7 +218,7 @@ const resetNewNetwork = eventRule({
     select e.profile_id::text as "subject", count(*)::int as "count", ${SAMPLE_IPS} as "sampleIps"
     from security_events e
     where ${inWindow} and e.event_type = 'password_reset_complete' and e.outcome = 'success'
-      and e.profile_id is not null and ${fromNewIp(projectId)}
+      and e.profile_id is not null and ${fromNewNetwork(projectId)}
     group by 1`,
 });
 
