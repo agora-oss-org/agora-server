@@ -79,13 +79,18 @@ operations with **forward secrecy** (compromising a key doesn't expose past mess
 
 ### What the server (and a DB attacker) can still see — accepted metadata
 
-This is the **Signal-server model**: the relay learns *envelope* metadata, not content.
+The relay learns *envelope* metadata, not content — and it records some of it for security.
 
 - **Social graph** — which users share a conversation, and conversation membership over time.
 - **Timing & volume** — when messages/handshakes are sent, and their **ciphertext size** (mitigatable
   later with client-side padding — see [§13](#13-open-decisions--risks)).
 - **Device counts** — how many devices a user has registered.
 - **Optional conversation `name`** — a single deliberate plaintext concession (see [§6](#6-data-model)).
+- **Who connects, from where, and how often** — every REST request is counted in the security ledger
+  (`security_activity_hourly`): the account, the IP address, and the number of requests per hour, split
+  into reads and writes, with counts of refused and failed requests. The ledger never holds content,
+  ciphertext, or any conversation, group or device id; every secure-chat request is filed under the single
+  label `secure-chat`. Realtime connections and events are not counted. There is no product metering.
 
 ### What the server is *trusted* and *not trusted* for
 
@@ -504,7 +509,8 @@ See [`CHAT_TODO.md`](../CHAT_TODO.md) for the live checklist.
 3. **Lenient epoch validation.** The DS isn't running MLS, so it only sanity-bounds message epochs and
    linearizes commits optimistically. Clients must detect drop/replay/reorder via MLS generation
    counters — verify the chosen core enforces this.
-4. **Metadata leakage is accepted** (social graph + timing + sizes) — the Signal-server model.
+4. **Metadata leakage is accepted** (social graph + timing + sizes, plus the recorded account, IP address
+   and hourly request counts — see [§2](#2-threat-model--guarantees)).
    Client-side ciphertext **padding** to size buckets is a Phase 2 mitigation. `secure_conversations.name`
    is the one deliberate plaintext concession — prefer `null` and carry the display name in an E2EE
    group-info message. **Network-layer** metadata (client IP, geolocation, ISP traffic correlation) is

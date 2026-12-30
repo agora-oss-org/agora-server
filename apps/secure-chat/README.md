@@ -19,6 +19,19 @@ plaintext.
 - **Isn't:** the Replyke-compatible plaintext chat (`@agora/api`'s `chat.ts`) — that's a separate
   surface with separate tables. Secure chat is **not** in the SDK's Replyke contract.
 
+## What it records
+
+The service is blind to message **content**, not to who connects and how often. There is no product
+metering (`api_usage`), but every REST request is counted in the platform's security ledger
+(`security_activity_hourly`): the account, the IP address, and the number of requests per hour, split
+into reads and writes, with counts of refused and failed requests. Requests without a valid sign-in are
+counted with no account.
+
+The ledger never holds message content, ciphertext, or any conversation, group or device id; every
+secure-chat request is filed under the single label `secure-chat`. Realtime (`/secure-socket/`) connections and
+events are not counted. There is no off switch. See
+[`docs/SECURE_CHAT.md` §2](../../docs/SECURE_CHAT.md#2-threat-model--guarantees).
+
 ## Architecture (v1)
 
 ```
