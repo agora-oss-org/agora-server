@@ -197,6 +197,72 @@ describe("space membership transitions (integration)", () => {
     expect((await api("DELETE", `${B}/spaces/${spaceId}/members/${stranger.id}`, { token: owner.token })).status).toBe(200);
   });
 
+  describe(":memberId accepts the membership row id as well as the user id", () => {
+    const rowId = async (u: U) => {
+      const [m] = await getDb().select().from(spaceMembers)
+        .where(and(eq(spaceMembers.spaceId, spaceId), eq(spaceMembers.userId, u.id))).limit(1);
+      return m!.id;
+    };
+    const byRow = async (u: U, suffix: string, method = "PATCH", body?: unknown) =>
+      api(method, `${B}/spaces/${spaceId}/members/${await rowId(u)}${suffix}`, { token: owner.token, ...(body ? { body } : {}) });
+
+    it("approve / decline / ban / unban / role / remove all work by membership id", async () => {
+      const a = await seed("pending");
+      expect((await byRow(a, "/approve")).status).toBe(200);
+      expect(await statusOf(a)).toBe("active");
+      const d = await seed("pending");
+      expect((await byRow(d, "/decline")).status).toBe(200);
+      expect(await statusOf(d)).toBe("rejected");
+      const r = await seed("active");
+      const role = await byRow(r, "/role", "PATCH", { role: "moderator" });
+      expect(role.status).toBe(200);
+      expect(role.body.membership.userId).toBe(r.id);
+      const b = await seed("active");
+      expect((await byRow(b, "/ban")).status).toBe(200);
+      expect(await statusOf(b)).toBe("banned");
+      expect((await byRow(b, "", "DELETE")).status).toBe(409); // ban still protected by row id
+      expect((await byRow(b, "/unban")).status).toBe(200);
+      expect(await statusOf(b)).toBe("active");
+      expect((await byRow(b, "", "DELETE")).status).toBe(200);
+      expect(await statusOf(b)).toBeNull();
+    });
+
+    it("the same guards apply by membership id: a stale decline is still a 409", async () => {
+      const u = await seed("active");
+      expect((await byRow(u, "/decline")).status).toBe(409);
+      expect(await statusOf(u)).toBe("active");
+    });
+
+    it("a membership id from ANOTHER space does not resolve here", async () => {
+      const other = (await api("POST", `${B}/spaces`, {
+        token: owner.token, body: { name: "O", slug: `mo-${projectId.slice(0, 8)}` },
+      })).body.id;
+      const u = await createUser(projectId);
+      const [foreign] = await getDb().insert(spaceMembers)
+        .values({ projectId, spaceId: other, userId: u.id, role: "member", status: "pending" }).returning();
+      const res = await api("PATCH", `${B}/spaces/${spaceId}/members/${foreign!.id}/approve`, { token: owner.token });
+      expect(res.status).toBe(404);
+      const [still] = await getDb().select().from(spaceMembers).where(eq(spaceMembers.id, foreign!.id));
+      expect(still!.status).toBe("pending");
+      // …and ban by that foreign row id writes nothing in this space (it is not an account id)
+      expect((await api("PATCH", `${B}/spaces/${spaceId}/members/${foreign!.id}/ban`, { token: owner.token })).status).toBe(404);
+    });
+
+    it("a non-moderator learns nothing from a membership id → 403 before any lookup", async () => {
+      const target = await seed("pending");
+      const nobody = await seed("active");
+      const res = await api("PATCH", `${B}/spaces/${spaceId}/members/${await rowId(target)}/approve`, { token: nobody.token });
+      expect(res.status).toBe(403);
+      expect(await statusOf(target)).toBe("pending");
+    });
+
+    it("a junk id is a 404, not a 500, on every member route", async () => {
+      for (const [method, suffix] of [["PATCH", "/approve"], ["PATCH", "/decline"], ["PATCH", "/unban"], ["PATCH", "/ban"], ["DELETE", ""]] as const) {
+        expect((await api(method, `${B}/spaces/${spaceId}/members/not-a-uuid${suffix}`, { token: owner.token })).status).toBe(404);
+      }
+    });
+  });
+
   it("someone with no membership row → 404", async () => {
     const stranger = await createUser(projectId);
     const res = await act(stranger, "approve");
