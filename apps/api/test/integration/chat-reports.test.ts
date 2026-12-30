@@ -302,15 +302,28 @@ describe("a report outlives what is done to the message", () => {
   it("migration 0071 fills in reports filed before it, and leaves newer ones alone", async () => {
     const s = await scene();
     const old = (await report(s.member, s.messageId)).body.id;
-    await getDb().update(reports).set({ targetUserId: null, snapshotContent: null, snapshotAt: null }).where(eq(reports.id, old));
+    await getDb().update(reports).set({ targetUserId: null, snapshotContent: null, snapshotAt: null, spaceId: null }).where(eq(reports.id, old));
+    expect((await moderated(s.mod)).body.data).toEqual([]);
     const recent = (await report(s.owner, s.messageId)).body.id;
     await getDb().update(chatMessages).set({ content: "edited" }).where(eq(chatMessages.id, s.messageId));
     const file = readFileSync(new URL("../../drizzle/0071_report_snapshot.sql", import.meta.url), "utf8");
     const backfill = file.split("--> statement-breakpoint").find((q) => q.includes('UPDATE "reports"'))!;
     await getDb().execute(sql.raw(backfill));
     const byId = new Map((await rowsFor(s.messageId)).map((r) => [r.id, r]));
-    expect(byId.get(old)).toMatchObject({ targetUserId: s.author.id, snapshotContent: "edited" });
+    expect(byId.get(old)).toMatchObject({ targetUserId: s.author.id, snapshotContent: "edited", spaceId: s.spaceId });
+    expect((await moderated(s.mod)).body.data.map((d: any) => d.targetId)).toEqual([s.messageId]);
     expect(byId.get(recent)).toMatchObject({ targetUserId: s.author.id, snapshotContent: "words" });
+  });
+
+  it("migration 0071 gives no space to a report from a group, even one tied to a space", async () => {
+    const s = await scene();
+    const group = (await api("POST", `${B}/chat/conversations`, { token: s.author.token, body: { type: "group", spaceId: s.spaceId, memberIds: [s.member.id] } })).body.id;
+    const messageId = await send(s.author, group);
+    const id = (await report(s.member, messageId)).body.id;
+    await getDb().update(reports).set({ targetUserId: null, snapshotContent: null, snapshotAt: null }).where(eq(reports.id, id));
+    const file = readFileSync(new URL("../../drizzle/0071_report_snapshot.sql", import.meta.url), "utf8");
+    await getDb().execute(sql.raw(file.split("--> statement-breakpoint").find((q) => q.includes('UPDATE "reports"'))!));
+    expect(await rowsFor(messageId)).toMatchObject([{ targetUserId: s.author.id, spaceId: null }]);
   });
 
   it("`targetId` narrows the list to one message", async () => {
