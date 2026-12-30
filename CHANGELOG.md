@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`TRUSTED_PROXIES` — tell the bundled Caddy which proxies in front of it to believe.** Space-separated
+  IPs/CIDR ranges, read by the `proxy` service (`servers { trusted_proxies static … }` in the baked
+  Caddyfile; passed through by all three compose files). Unset keeps today's behaviour: Caddy trusts
+  nobody and writes a one-entry `X-Forwarded-For`. Until now a deployment with a CDN, load balancer or
+  another reverse proxy in front had no way to set this short of mounting its own Caddyfile, so the app
+  only saw that proxy's address — rate limiting shared one bucket and the signal ledger recorded no IP.
+  Set it to the range the proxy connects from and raise `RATE_LIMIT_TRUSTED_HOPS` to the number of
+  proxies in the chain, Caddy included.
+
 ### Fixed
 
 - **Scorer CI lint no longer depends on which ruff is installed.** `services/scorer/pyproject.toml` had no

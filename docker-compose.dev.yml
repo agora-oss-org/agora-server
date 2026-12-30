@@ -325,6 +325,9 @@ services:
     environment:
       # localhost → Caddy's internal CA, so the front door is HTTPS with no setup. Plain HTTP: SERVER_NAME=:80.
       SERVER_NAME: ${SERVER_NAME:-localhost}
+      # Proxies in FRONT of this Caddy whose X-Forwarded-For it may believe (space-separated IPs/CIDRs).
+      # Unset = trust nobody (right when Caddy faces the internet). See deploy/proxy/README.md.
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-}
       MAX_BODY_SIZE: ${MAX_BODY_SIZE:-25MB}
       ACME_EMAIL: ${ACME_EMAIL:-}
       ACME_CA: ${ACME_CA:-https://acme-staging-v02.api.letsencrypt.org/directory}
