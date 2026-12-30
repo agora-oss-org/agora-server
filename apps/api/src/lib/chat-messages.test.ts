@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { forEveryone, isSingleGrapheme, messageCursors } from "./chat-messages.js";
+import { forEveryone, isReactionEmoji, messageCursors } from "./chat-messages.js";
 
 describe("forEveryone", () => {
   const message = () => ({
@@ -47,11 +47,11 @@ describe("messageCursors", () => {
   });
 });
 
-describe("isSingleGrapheme", () => {
-  it.each(["🔥", "❤️", "👨‍👩‍👧", "🏳️‍🌈", "👍🏽", "1️⃣", "🇫🇷", "a", "'", "{", '"', "\\", ","])("accepts %s", (s) => {
-    expect(isSingleGrapheme(s)).toBe(true);
+describe("isReactionEmoji", () => {
+  it.each(["🔥", "❤️", "👨‍👩‍👧", "🏳️‍🌈", "👍🏽", "1️⃣", "🇫🇷", "👩🏽‍❤️‍💋‍👨🏽", "a" + "\u0301".repeat(9), "a", "'", "{", '"', "\\", ","])("accepts %s", (s) => {
+    expect(isReactionEmoji(s)).toBe(true);
   });
-  it.each(["", " ", "🔥🔥", "ok", "\u0000", "\u200d", "\u0301", "🔥 ", "\ud83d"])("refuses %j", (s) => {
-    expect(isSingleGrapheme(s)).toBe(false);
+  it.each(["", " ", "🔥🔥", "ok", "\u0000", "\u200d", "\u0301", "🔥 ", "\ud83d", "a" + "\u0301".repeat(10)])("refuses %j", (s) => {
+    expect(isReactionEmoji(s)).toBe(false);
   });
 });

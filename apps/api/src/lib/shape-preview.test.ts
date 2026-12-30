@@ -50,6 +50,16 @@ describe("shapeConversationPreview", () => {
     expect(preview.otherMembers).toEqual([{ id: "u2", name: "Bo", username: "bo", avatar: null }]);
     expect((preview.lastMessage.content as string).length).toBe(100);
   });
+  it("cuts the lastMessage's quote and parent too, without their files, and leaves the source alone", () => {
+    const linked = () => ({ id: "q", content: "z".repeat(150), files: [{ id: "f" }], user: { id: "u2" } });
+    const lastMessage = { content: "short", files: [{ id: "own" }], quotedMessage: linked(), parentMessage: linked() };
+    const preview = shapeConversationPreview(convoRow, { unreadCount: 0, lastMessage, otherMembers: [] }) as any;
+    for (const key of ["quotedMessage", "parentMessage"]) {
+      expect(preview.lastMessage[key]).toEqual({ id: "q", content: "z".repeat(100), user: { id: "u2" } });
+    }
+    expect(preview.lastMessage.files).toEqual([{ id: "own" }]);
+    expect(lastMessage.quotedMessage).toEqual(linked());
+  });
   it("allows a null lastMessage (brand-new conversation)", () => {
     const preview = shapeConversationPreview(convoRow, { unreadCount: 0, lastMessage: null, otherMembers: [] }) as any;
     expect(preview.lastMessage).toBeNull();

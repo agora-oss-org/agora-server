@@ -104,6 +104,17 @@ describe("a message carries its author, quote and parent", () => {
     expect(await find(alice, convo, reply.id, `?parentId=${parent.id}`)).toMatchObject(expected);
   });
 
+  it("a reply can't be replied to, but can be quoted, and one stored earlier stays readable", async () => {
+    const root = (await send(alice, convo)).body.id;
+    const reply = (await send(bob, convo, { content: "reply", parentMessageId: root })).body.id;
+    const refused = await send(alice, convo, { content: "deeper", parentMessageId: reply });
+    expect([refused.status, refused.body.code]).toEqual([400, "chat/invalid-parent"]);
+    expect((await row(reply)).threadReplyCount).toBe(0);
+    expect((await send(alice, convo, { content: "q", quotedMessageId: reply })).status).toBe(201);
+    const [old] = await getDb().insert(chatMessages).values({ projectId, conversationId: convo, userId: alice.id, content: "old", parentMessageId: reply }).returning();
+    expect(await find(bob, convo, old!.id, `?parentId=${reply}`)).toMatchObject({ content: "old", parentMessage: { id: reply } });
+  });
+
   it("the author is null once the account is gone, at top level and in a quote", async () => {
     const gone = await createUser(projectId);
     const group = await newGroup(alice, [gone]);
@@ -168,6 +179,20 @@ describe("edit", () => {
     });
   });
 
+  it("can't empty a message, unless a file or gif is left", async () => {
+    const edit = (id: string, body: Record<string, unknown>) => api("PATCH", `${M(convo)}/${id}`, { token: alice.token, body });
+    const id = (await send(alice, convo, { content: "words" })).body.id;
+    for (const body of [{ content: "" }, { content: "", gif: null }]) {
+      const r = await edit(id, body);
+      expect([r.status, r.body.code]).toEqual([400, "chat/empty-message"]);
+    }
+    expect((await row(id)).content).toBe("words");
+    expect((await edit(id, { gif: null })).status).toBe(200);
+    await attach(id);
+    expect((await edit(id, { content: "" })).status).toBe(200);
+    expect((await edit(id, { metadata: { a: 1 } })).status).toBe(200);
+  });
+
   it("refuses a deleted or a removed message", async () => {
     (env as { CONTENT_DELETE_MODE: string }).CONTENT_DELETE_MODE = "soft";
     const deleted = (await send(alice, convo, { content: "gone" })).body.id;
@@ -211,6 +236,18 @@ describe("reaction toggle", () => {
       const r = await react(alice, convo, id, emoji);
       expect([r.status, r.body.code]).toEqual([400, "chat/invalid-emoji"]);
     }
+  });
+});
+
+describe("a reaction from before the one-character rule", () => {
+  it("can be taken back, and not added again", async () => {
+    const id = (await send(alice, convo)).body.id;
+    await getDb().insert(chatMessageReactions).values([alice, bob].map((u) => ({ projectId, messageId: id, userId: u.id, emoji: ":fire:" })));
+    await getDb().update(chatMessages).set({ reactionCounts: { ":fire:": 2 } }).where(eq(chatMessages.id, id));
+    expect((await react(alice, convo, id, ":fire:")).body).toEqual({ reactionCounts: { ":fire:": 1 }, userReactions: [], delta: -1 });
+    const again = await react(alice, convo, id, ":fire:");
+    expect([again.status, again.body.code]).toEqual([400, "chat/invalid-emoji"]);
+    expect((await row(id)).reactionCounts).toEqual({ ":fire:": 1 });
   });
 });
 
@@ -275,8 +312,14 @@ describe("a message id works only in its own conversation", () => {
       const u = await createUser(other);
       const oc = (await api("POST", `${base(other)}/chat/conversations`, { token: u.token, body: { type: "group" } })).body.id;
       const target = (await send(alice, convo)).body.id;
-      const r = await api("POST", `${base(other)}/chat/conversations/${oc}/messages`, { token: u.token, body: { content: "x", quotedMessageId: target } });
-      expect(r.status).toBe(400);
+      const messages = `${base(other)}/chat/conversations/${oc}/messages`;
+      for (const [field, code] of [["quotedMessageId", "chat/invalid-quote"], ["parentMessageId", "chat/invalid-parent"]] as const) {
+        const r = await api("POST", messages, { token: u.token, body: { content: "x", [field]: target } });
+        expect([r.status, r.body.code]).toEqual([400, code]);
+      }
+      const r = await api("POST", `${messages}/${target}/reactions`, { token: u.token, body: { emoji: "🔥" } });
+      expect([r.status, r.body.code]).toEqual([404, "chat/message-not-found"]);
+      expect(await row(target)).toMatchObject({ reactionCounts: {}, threadReplyCount: 0 });
     } finally { await deleteProject(other); }
   });
 

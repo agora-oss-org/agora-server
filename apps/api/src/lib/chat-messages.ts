@@ -6,6 +6,7 @@
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { getDb } from "../db/index.js";
 import { chatMessages, chatMessageReactions } from "../db/schema/index.js";
+import { Errors } from "../http/errors.js";
 import { excludeRemovedSql, shouldHide, type RemovedPolicy } from "./moderation-visibility.js";
 import { loadMessageFiles, loadUsers, shapeChatMessage } from "./shape.js";
 
@@ -114,10 +115,13 @@ export function messageCursors(messages: ShapedMessage[]): { oldestCreatedAt: st
 }
 
 const graphemes = new Intl.Segmenter("en", { granularity: "grapheme" });
-/** Exactly one visible character, multi-codepoint emoji included. NUL can't be stored in Postgres. Pure. */
-export function isSingleGrapheme(s: string): boolean {
-  return [...graphemes.segment(s)].length === 1 && /[^\p{Cc}\p{Cf}\p{Cs}\p{Z}\p{M}]/u.test(s);
+/** Whether a reaction may be ADDED: exactly one visible character, multi-codepoint emoji included. The cap
+ *  is on code points, because one character can carry any number of combining marks. Pure. */
+export function isReactionEmoji(s: string): boolean {
+  return [...s].length <= 10 && [...graphemes.segment(s)].length === 1 && /[^\p{Cc}\p{Cf}\p{Cs}\p{Z}\p{M}]/u.test(s);
 }
+
+const invalidEmoji = () => Errors.badRequest("chat/invalid-emoji", "Emoji must be exactly one character", "emoji");
 
 export interface ReactionToggle {
   reactionCounts: Record<string, number>;
@@ -129,12 +133,15 @@ export interface ReactionToggle {
  * Add the user's reaction, or take it back. Null when the message is not in this conversation, or is
  * removed and the viewer may not see it.
  *
+ * The emoji rule is for adding only: reactions from before it (":fire:") can still be taken back.
+ *
  * The message row is locked first, so two toggles at once run one after the other: the reaction rows and
  * the denormalized counts can't disagree, and the second never hits the unique constraint.
  */
 export async function toggleMessageReaction(
   projectId: string, conversationId: string, messageId: string, emoji: string, viewer: MessageViewer,
 ): Promise<ReactionToggle | null> {
+  if (emoji.includes("\0")) throw invalidEmoji(); // Postgres can't take it even as a parameter
   if (!UUID_RE.test(messageId)) return null;
   return getDb().transaction(async (tx) => {
     const [msg] = await tx.select({ id: chatMessages.id, moderationStatus: chatMessages.moderationStatus }).from(chatMessages)
@@ -145,7 +152,10 @@ export async function toggleMessageReaction(
     const takenBack = await tx.delete(chatMessageReactions).where(and(mine, eq(chatMessageReactions.emoji, emoji)))
       .returning({ id: chatMessageReactions.id });
     const delta = takenBack.length > 0 ? -1 : 1;
-    if (delta === 1) await tx.insert(chatMessageReactions).values({ projectId, messageId: msg.id, userId: viewer.userId, emoji });
+    if (delta === 1) {
+      if (!isReactionEmoji(emoji)) throw invalidEmoji();
+      await tx.insert(chatMessageReactions).values({ projectId, messageId: msg.id, userId: viewer.userId, emoji });
+    }
 
     // Maintain the denormalized emoji->count map; drop the key when it hits 0.
     const next = sql`greatest(0, coalesce((${chatMessages.reactionCounts}->>${emoji}::text)::int, 0) + ${delta}::int)`;

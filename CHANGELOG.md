@@ -143,8 +143,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - **Reacting to a chat message no longer drops your own highlight.** The toggle answered only
   `reactionCounts`; it now also answers `userReactions` and `delta`, which the SDK reads. Two toggles at
-  once no longer fail or leave the counts wrong. **Client impact:** `emoji` must be exactly one visible
-  character (`400 chat/invalid-emoji`).
+  once no longer fail or leave the counts wrong. **Client impact:** adding a reaction takes exactly one
+  visible character, at most 10 code points (`400 chat/invalid-emoji`). Older, longer ones can be taken back.
+- **A reply to a reply is refused** (`400 chat/invalid-parent`). Threads are one level deep in the SDK, so such a
+  message was counted on the reply and never shown in the thread. Ones already stored stay readable.
+- **An edit can't leave a chat message empty** (`400 chat/empty-message`): no content, gif or file.
 - **Editing a chat message keeps its files, author and your reactions** in the response, which the SDK stores
   as the whole message.
 - **Sending a chat message with `parentMessageId: null` or `quotedMessageId: null` works**; it was a `400`.

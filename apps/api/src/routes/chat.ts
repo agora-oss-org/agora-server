@@ -11,9 +11,9 @@ import { getDb } from "../db/index.js";
 import {
   conversations, conversationMembers, chatMessages, profiles,
 } from "../db/schema/index.js";
-import { shapeConversation, shapeConversationMember, shapeUser, shapeConversationPreview, pickOtherMembers } from "../lib/shape.js";
+import { shapeConversation, shapeConversationMember, shapeUser, loadMessageFiles, shapeConversationPreview, pickOtherMembers } from "../lib/shape.js";
 import {
-  findMessage, forEveryone, hydrateMessages, isSingleGrapheme, messageCursors, toggleMessageReaction,
+  findMessage, forEveryone, hydrateMessages, messageCursors, toggleMessageReaction,
   type MessageViewer, type ShapedMessage,
 } from "../lib/chat-messages.js";
 import { storeUpload } from "../lib/images.js";
@@ -67,12 +67,14 @@ async function getMessage(c: any, conversationId: string): Promise<MessageRow> {
   return msg;
 }
 
-/** A parent or quote must be a message of this conversation that the sender can see. */
+/** A parent or quote must be a message of this conversation that the sender can see. A parent must also be
+ *  top-level: threads are one level deep, and the SDK would show a reply to a reply nowhere. */
 async function assertLinkable(c: any, conversationId: string, messageId: string | null | undefined, policy: RemovedPolicy, kind: "parent" | "quote") {
   if (!messageId) return;
   const msg = await findMessage(c.var.projectId, conversationId, messageId);
-  if (msg && !shouldHide(policy, msg.moderationStatus)) return;
-  if (kind === "parent") throw Errors.badRequest("chat/invalid-parent", "Parent message not found in this conversation", "parentMessageId");
+  const visible = !!msg && !shouldHide(policy, msg.moderationStatus);
+  if (visible && (kind === "quote" || msg.parentMessageId === null)) return;
+  if (kind === "parent") throw Errors.badRequest("chat/invalid-parent", "Parent message not found in this conversation, or is itself a reply", "parentMessageId");
   throw Errors.badRequest("chat/invalid-quote", "Quoted message not found in this conversation", "quotedMessageId");
 }
 
@@ -456,6 +458,14 @@ export const chatRoutes = new Hono<{ Variables: Variables }>()
     if (msg.userDeletedAt) throw Errors.badRequest("chat/message-deleted", "Deleted messages cannot be edited");
     if (msg.moderationStatus === "removed") throw Errors.badRequest("chat/message-removed", "Removed messages cannot be edited");
     const body = parseBody(editMessageSchema, await c.req.json().catch(() => ({})), "chat");
+    // Same rule as a send: something must be left. Only an edit of the content or gif can break it.
+    if (body.content !== undefined || body.gif !== undefined) {
+      const content = body.content !== undefined ? body.content : msg.content;
+      const gif = body.gif !== undefined ? body.gif : msg.gif;
+      if (!content && !gif && (await loadMessageFiles(c.var.projectId, [msg.id])).size === 0) {
+        throw Errors.badRequest("chat/empty-message", "Message needs content, a gif, or a file");
+      }
+    }
     const [row] = await getDb().update(chatMessages).set({
       ...(body.content !== undefined ? { content: body.content } : {}),
       ...(body.gif !== undefined ? { gif: body.gif } : {}),
@@ -493,7 +503,6 @@ export const chatRoutes = new Hono<{ Variables: Variables }>()
     const convo = await getConversation(c);
     await requireMember(c, convo.id);
     const { emoji } = parseBody(messageReactionSchema, await c.req.json().catch(() => ({})), "chat");
-    if (!isSingleGrapheme(emoji)) throw Errors.badRequest("chat/invalid-emoji", "Emoji must be exactly one character", "emoji");
     const viewer = await viewerOf(c);
     const messageId = c.req.param("messageId").toLowerCase(); // as every client has it: the event is matched on it
     const toggled = await toggleMessageReaction(c.var.projectId, convo.id, messageId, emoji, viewer);

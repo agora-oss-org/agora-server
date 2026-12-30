@@ -80,7 +80,7 @@ memberCount?, currentMember?, avatarFile?`
 A space has at most **one** `type: "space"` conversation (unique index, migration `0067`). A duplicate
 from before that index has `spaceId: null` and `metadata.duplicateSpaceConversation`
 (`{ spaceId, keptConversationId }`).
-ConversationPreview adds: `unreadCount, lastMessage?` (its `content` truncated to ≤100 codepoints),
+ConversationPreview adds: `unreadCount, lastMessage?` (its `content`, and that of its `quotedMessage` / `parentMessage`, truncated to ≤100 codepoints; those two carry no `files`),
 `otherMembers[]` (≤5 active non-self members as `{id, name, username, avatar}`; **empty for `space`
 conversations**). Returned by `GET /chat/conversations` (list), `GET /chat/conversations/:id/preview`,
 and the `conversation:created` socket event (zero-state: `unreadCount: 0`, `lastMessage: null`).

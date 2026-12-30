@@ -544,6 +544,17 @@ export function pickOtherMembers(
   return rows.slice(0, max).map((r) => ({ id: r.id, name: r.name ?? null, username: r.username ?? null, avatar: r.avatar ?? null }));
 }
 
+/** A message cut down for the inbox: its own content, and that of its quote and parent, whose files go too. */
+function previewMessage(msg: Record<string, unknown>): Record<string, unknown> {
+  const out = { ...truncateMessageContent(msg, 100) };
+  for (const key of ["quotedMessage", "parentMessage"] as const) {
+    if (!out[key]) continue;
+    const { files: _files, ...linked } = out[key] as Record<string, unknown>;
+    out[key] = truncateMessageContent(linked, 100);
+  }
+  return out;
+}
+
 /** Inbox row: base conversation + unreadCount + (truncated) lastMessage + otherMembers. */
 export function shapeConversationPreview(
   row: ConversationRow,
@@ -556,7 +567,7 @@ export function shapeConversationPreview(
 ) {
   const base = shapeConversation(row, {
     unreadCount: opts.unreadCount,
-    lastMessage: opts.lastMessage ? truncateMessageContent(opts.lastMessage, 100) : null,
+    lastMessage: opts.lastMessage ? previewMessage(opts.lastMessage) : null,
     ...(opts.currentMember !== undefined ? { currentMember: opts.currentMember } : {}),
   });
   base.otherMembers = opts.otherMembers;
