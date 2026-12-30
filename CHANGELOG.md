@@ -145,8 +145,14 @@ For client authors:
 
 ### Added
 - **Security detection, the database side** (migration `0078`): tables `security_flags`, `security_detector_runs`
-  and `security_alert_deliveries`, and the `projects.security_config` column. Nothing raises a flag or sends an alert
+  and `security_alert_deliveries`, and the `projects.security_config` column. Nothing sends an alert
   yet. The API's role must own the new tables: if you migrate as another role, change their owner afterwards.
+- **Security detection, the checker**: `POST /internal/cron/security-detect` (and `scripts/security-detect.mjs`)
+  runs each project's detection rules over the signal ledger and writes `security_flags`. A flag is updated while
+  its rule keeps matching, expires after 24 hours without a match, and is not raised again for a dismissed subject
+  until the dismissal ends. The bundled `cron` service calls it every 2 minutes and needs `CRON_SECRET`; without that
+  service, schedule one of the two yourself. There is no API to read flags yet. New counters:
+  `agora_security_flags_raised_total` and `agora_security_rule_failures_total`.
 - **`GET` / `PATCH /settings/security`**: per-project security-detection settings (each rule's switch, severity and
   thresholds, public mail domains, alert cooldown and alert target). Reading needs a ledger reader, saving a project
   owner who is not settings-read-only. The alert URL, secret and token are never returned, and pointing the URL at

@@ -72,6 +72,8 @@ Beyond the auto-generated RED metrics, the API emits product-ops instruments
 | `agora_socket_active_connections` | up/down counter | — | live realtime connections |
 | `agora_socket_events_total` | counter | `event` | inbound socket.io events |
 | `agora_security_activity_dropped_total` | counter | — | requests missing from the signal ledger's hourly counts because the in-memory bucket cap (50,000) was reached. Anything above 0 means the counts are incomplete. API only: `@agora/secure-chat` has the same cap but reports it only as the log line `security activity buckets full — dropping` |
+| `agora_security_flags_raised_total` | counter | `rule`, `severity` | new security flags; updates of an open flag are not counted |
+| `agora_security_rule_failures_total` | counter | `rule` | detection rule runs that failed or timed out |
 
 The socket.io handlers are also wrapped in `withSpan` — the realtime path is otherwise invisible to HTTP
 auto-instrumentation.

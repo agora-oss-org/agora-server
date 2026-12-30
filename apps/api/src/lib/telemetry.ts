@@ -27,6 +27,8 @@ export const METRIC_NAMES = {
   socketActiveConnections: "agora_socket_active_connections",
   socketEventsTotal: "agora_socket_events_total",
   securityActivityDroppedTotal: "agora_security_activity_dropped_total",
+  securityFlagsRaisedTotal: "agora_security_flags_raised_total",
+  securityRuleFailuresTotal: "agora_security_rule_failures_total",
 } as const;
 
 const meter = metrics.getMeter("agora-api");
@@ -63,3 +65,11 @@ export const securityActivityDroppedTotal = meter.createCounter(METRIC_NAMES.sec
   description: "Requests missing from the security activity counters because the bucket cap was reached",
 });
 setActivityDropHook((dropped) => securityActivityDroppedTotal.add(dropped));
+
+// ── Security detection — the checker (lib/security-detector.ts); no project label ──
+export const securityFlagsRaisedTotal = meter.createCounter(METRIC_NAMES.securityFlagsRaisedTotal, {
+  description: "New security flags by rule and severity",
+});
+export const securityRuleFailuresTotal = meter.createCounter(METRIC_NAMES.securityRuleFailuresTotal, {
+  description: "Security detection rule runs that failed or timed out, by rule",
+});

@@ -405,6 +405,8 @@ per project per hour: flow counts + cumulative totals + leaderboard/top-post sna
 trailing 25h window each run so a missed run self-heals — `lib/community-stats.ts`; read back by the
 operator-only `GET /admin/community/overview` powering the admin **Community** dashboard),
 `/internal/cron/purge-security-ledger` (signal-ledger retention; daily in `apps/api/crontab`),
+`/internal/cron/security-detect` (every 2 minutes: runs the detection rules per project under a lease and
+updates `security_flags` — `lib/security-detector.ts`),
 `/internal/cron/relocate-chat-files` (every 5 minutes: moves the stored files of deleted/removed chat messages, and of
 deleted chats and spaces, that are still at their old public address — `lib/chat-files.ts`).
 Each also runs standalone via `scripts/*.mjs`. **Moderation write-back** (`app.ts`,

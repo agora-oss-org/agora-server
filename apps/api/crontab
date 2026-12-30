@@ -36,6 +36,10 @@
 # SECURITY_ACTIVITY_RETENTION_DAYS, read by the API). Without this job recorded IPs and emails never expire.
 30 3 * * * sh -c 'curl -fsS -m 300 -X POST -H "X-Cron-Secret: $CRON_SECRET" "$AGORA_URL/internal/cron/purge-security-ledger"'
 
+# Every 2 minutes: run the security detection rules over the signal ledger and update each project's flags.
+# A project whose previous run is still going is skipped.
+*/2 * * * * sh -c 'curl -fsS -m 110 -X POST -H "X-Cron-Secret: $CRON_SECRET" "$AGORA_URL/internal/cron/security-detect"'
+
 # Weekly (Sunday 04:00 UTC): re-materialize the Constellation snapshot. The endpoint's ~6-week per-project
 # epoch gate makes most runs a cheap no-op (and self-heals a missed week); the long timeout covers GDS
 # Louvain over the whole graph. §12 keeps this deliberately slow ("seasonal", never per-load).
