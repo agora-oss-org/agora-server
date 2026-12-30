@@ -186,8 +186,10 @@ How Agora is *designed* to be secure — useful context for both operators and r
   restarts; in a group, someone removed and added back still counts as having been there. The reported words
   of a space's chat are shown to its moderators and project admins; those of a direct or group message in no
   API view, only in the database. The stored files stay fetchable by anyone who already has their address.
-  Deleting a whole conversation (`DELETE /chat/conversations/:id`, which the creator of a direct or group chat
-  may do) still erases its messages and file rows, leaving only report snapshots. Editing a message overwrites
+  Deleting a whole conversation (`DELETE /chat/conversations/:id`, which the creator of a direct or group chat,
+  or a space's owner or admin, may do) still erases its messages and file rows. Report snapshots stay, and so
+  do the stored files (open to anyone who has their address), the search embeddings (never returned) and text
+  queued for one, until the queue is next drained. Editing a message overwrites
   its words, with no history.
 - **Who muted a conversation is known only to them.** The shaper leaves mute state out unless it is told the
   viewer is the row's own user (`shapeConversationMember`), so events and rosters carry none, and the RLS

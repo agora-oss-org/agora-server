@@ -142,8 +142,10 @@ holds:
   A file's address is public to anyone who already has it, before and after the delete. Tell your members
   this. Secure chat is not affected: there the server never had the words.
 - **What is not kept.** Deleting a whole conversation (`DELETE /chat/conversations/:id`, which the creator of a
-  direct or group chat may do) still erases its messages and file rows, deleted ones included, and leaves only
-  the words stored with reports already filed. Editing a message overwrites its words; no history is kept.
+  direct or group chat may do, and a space's owner and admins for its chat) still erases its messages and file
+  rows, deleted ones included. The words stored with reports already filed stay. So do things no reader is
+  shown: the stored files, still open to anyone who has their address, the messages' search embeddings, and
+  text queued for one until the queue is next drained. Editing a message overwrites its words; no history is kept.
 
 ---
 

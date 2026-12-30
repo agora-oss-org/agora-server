@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrading: standard chat
+Standard chat now follows the SDK (audit: `docs/superpowers/specs/2026-12-29-chat-sdk-contract-audit.md`, which also
+lists what is not fixed). What an operator or a client's author has to know before updating; each point is
+explained below. Secure chat is not touched.
+
+For operators:
+- **Deploy the API first, then the admin app at once.** `GET /reports/moderated` changed meaning, and the list it
+  used to answer is at `GET /reports/resolved`. An older admin app on the new API shows open reports as handled ones
+  and can't act on a space's chat reports; the new admin app needs the new API.
+- **Run migrations `0067` to `0073` before starting the new API** (`node scripts/migrate.mjs`, as for every release).
+  `0067` detaches duplicate chats of one space (nothing is deleted) and blocks message sends while it runs. `0070` copies the reported words onto existing chat reports.
+- **A deleted chat message is always kept, with its files**, whatever `CONTENT_DELETE_MODE` says. If you promised your
+  members that deleting a chat message erases it, change that promise. Deleting a whole conversation still erases it.
+- **Direct database reads (RLS) that change:** `select *` on `reports` and on `conversation_members` now fails with
+  permission denied, because only listed columns are readable (`0070`, `0071`); a deleted or moderator-removed message,
+  its reactions and its file rows are no longer returned (`0072`, `0073`); a space's chat is returned only to people
+  in the space (`0068`). A column added to those two tables later is unreadable there until it is granted.
+
+For client authors:
+- **Refused where it used to work:** a reply to a reply (`chat/invalid-parent`); an edit that leaves nothing
+  (`chat/empty-message`); adding a reaction of more than one visible character (`chat/invalid-emoji`; taking an old one
+  back works); quoting, replying to or reacting to a deleted message; editing a deleted or removed one; an id from
+  another conversation; `type: "space"` on `POST /chat/conversations` (`400`).
+- **In a space's chat**, access, admin rights and who may post come from the space. Changing a role there is
+  `400 chat/space-role`, and adding someone who is not in the space `403 chat/space-not-member`.
+- **`mutedUntil` / `mutedForever` are absent on everyone's member row but the caller's own.**
+- **`PATCH /reports/:id/resolve` with `approved` keeps a chat message and dismisses the report.** It never restores a
+  removed one, and no route does.
+- **A space member's `joinedAt` moves** when a join request is approved or a ban is lifted.
+
 ### Changed
 - **A space member's `joinedAt` is when they became a member**: approving a join request and lifting a ban now
   set it. It was when they asked to join, or first joined, so member lists order them by the new date.
@@ -36,7 +66,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   returned resolved reports only, so a moderator's app never saw an open one. It now honours `spaceId`,
   `targetType`, `status` and `sortBy`, returns open and handled reports, and groups them by target
   (`userReports`, `reporterCount`, `status`, `actionTaken`, `target`, `space`). The old list, one row per
-  resolved report, is `GET /reports/resolved`; the admin app uses it. Migration `0069` adds
+  resolved report, is `GET /reports/resolved`; the admin app uses it, so deploy it right after the API. Migration `0069` adds
   `reports.resolution` and `reports.action_taken`; reports resolved earlier read as `actioned`.
 - **One conversation per space** (migration `0067`, a unique index). Two people opening a space's chat
   first at the same moment could each create one and split it; now one is created and both get it.
@@ -57,6 +87,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   never resolves, and a non-UUID is `404 spaces/member-not-found` instead of a `500`.
 
 ### Added
+- **`POST /chat/conversations` answers the creator's inbox row**: `currentMember`, `unreadCount`, `lastMessage` and
+  `otherMembers` besides what it answered before. The SDK's `createGroup` puts the reply straight into its inbox,
+  where a new group had no members to name it by and its creator no admin role.
 - **Someone added to an existing group gets `conversation:created`**, as the SDK expects, so it appears in
   their inbox at once instead of with the next message.
 - **`memberCount` and `currentMember` on `PATCH /chat/conversations/:id` and `POST /chat/conversations/direct`.**
@@ -73,7 +106,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reported message in full even after its author deleted it.
 - **A chat report keeps the words that were reported** (migration `0070`), so editing or deleting the message
   no longer hides them from the moderator, who also sees what became of it (`snapshot`, `targetState`). The
-  admin app's review dialog shows them. Existing reports get the message as it is at the upgrade.
+  admin app's review dialog shows them. Existing reports get the message as it is at the upgrade. **Client impact:**
+  the new columns are closed to a reporter reading their own report directly (RLS), so `select *` on `reports` now
+  fails with permission denied; list the columns.
 - **Chat messages carry `user`, `quotedMessage` and `parentMessage`** in the list, send and edit responses, the
   `message:created` event and the inbox's `lastMessage`, as the SDK's `ChatMessage` requires. Until now no
   message had an author's name or avatar, and your own lost its name once the server confirmed it.
@@ -118,7 +153,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `404 chat/message-not-found`, a parent or quote `400 chat/invalid-parent` / `chat/invalid-quote`; a
   moderator-removed message is refused the same way, and links stored earlier are not followed.
 - **`PATCH /reports/:id/resolve` with `removed` removes a reported chat message**, and closes every open report
-  of it. It closed the one report and left the message up.
+  of it. It closed the one report and left the message up. When the message is gone it is
+  `404 chat/message-not-found` and the report stays open to be dismissed, as on the space route, instead of a
+  success that records an action nobody took. `approved` keeps the message and dismisses.
+- **Escalating a steward case about a chat message closes every open report of it.** The message was removed but
+  other people's reports stayed open. Reports about the steward's own message stay open for someone else.
 - **A moderator-removed message no longer shows as the inbox's `lastMessage`.**
 - **A deleted or removed chat message can't be edited** (`400 chat/message-deleted` / `chat/message-removed`).
   The edit was broadcast, which put words back on it for everyone in the room.
@@ -131,8 +170,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   migration `0067` is open to nobody. Migration `0068` applies the rule to `match_content` and the RLS
   self-access policies. Rejoining and opening the chat restores access.
 - **Admin rights in a space's chat come from the space.** Whoever opened the chat first was its creator and
-  could delete it, and a demoted space admin kept admin rights in it. Update, delete, adding and
-  removing people and posting in an admins-only chat now need the space's owner or an admin.
+  could delete it, and a demoted space admin kept admin rights in it. Update, delete, and adding and
+  removing people now need the space's owner or an admin.
   **Client impact:** only people in the space can be added to its chat (`403 chat/space-not-member`), and
   changing a role there is `400 chat/space-role`; change it in the space.
 - **Leaving or being removed from any conversation takes open devices out of its live room**, including
@@ -148,7 +187,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Nobody can plant a space's chat any more.** `POST /chat/conversations` accepted `type: "space"` with
   any `spaceId` and no membership check, so any account could create a space's conversation first and
   be its admin. The type is now refused (`400`); a space's conversation comes only from opening it,
-  which requires an active membership. A conversation planted before this is not detected.
+  which requires an active membership. A conversation planted before this, if it is the space's only one, is not detected and
+  stays the space's chat; whoever planted it has no rights in it unless the space gives them.
 - **A ban can no longer be shed by leaving and rejoining.** `DELETE /spaces/:id/leave` deleted the
   caller's membership row whatever its status, so a banned member could leave and `POST …/join`
   again with a clean row. Leave now keeps a `banned` row (same `200` reply); a rejoin returns the

@@ -15,6 +15,9 @@ server. All paths are relative to `/v7/:projectId`.
 Earlier syncs: [docs/SDK-V7.6.2-SERVER-SPEC.md](docs/SDK-V7.6.2-SERVER-SPEC.md),
 [docs/SDK-V7.8.2-SERVER-SPEC.md](docs/SDK-V7.8.2-SERVER-SPEC.md).
 
+Standard chat was then checked field by field, beyond this list. What is still open there is in "Not fixed here" of
+[the chat contract audit](docs/superpowers/specs/2026-12-29-chat-sdk-contract-audit.md).
+
 ## Do first
 
 - [x] **`PATCH /spaces/:spaceId/members/:memberId/ban`** (built 2026-12-29) — upstream renamed `useRemoveMember` to

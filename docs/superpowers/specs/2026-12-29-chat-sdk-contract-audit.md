@@ -281,3 +281,120 @@ SDK limitations seen along the way. These are not server bugs:
 - **Before calling work done** (`CLAUDE.md:50`): `pnpm -r typecheck` and `pnpm test`. Build the contract package first. `CLAUDE.md` also asks for integration tests of behaviour, and negative cases for security.
 - **No coverage found for:** the space conversation's posting rule and moderators, space ban -> chat access, the reaction response body, message `user`, or edit keeping files and reactions. `sdk-conformance.test.ts` has no chat cases; it is the natural home for these.
 - `chat-depth.test.ts` "soft-deletes a message" asserts only the event, so it passes in hard mode too. It does not protect the tombstone.
+
+## Status after fix/chat-sdk-contract
+
+Sections 1 to 8 describe the server at `6549e93` and are left as written. This section says what the branch changed.
+
+| # | State | Commits |
+|---|---|---|
+| 1 | fixed | `c7771f6` |
+| 2 | fixed | `0497ffe`, `dfcb26b` |
+| 3 | fixed | `add6895`, `70cf46e` |
+| 4 | fixed | `534fce0` |
+| 5 | fixed, not as proposed: the row keeps its words for moderation review (owner's decision, 2026-12-29) and nothing serves them but `GET /reports/moderated` | `0d0a482`, `6de6620` |
+| 6 | fixed | `534fce0`, `3c4f970` |
+| 7 | fixed on the server; the composer needs the app (below) | `801f881`; admin rights `0497ffe` |
+| 8 | **not fixed**, neither half (below) | |
+| 9 | fixed | `0497ffe` |
+| 10 | fixed | `member:left` `0497ffe`, `conversation:deleted` `801f881` |
+| 11 | fixed for chat reports; the entity and comment routes are not (below) | `add6895`, `70cf46e` |
+| 12 | fixed | `534fce0`; one level of replies `3c4f970` |
+| 13 | fixed | `801f881`, `627690b` |
+| 14 | fixed; thread replies are not unread either | `801f881`, `627690b` |
+| 15 | fixed | `534fce0` |
+| 16 | not fixed | |
+| 17 | not fixed | |
+| 18 | fixed, over RLS too | `0497ffe` (events), `801f881` |
+| 19 | not fixed | |
+| 20 | fixed | `c7771f6`, `b563474` |
+| 21 | fixed | `534fce0`, `3c4f970` |
+| 22 | not fixed | |
+| 23 | not fixed | |
+| 24 | fixed | `0497ffe` |
+| 25 | not fixed | |
+| 26 | not changed (below) | |
+
+Found on the way and fixed: files could be attached to anyone's message, and capitals got past the ban rules
+(`dfcb26b`); an edit could empty a message (`3c4f970`); conversation responses dropped the count and the caller's row,
+and someone added to a group was not told (`627690b`); removed messages were readable over RLS (`6de6620`); a created
+group's reply was not an inbox row, a steward's escalation left other reports open, and removing a message that is
+gone answered success (`df7d89e`). Section 7's documentation errors are corrected.
+
+### Not fixed here
+
+**Needs the owner's decision**
+
+- **Deleting a whole conversation erases its messages.** The creator of a direct or group chat may do it, and a
+  space's owner or admins for its chat, which is a way round "kept for review". Its stored files and search embeddings
+  stay behind. The full fix is a soft delete for conversations.
+- **An edit keeps no history.** Editing the words away before anyone reports leaves nothing to review.
+- **A deleted message's files stay open at their public address** to anyone who has it; with the default `hard` they
+  used to be removed. Moving them to a new address on delete would close it; the storage layer has no move yet.
+- **Reports on direct and group messages have no moderator view.** The report stores the words, no screen or route
+  shows them. Who may read a private chat's words is a policy question.
+- **Report snapshots have no retention limit** and outlive the message and the author's account.
+- **Attached files are not in a report's snapshot.** They go when the message row does.
+- **Someone who was there may report any deleted message**, and a moderator who does reads its words through their own
+  report. It follows from the decision to keep them; it is worth confirming.
+- **When a space's only moderator is the one reported**, the report reaches project admins alone, and nobody is told.
+- **No route restores a removed message**, and the SDK has no event for it.
+- **Project admins find messages of any conversation in search**, direct ones included. Older than this branch.
+- **26. Removed messages leave the list for everyone but project admins.** It matches upstream. A space's moderators can
+  review one only through a report on it. The moderator's id and reason no longer reach members.
+
+**SDK or app only: the server cannot resolve it**
+
+- **8, first half. Nothing refreshes an idle phone's expired token.** The SDK needs a `connect_error` handler that
+  refreshes and reconnects.
+- **7, the composer.** `currentMember.role` cannot say "moderator"; the app must read the space's
+  `memberPermissions.canPost`.
+- **`createGroup` should dispatch `insertConversationPreview`.** It prepends without a check, so when the creator's own
+  `conversation:created` arrives first the group is listed twice and the admin role is lost.
+- **`conversation:created` should refetch the unread summary.** Someone added to a group with unread messages has a
+  total badge that misses them.
+- **`message:deleted` does not update an open inbox's `lastMessage`**, so the old words stay there until a refetch. The
+  event goes to the conversation's room only, so the server would have to widen it as well.
+- The limitations listed in section 5 stand.
+
+**Server follow-ups**
+
+- **8, second half. A server error at the socket handshake is answered `unauthorized`**, which strands a client with a
+  valid token until it rotates. The plan listed item 8 in no task.
+- **16. `filters[hasReplies]` is ignored.** Nothing in a space's chat uses it.
+- **17. No `grants` and no `message:grant`.** Waits for the reputation grants feature.
+- **19. The change-role response has no `user`**, so the name disappears until a refetch. Groups only now.
+- **22. A suspension is `auth/suspended` without `reason` and `endDate`.** It touches every route, not only chat; queued
+  in `UPSTREAM_SDK_TODO.md`.
+- **23. Millisecond cursors can skip a message** that shares its millisecond with another at a page edge. Rare.
+- **25. `postingPermission`, `avatarFileId` and a group's `metadata` are dropped.** In a space's chat the posting rule is
+  the space's now, so what is left concerns groups.
+- **Storage routes take any `entityId`, `commentId` or `spaceId` unchecked**, so a file can be attached to someone else's
+  post. Only `chatMessageId` is checked. Outside chat, but the same hole.
+- **Removing a space member has no rank check:** a moderator can remove an admin they could not ban.
+- **The SDK's handle hooks for entity and comment reports answer success and do nothing.** They send the report's id
+  where the route reads the content's id. Those routes also store no resolution, so a dismissal reads as `actioned`.
+- **Entity and comment reports carry no space**, because the SDK sends none, so a space's moderators never get them. The
+  server should take it from the content, as it does for messages. Their `target` is null in the list too.
+- **Eviction has narrow gaps:** a chat first opened between the lookup and the commit; a process that dies, or loses the
+  database's answer, between commit and eviction; Redis `socketsLeave` is not awaited. New requests are refused all the
+  same, and a reconnect clears the room. Fan-out across replicas is not tested.
+- **The send and delete race is narrowed, not closed.** A delete that lands while a send is being shaped can still be
+  followed by the words. Sending while holding a share lock on the row would close it; so would skipping the broadcast
+  when the row is gone.
+- **An upload already running when its author is banned completes.** Access is checked before it.
+- **Two edits at once can still empty a message**, one clearing the text and one the GIF. Only its author can.
+- **`conversation:updated` goes to the room only**, so a closed chat keeps its old name or posting rule in the inbox.
+- **The preview runs an extra query per inbox row** (up to 100). A cost, not a fault; batch it.
+- **Groups keep no join history.** Someone removed and added back can report a message deleted while they were out. They
+  get none of its words.
+- **A project admin who is a plain space member is told `canPost: false` but may post**, in the feed as in chat. It errs
+  towards hiding the composer.
+- **A chat planted before `0067` that is a space's only one stays the space's.** It gives whoever planted it nothing,
+  but whatever they wrote in it is there.
+- **`0067` does not match the project when it asks who belongs to a space.** It only orders duplicates.
+- **Reports whose message was gone before `0070` have no author or words**, so the own-message rule can't cover them.
+- **A ban's `reason` is not stored.** There is no ban log.
+- **Messages in search results have no `user`.**
+- **A failed insert logs the database error at debug**, which can include the values. Debug is off in production.
+- **The rollback tests for leaving do not assert that no `member:left` went out.** The code guarantees it.

@@ -262,8 +262,8 @@ content is reachable anonymously.
 | GET | `/spaces` (list; `parentSpaceId` (absent → root spaces only), `searchAny` (ILIKE across name/slug/description), `searchName`/`searchSlug`/`searchDescription` (field-specific ILIKE, combine with AND), `sortBy` ∈ `newest`\|`members`\|`alphabetical` (default `newest`; invalid value → `400 spaces/invalid-filter`), `memberOf=true` (restrict to spaces the caller is an ACTIVE member of; literal `"true"` only), `include=files` (attaches each space's `files[]`), pagination) | ✅ |
 | POST | `/spaces` (`visibility?` — see above) | ✅ |
 | GET | `/spaces/:id` | ✅ |
-| PATCH | `/spaces/:id` (`visibility?` — see above) | ✅ |
-| DELETE | `/spaces/:id` | ✅ |
+| PATCH | `/spaces/:id` (`visibility?` — see above; a new `postingPermission` applies to the space's chat at once) | ✅ |
+| DELETE | `/spaces/:id` (the owner; soft. Also closes the space's chat to everyone, who get `conversation:deleted`; its messages are kept) | ✅ |
 | GET | `/spaces/by-short-id?shortId=` | ✅ |
 | GET | `/spaces/by-slug?slug=` | ✅ |
 | GET | `/spaces/check-slug?slug=` | ✅ |
@@ -272,15 +272,15 @@ content is reachable anonymously.
 | GET | `/spaces/:id/breadcrumb` | ✅ |
 | GET | `/spaces/:id/children?page=&limit=` | ✅ |
 | POST | `/spaces/:id/join` | ✅ |
-| DELETE | `/spaces/:id/leave` | ✅ |
+| DELETE | `/spaces/:id/leave` | ✅ — also ends the caller's place in the space's chat (`member:left`), as removal and a ban do. A `banned` row is kept |
 | GET | `/spaces/:id/members?…` | ✅ — `status`/`role` filters. Non-moderators read **active** members only; `status=pending\|rejected\|banned` (and those rows in the unfiltered list) are for the owner, active admins/moderators and project admins — otherwise `403 spaces/insufficient-role`. Unknown `status`/`role` → `400 spaces/invalid-status` / `spaces/invalid-role`. |
 | — | *`:id` after `/members/` on the six routes below may be the **membership id** or the member's **user id** (membership id of that space wins; non-UUID → `404 spaces/member-not-found`).* | |
 | DELETE | `/spaces/:id/members/:id` | ✅ — never deletes a `banned` row: `409 spaces/member-banned` (use `…/unban`) |
 | PATCH | `/spaces/:id/members/:id/role` | ✅ |
-| PATCH | `/spaces/:id/members/:id/approve` | ✅ — only a `pending` row; otherwise `409 spaces/request-not-pending` |
+| PATCH | `/spaces/:id/members/:id/approve` | ✅ — only a `pending` row; otherwise `409 spaces/request-not-pending`. `joinedAt` becomes now |
 | PATCH | `/spaces/:id/members/:id/decline` | ✅ — only a `pending` row; otherwise `409 spaces/request-not-pending` |
 | PATCH | `/spaces/:id/members/:id/ban` | ✅ — row → `banned` (created if absent), role reset to `member`. Caller must outrank the target (owner/project admin > admin > moderator > member): `403 spaces/insufficient-role`; owner unbannable `403 spaces/cannot-ban-owner`; self `400 spaces/cannot-ban-self`. `{ message, membership: { id, status } }` |
-| PATCH | `/spaces/:id/members/:id/unban` | ✅ — only a `banned` row; otherwise `409 spaces/member-not-banned` |
+| PATCH | `/spaces/:id/members/:id/unban` | ✅ — only a `banned` row; otherwise `409 spaces/member-not-banned`. `joinedAt` becomes now |
 | GET | `/spaces/:id/membership/me` | ✅ |
 | GET | `/spaces/:id/conversation` (get-or-create the space's one conversation, joining the caller → `Conversation` with `currentMember` + `memberCount`; `201` for the request that created it, else `200`. Owner or **active** space member only: `403 chat/space-not-member`; a missing, deleted or hidden private space is `404 spaces/not-found`) | ✅ |
 | GET | `/spaces/:id/team` | ✅ |
@@ -293,9 +293,9 @@ content is reachable anonymously.
 | PATCH | `/spaces/:id/rules/reorder` | ✅ |
 | PATCH | `/spaces/:id/entities/:id/moderation` | ✅ |
 | PATCH | `/spaces/:id/comments/:id/moderation` | ✅ |
-| PATCH | `/spaces/:id/reports/entity/:id` | ✅ |
-| PATCH | `/spaces/:id/reports/comment/:id` | ✅ |
-| PATCH | `/spaces/:id/chat/reports/:reportId` (body `{ actions: ("remove-message"\|"ban-user"\|"dismiss")[], messageId?, userId?, actingUserId?, summary?, reason? }` → `{ message, code: "report/handled" }`) | ✅ — owner, active admins/moderators and project admins. The message and the person banned come from the report; a `messageId` / `userId` that disagrees is `400 reports/target-mismatch` / `reports/user-not-author`, an `actingUserId` that isn't the caller `403 reports/acting-user-mismatch`. `dismiss` stands alone. All or nothing: a refused ban (same rules and codes as `…/ban`) changes nothing. `reason` becomes the message's `moderationReason`, `summary` the report's `actionTaken`. Emits `message:removed`. A report in another space, or about the caller's own message, is `404 reports/not-found` |
+| PATCH | `/spaces/:id/reports/entity/:id` (`:id` is the **entity's** id; closes its reports in this space) | 🔶 — the SDK's `useHandleSpaceEntityReport` sends the **report's** id and a body of actions here: it gets `{ success: true }` and nothing happens |
+| PATCH | `/spaces/:id/reports/comment/:id` (`:id` is the **comment's** id) | 🔶 — the same mismatch with `useHandleSpaceCommentReport` |
+| PATCH | `/spaces/:id/chat/reports/:reportId` (body `{ actions: ("remove-message"\|"ban-user"\|"dismiss")[], messageId?, userId?, actingUserId?, summary?, reason? }` → `{ message, code: "report/handled" }`) | ✅ — owner, active admins/moderators and project admins. The message and the person banned come from the report; a `messageId` / `userId` that disagrees is `400 reports/target-mismatch` / `reports/user-not-author`, an `actingUserId` that isn't the caller `403 reports/acting-user-mismatch`. `dismiss` stands alone. All or nothing: a refused ban (same rules and codes as `…/ban`) changes nothing. `reason` becomes the message's `moderationReason`, `summary` the report's `actionTaken`. `404 chat/message-not-found` for `remove-message` when the message is gone, and `409 reports/already-handled` when dismissing a report already actioned; both leave the report as it was. Emits `message:removed`. A report in another space, or about the caller's own message, is `404 reports/not-found` |
 
 ### events
 Community events with RSVPs, invites, and co-hosts (Agora extension, SDK-derived — not yet
@@ -332,27 +332,27 @@ lock). Removing the last host is rejected (`400 events/last-host`); a hidden gue
 ### chat (REST side — realtime is §4)
 | Method | Path | Status |
 |---|---|---|
-| GET | `/chat/conversations` | ✅ |
-| POST | `/chat/conversations` (`type`: `group` only; `"space"` is a `400`, a space's conversation comes from `GET /spaces/:id/conversation`) | ✅ |
+| GET | `/chat/conversations` (`limit` (default 20, max 100), `types` csv, `cursor` / `cursorCreatedAt`; newest activity first → `{ conversations: ConversationPreview[], hasMore }`) | ✅ |
+| POST | `/chat/conversations` (`{ type?, name?, description?, spaceId?, memberIds?, postingPermission? }`; `type`: `group` only; `"space"` is a `400`, a space's conversation comes from `GET /spaces/:id/conversation`. The SDK's `metadata` is dropped. → `201` with the creator's `ConversationPreview`, what `/preview` would answer them) | ✅ |
 | POST | `/chat/conversations/direct` (get-or-create → `Conversation` with `memberCount` + `currentMember`) | ✅ |
-| GET | `/chat/conversations/:id` | ✅ |
+| GET | `/chat/conversations/:id` (→ `Conversation` with `memberCount` + `currentMember`) | ✅ |
 | GET | `/chat/conversations/:id/preview` (`ConversationPreview`, as in the list; `unreadCount` follows the unread rule below) | ✅ |
 | GET | `/chat/conversations/unread-count` (authoritative badge source → `{ totalUnread, unreadConversationCount }` aggregated across all member conversations; declared above `/:id` so the static segment wins) | ✅ |
-| PATCH | `/chat/conversations/:id` (admins; in a space's chat, the space's owner or admins → `Conversation` with `memberCount` + `currentMember`) | ✅ |
-| DELETE | `/chat/conversations/:id` (admins or the creator; in a space's chat, only the space's owner or admins) | ✅ |
-| DELETE | `/chat/conversations/:id/leave` | ✅ |
+| PATCH | `/chat/conversations/:id` (`{ name?, description? }`; the SDK's `postingPermission` and `avatarFileId` are dropped, and a `400` on their own. `403 chat/not-admin` unless admins; in a space's chat, the space's owner or admins → `Conversation` with `memberCount` + `currentMember`) | ✅ |
+| DELETE | `/chat/conversations/:id` (admins or the creator; in a space's chat, only the space's owner or admins: `403 chat/not-admin`. **Erases** the conversation and its messages, unlike deleting one message → `{ success: true }`) | ✅ |
+| DELETE | `/chat/conversations/:id/leave` (→ `{ success: true }`; someone still in the space is back in its chat when they open it) | ✅ |
 | POST | `/chat/conversations/:id/read` (body `{ messageId? }`: the read position moves to that message's `createdAt`, never backwards; with an empty body, to now; a body that is not JSON is `400 chat/invalid-body`. `404 chat/message-not-found` unless the message is in this conversation → `{ success: true }`) | ✅ |
 | POST | `/chat/conversations/:id/mute` (self only; body `{ duration: "8h"\|"24h"\|"1w"\|"forever"\|null }`, `null` clears the mute → `{ currentMember }` carrying the caller's own `mutedUntil`/`mutedForever`) | 🔶 |
-| GET | `/chat/conversations/:id/members` | ✅ |
+| GET | `/chat/conversations/:id/members` (→ `{ data: ConversationMember[] }` with `user`; everyone with access, `limit` is ignored) | ✅ |
 | POST | `/chat/conversations/:id/members` (in a space's chat the person must already be in the space: `403 chat/space-not-member`; `role` is ignored there. Elsewhere the person added gets `conversation:created`) | ✅ |
-| DELETE | `/chat/conversations/:id/members/:id` | ✅ |
-| PATCH | `/chat/conversations/:id/members/:id/role` (`400 chat/space-role` in a space's chat: roles there are the space's) | ✅ |
-| GET | `/chat/conversations/:id/messages` (query: `limit`, `sort`, `parentId`, `before` ISO cursor, **`after` ISO cursor** — reconnect catch-up: `created_at > after` ms-truncated, ascending; `400 chat/invalid-after` on a malformed timestamp) → `{ messages, hasMore, oldestCreatedAt, newestCreatedAt }`, both cursors null on an empty page | ✅ |
+| DELETE | `/chat/conversations/:id/members/:userId` (admins → `{ success: true }`) | ✅ |
+| PATCH | `/chat/conversations/:id/members/:userId/role` (admins; `{ role }` → `ConversationMember` **without** `user`; `400 chat/space-role` in a space's chat: roles there are the space's) | ✅ |
+| GET | `/chat/conversations/:id/messages` (query: `limit`, `sort`, `parentId`, `before` ISO cursor, **`after` ISO cursor** — reconnect catch-up: `created_at > after` ms-truncated, ascending; `400 chat/invalid-after` on a malformed timestamp. `limit` defaults to 20, max 100. Files always come; the SDK's `include` and `filters[hasReplies]` are ignored. A message removed by a moderator is left out for everyone but project admins) → `{ messages, hasMore, oldestCreatedAt, newestCreatedAt }`, both cursors null on an empty page | ✅ |
 | POST | `/chat/conversations/:id/messages` (`403 chat/posting-restricted` when the posting rule below refuses. JSON, or `multipart/form-data` with `files` → uploaded files returned in `message.files`; both held to the same field rules. `parentMessageId` / `quotedMessageId` may be null, otherwise must name a message of this conversation the caller can see and its author has not deleted, and a parent must not itself be a reply (threads are one level deep): `400 chat/invalid-parent` / `chat/invalid-quote`) → the full `ChatMessage` | ✅ |
 | PATCH | `/chat/conversations/:id/messages/:id` (author only → the full `ChatMessage`; `400 chat/message-deleted` / `chat/message-removed`, and `chat/empty-message` when no content, gif or file would be left) | ✅ |
 | DELETE | `/chat/conversations/:id/messages/:id` (author only: `403 chat/not-author`. Always soft, whatever `CONTENT_DELETE_MODE` says: the row, words and files are kept for moderation review, and every read and event shows `content`/`gif` null, `mentions` `[]`, `metadata` `{}` and no `files`. → `{ success: true }`, also when it was deleted already, which emits nothing) | ✅ |
 | POST | `/chat/conversations/:id/messages/:id/reactions` (toggle; body `{ emoji }`, adding takes exactly one visible character of at most 10 code points: `400 chat/invalid-emoji`; an older, longer one can still be taken back. → `{ reactionCounts, userReactions, delta: 1\|-1 }`, `userReactions` being the caller's full set after it. `404 chat/message-not-found` unless the message is in this conversation, and when adding to a deleted one; one's own reaction there can be taken back) | ✅ |
-| POST | `/chat/conversations/:id/messages/:id/report` | older clients (the SDK uses `POST /reports`); same rules, answers `{ success: true }` |
+| POST | `/chat/conversations/:id/messages/:id/report` | 🔶 — older clients (the SDK uses `POST /reports`); same rules, answers `201 { success: true }` |
 | GET | `/chat/spaces/:id/conversation` (older clients; the same handler as `GET /spaces/:id/conversation`, which the SDK calls) | 🔶 |
 
 **Access.** Every `/chat/conversations/:id*` route needs an active conversation membership
@@ -370,7 +370,8 @@ or with `postingPermission: "admins"` the owner, admins **and moderators** (the 
 
 **Unread.** `unreadCount` and `/unread-count` count the same messages: someone else's, not deleted, not
 removed by a moderator, newer than the caller's `lastReadAt`, and top-level: a thread reply is never unread,
-nor a preview's `lastMessage`.
+nor a preview's `lastMessage`. A deleted `lastMessage` keeps its place, blanked; a removed one gives way to the
+one before it.
 
 `/mute` persists `mutedUntil`/`mutedForever` on the caller's own `ConversationMember` row, and only the
 caller is ever answered them (their own row in the roster and `currentMember`; no event or webhook). On a
@@ -442,10 +443,10 @@ is unconditionally `[]`. The real engine is a separate future spec.
 ### reports
 | Method | Path | Status |
 |---|---|---|
-| POST | `/reports` (`{ targetType: "entity"\|"comment"\|"message", targetId, reason, details? }`) | ✅ |
+| POST | `/reports` (`{ targetType: "entity"\|"comment"\|"message", targetId, reason, details?, spaceId? }` → `201` with the single report). `spaceId` counts only for an entity or comment, and the SDK sends none: its reports on those reach project admins, not the space's moderators | ✅ |
 | GET | `/reports/moderated?spaceId=&targetType=&targetId=&status=&sortBy=new\|old&page=&limit=` | ✅ |
 | GET | `/reports/pending`, `/reports/resolved` | 🔶 (admin app) |
-| PATCH | `/reports/:id/resolve` | 🔶 (admin app) |
+| PATCH | `/reports/:id/resolve` (project admins; `{ action: "removed"\|"approved"\|"dismiss", reason? }` → `{ success: true }`) | 🔶 (admin app) |
 
 > **Reporting a chat message.** The space comes from the message's conversation (a `spaceId` in the body
 > is ignored; a direct or group message has none). The reporter must be able to see the message:
@@ -466,7 +467,9 @@ is unconditionally `[]`. The real engine is a separate future spec.
 > role: it names the reporter.
 >
 > **`PATCH /reports/:id/resolve`** on a chat message: `removed` removes it, `approved` and `dismiss` both keep
-> it and dismiss the report (neither restores a removed message). All its open reports close together.
+> it and dismiss the report (neither restores a removed message; no route does). All its open reports close
+> together, as they do when a steward escalates a case about the message. `removed` on a message that is gone is
+> `404 chat/message-not-found` and leaves the report open, as on the space route.
 > Dismissing a report already actioned is `409 reports/already-handled`, here and on the space route.
 
 > All three lists are **role-scoped** (`/pending` and `/resolved` are Agora admin extensions, one row per
@@ -619,23 +622,29 @@ io(socketUrl, { auth: { token: accessToken }, query: { projectId }, autoConnect:
 `socketUrl` = origin of the SDK's base URL (the env var from §0). Authenticate the socket from
 `auth.token`, scope it by `query.projectId`.
 
-**Server → Client events** (`types/socket.ts` — `ServerToClientEvents`):
+A refused handshake is a `connect_error` with the message `unauthorized` or `suspended`. `unauthorized` also
+covers an expired token and a failure on the server's side; the socket client retries neither by itself (the
+SDK reconnects when its access token next rotates).
+
+**Server → Client events** (`types/socket.ts` — `ServerToClientEvents`). They go to the conversation's room,
+so to people who have it open, unless the row says otherwise:
 | Event | Payload |
 |---|---|
-| `message:created` | `ChatMessage` with `user`, `quotedMessage`, `parentMessage`; `userReactions` is always `[]` in it, nested ones too (it goes to everyone) |
+| `message:created` | `ChatMessage` with `user`, `quotedMessage`, `parentMessage`; `userReactions` is always `[]` in it, nested ones too (it goes to everyone). To the room and to the own room of everyone with access. A deleted parent or quote is blanked, a removed one null. The line posted when a mediation channel closes has `user: null` and goes to the room only |
 | `message:updated` | `{ messageId, conversationId, content, gif, mentions, metadata, editedAt }` |
-| `message:deleted` | `{ messageId, conversationId, userDeletedAt }` |
-| `message:removed` | `{ messageId, conversationId }` (moderation) |
+| `message:deleted` | `{ messageId, conversationId, userDeletedAt }` (once; a repeated delete emits nothing) |
+| `message:removed` | `{ messageId, conversationId }` (a space moderator, a project admin or a steward's escalation; no event restores one) |
 | `message:reaction` | `{ messageId, conversationId, emoji, userId, delta: 1\|-1, reactionCounts }` |
 | `thread:reply_count` | `{ messageId, conversationId, threadReplyCount }` |
-| `typing:start` | `{ userId, conversationId }` |
-| `typing:stop` | `{ userId, conversationId }` |
-| `member:joined` | `{ conversationId, member: ConversationMember }` (`member.user` set, mute fields never; also when opening a space's chat first adds someone or brings them back) |
+| `typing:start` | `{ userId, conversationId }` (not to the sender) |
+| `typing:stop` | `{ userId, conversationId }` (not to the sender) |
+| `member:joined` | `{ conversationId, member: ConversationMember }` (`member.user` set, mute fields never; when someone is added, and when opening a space's chat first adds someone or brings them back) |
 | `member:left` | `{ conversationId, userId }` (to the conversation room and to that user's own room; also on leaving, being removed or being banned from the space) |
 | `conversation:updated` | `Partial<Conversation> & { id }` (`{ id, name, description }` after an edit, `{ id, postingPermission }` when a change to the space changes who may post in its chat) |
 | `conversation:deleted` | `{ conversationId }` (to the conversation room and to the own room of everyone who had access; also when a space with a chat is deleted) |
-| `conversation:created` | `ConversationPreview` (zero-state: `unreadCount: 0`, `lastMessage: null`, `otherMembers`; room `user:<projectId>:<userId>`. Emitted to each new member on direct/group create, and to someone added to an existing group, who gets their real preview with `currentMember`; never for a space's chat) |
-| `notification:created` | `UnifiedAppNotification` (full shaped row; room `user:<projectId>:<userId>`, auto-joined on connect) |
+| `conversation:created` | `ConversationPreview`, to the own room `user:<projectId>:<userId>` of every member when a direct or group chat is created, the creator included (`unreadCount: 0`, `lastMessage: null`, no `currentMember`), and of someone added to an existing group (the preview they would fetch, with `currentMember`); never for a space's chat |
+| `message:grant` | in the SDK's types, **never sent**: reputation grants are not built |
+| `notification:created` | **not in the SDK's `ServerToClientEvents`** (Agora addition). `UnifiedAppNotification` (full shaped row; room `user:<projectId>:<userId>`, auto-joined on connect) |
 | `connect` / `disconnect` | (built-in) |
 
 **Client → Server events** (`ClientToServerEvents`):
@@ -656,16 +665,17 @@ server-side to its own `user:<projectId>:<userId>` room (no client emit) — the
 multiple API replicas this fan-out crosses processes when `REDIS_URL` is set (socket.io Redis
 adapter); otherwise it stays single-process.
 
-**Live inbox (Agora addition beyond the stock contract).** `message:created` fans out to the
+**Live inbox.** `message:created` fans out to the
 **union** of the conversation room AND the `user:<projectId>:<userId>` room of every member with access — so a
 member viewing the inbox (but not in the thread room) still receives the message and can reorder/bump
 unread without opening the thread (socket.io dedupes a socket present in both rooms → one delivery).
-On a new direct/group conversation the server emits **`conversation:created`** (a zero-state
-`ConversationPreview`) to each added member's user room (excluding the actor, who has it from the REST
-response), so a brand-new chat appears on the recipient's list instantly — the get-or-create direct
-branch does NOT re-emit when the conversation already existed. Connection request/accept run through the
-same `notification:created` path (no dedicated `connection:*` events). These ride the per-user room that
-also carries notifications; the stock Replyke SDK simply ignores `conversation:created`.
+On a new direct/group conversation the server emits **`conversation:created`** to every member's user room,
+the creator's included (their other devices need it), so a brand-new chat appears in each list instantly; the
+SDK inserts it. The get-or-create direct branch does NOT re-emit when the conversation already existed.
+`member:left` and `conversation:deleted` reach those rooms too, so a chat that ended leaves the list. Edits,
+deletes, removals, reactions and `conversation:updated` do not: a list whose chat is not open keeps an old
+name or last message until it refetches. Connection request/accept run through the
+same `notification:created` path (no dedicated `connection:*` events).
 
 > **Secure chat (Agora extension — not an SDK contract surface).** The end-to-end-encrypted secure-chat
 > surface lives outside this manifest; its full REST + realtime contract is in

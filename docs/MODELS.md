@@ -78,6 +78,7 @@ joinedAt, createdAt`
 `id, projectId, type(direct|group|space), name?, description?, spaceId?, createdById?, avatarFileId?,
 lastMessageAt?, postingPermission(members|admins|null), metadata(jsonb), createdAt, updatedAt,
 memberCount?, currentMember?, avatarFile?`
+`avatarFile` is in the SDK's type and never sent.
 A space has at most **one** `type: "space"` conversation (unique index, migration `0067`). A duplicate
 from before that index has `spaceId: null` and `metadata.duplicateSpaceConversation`
 (`{ spaceId, keptConversationId }`).
@@ -85,11 +86,11 @@ In a `space` conversation `postingPermission` is the space's rule at that moment
 ConversationPreview always has `memberCount` and adds: `unreadCount, lastMessage?` (its `content`, and that of its `quotedMessage` / `parentMessage`, truncated to ≤100 codepoints; those two carry no `files`),
 `otherMembers[]` (≤5 active non-self members as `{id, name, username, avatar}`; **empty for `space`
 conversations**). Returned by `GET /chat/conversations` (list), `GET /chat/conversations/:id/preview`,
-and the `conversation:created` socket event (zero-state: `unreadCount: 0`, `lastMessage: null`).
-`otherMembers` is Agora-specific (additive; stock SDK ignores it) and is NOT attached to the base
-`GET /chat/conversations/:id` detail. `currentMember` is present on the list + `/preview` but omitted
-from the `conversation:created` payload when a conversation is created (client refills on the next list fetch);
-someone added to an existing group gets the same preview `/preview` would answer them.
+`POST /chat/conversations` (group create), and the `conversation:created` socket event.
+`otherMembers` is in the SDK's `ConversationPreview`, and NOT attached to a plain `Conversation`
+(`GET /chat/conversations/:id`, `PATCH`, `/direct`, a space's conversation). `currentMember` is on all of these
+but omitted from the `conversation:created` sent when a conversation is created (client refills on the next list
+fetch), which has `unreadCount: 0` and `lastMessage: null`; someone added to an existing group gets the same preview `/preview` would answer them.
 
 ## ConversationMember
 `id, projectId, conversationId, userId, role(admin|member|null), lastReadAt?, mutedUntil?,
@@ -98,13 +99,17 @@ In a `space` conversation `role` follows the person's role in the space (owner o
 else → `member`), and only people in the space are listed or counted.
 `mutedUntil`/`mutedForever` (migration `0061`) are private to the member: present only on the viewer's **own**
 row (`currentMember`, and their row in the member list), absent from everyone else's and from every event.
-Set via `POST /chat/conversations/:id/mute`; a muted conversation sends that person no message push.
+`user` is set in the member list, when adding someone and in `member:joined`, not on `currentMember` or when a
+role is changed. Set the mute via `POST /chat/conversations/:id/mute`; a muted conversation sends that person no message push.
 
 ## ChatMessage
 `id, localId?, projectId, conversationId, userId?, content?, gif?, mentions[], files?[], metadata(jsonb),
 parentMessageId?, quotedMessageId?, threadReplyCount, reactionCounts(Record<string,number>),
 userReactions[], editedAt?, userDeletedAt?, moderationStatus, moderatedAt?, moderatedById?,
-moderatedByType?, moderationReason?, createdAt, updatedAt, user, quotedMessage?, parentMessage?, sendFailed?`
+moderatedByType?, moderationReason?, createdAt, updatedAt, user, quotedMessage?, parentMessage?, grants?, sendFailed?`
+`grants` is never sent, even when asked for (`include=grants`), and `sendFailed` is the client's own. `files` is
+sent whenever there are any. `/search/content` answers messages without `user`, `quotedMessage`, `parentMessage`,
+`files` or the viewer's reactions.
 `user` is the public User, null when the author's account is gone. `quotedMessage` and `parentMessage` are
 ChatMessages one level deep (they carry `user` and `files`, not a quote or parent of their own), null when
 there is none and when the message list would not show it to this viewer: a moderator-removed message is
@@ -113,7 +118,9 @@ A message its author deleted has `userDeletedAt` set and `content` and `gif` nul
 `{}` and no `files`, for everyone, its author included. The row keeps them all; only
 `GET /reports/moderated` serves them.
 `userReactions` is the viewer's own, and `[]` in socket events and webhooks. Built by
-`hydrateMessages` (`apps/api/src/lib/chat-messages.ts`) for the list, send, edit and `lastMessage`.
+`hydrateMessages` (`apps/api/src/lib/chat-messages.ts`) for the list, send, edit, `lastMessage` and the report
+view. The `moderat*` fields are set only on a removed message, which only project admins, stewards with a case
+on it and those handling a report on it receive.
 
 ## Report
 `id, projectId, spaceId?, targetId, targetType(entity|comment|message), reporterCount,
