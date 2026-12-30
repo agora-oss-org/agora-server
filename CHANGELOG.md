@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **A space member's `joinedAt` is when they became a member**: approving a join request and lifting a ban now
+  set it. It was when they asked to join, or first joined, so member lists order them by the new date.
 - **Deleting a chat message hides it and keeps it**, whatever `CONTENT_DELETE_MODE` says, so a moderator can
   still review what was said. Nobody is served anything of it, its author included: the message stays in its
   place, and in quotes of it, with no content, GIF, mentions, metadata or files. Its row, words and files are
@@ -98,6 +100,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   served after a soft delete; a direct database read by a member (RLS) returned the whole row, and its author
   the addresses of its files; its search embedding, and its text while queued for one, stayed. Migration
   `0072` closes the reads and removes what earlier deletes left.
+- **A moderator-removed chat message can no longer be read directly from the database by a member** (RLS,
+  migration `0073`), nor its files' addresses by its author. The API already left it out.
 - **Other people no longer see that you muted a conversation.** `mutedUntil` / `mutedForever` were on every row
   of `GET /chat/conversations/:id/members`, so any member could see who had muted it. They are now only on your
   own row. Migration `0071` closes the same read over RLS. **Client impact:** both fields are absent, not

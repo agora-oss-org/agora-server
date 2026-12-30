@@ -44,18 +44,28 @@ export async function enqueuePending(
     });
 }
 
-/** Not deleted by its author. A deleted message keeps its row, so nothing else takes its queued text away
- *  when it was queued around the moment of the delete. */
+/** Not deleted by its author. `for share` waits for a delete that is under way, so the answer is never one
+ *  that delete is about to change after it has already cleared the embeddings (lib/chat-messages.ts). */
 async function isLiveMessage(db: Db, id: string): Promise<boolean> {
   const [row] = await db.select({ id: chatMessages.id }).from(chatMessages)
-    .where(and(eq(chatMessages.id, id), isNull(chatMessages.userDeletedAt))).limit(1);
+    .where(and(eq(chatMessages.id, id), isNull(chatMessages.userDeletedAt))).for("share");
   return !!row;
+}
+
+/** Call after storing an embedding of a message, or its text: both happen in the background, and the message
+ *  may have been deleted meanwhile, after which nothing else would take them away. */
+export async function dropIfMessageDeleted(db: Db, id: string): Promise<void> {
+  if (await isLiveMessage(db, id)) return;
+  for (const t of [contentEmbeddings, pendingEmbeddings]) {
+    await db.delete(t).where(and(eq(t.sourceType, "message"), eq(t.sourceId, id)));
+  }
 }
 
 /**
  * Replay up to `limit` of the oldest pending embeds into content_embeddings, deleting each on success.
  * Deliberately decoupled from the live breaker: the operator bounds the Voyage pace via `limit` and the
- * cron cadence. A deleted chat message is dropped, its words never sent out. No-op when embeddings are disabled. Failures bump `attempts` and stay queued.
+ * cron cadence. A deleted chat message is dropped, its words never sent out. No-op when embeddings are
+ * disabled. Failures bump `attempts` and stay queued.
  */
 export async function drainPendingEmbeddings(limit = 100): Promise<{ drained: number; failed: number }> {
   if (!embeddingsEnabled()) return { drained: 0, failed: 0 };
@@ -80,6 +90,7 @@ export async function drainPendingEmbeddings(limit = 100): Promise<{ drained: nu
           target: [contentEmbeddings.sourceType, contentEmbeddings.sourceId],
           set: { embedding, updatedAt: new Date() },
         });
+      if (row.sourceType === "message") await dropIfMessageDeleted(target, row.sourceId);
       await dequeue();
       drained += 1;
     } catch (e) {

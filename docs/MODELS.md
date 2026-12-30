@@ -69,6 +69,7 @@ that's a future addition.
 ## SpaceMember
 `id, projectId, spaceId, userId, role(admin|moderator|member), status(pending|active|banned|rejected),
 joinedAt, createdAt`
+`joinedAt` restarts when a join request is approved or a ban is lifted.
 
 ## Rule
 `id, projectId, spaceId, title, description?, order, lastApprovedBy?, createdAt, updatedAt`

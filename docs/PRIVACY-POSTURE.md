@@ -136,9 +136,14 @@ holds:
   so that someone who writes something abusive can't make it unreviewable by deleting it. This holds whatever
   `CONTENT_DELETE_MODE` says. It is kept for **exactly as long as a message that was not deleted**: there is no
   separate retention rule, and whatever later removes old messages removes deleted ones with them. Who can
-  still read it: whoever handles a report on it (`GET /reports/moderated`), and whoever can read the database.
+  still read it: if it was in a space's chat and someone reports it, that space's moderators (its owner
+  included) and the project admins, in `GET /reports/moderated`. For a direct or group message no API view
+  shows the words, reported or not: only someone who can read the database can.
   A file's address is public to anyone who already has it, before and after the delete. Tell your members
   this. Secure chat is not affected: there the server never had the words.
+- **What is not kept.** Deleting a whole conversation (`DELETE /chat/conversations/:id`, which the creator of a
+  direct or group chat may do) still erases its messages and file rows, deleted ones included, and leaves only
+  the words stored with reports already filed. Editing a message overwrites its words; no history is kept.
 
 ---
 

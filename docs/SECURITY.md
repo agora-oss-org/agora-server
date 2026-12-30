@@ -180,9 +180,15 @@ How Agora is *designed* to be secure — useful context for both operators and r
 - **A deleted chat message is hidden, not erased.** Standard chat only, whatever `CONTENT_DELETE_MODE` says: the
   row, its words and its files are kept for moderation review, for as long as any other message
   (`docs/PRIVACY-POSTURE.md` §5). `shapeChatMessage` blanks it for everyone, its author included; the search
-  embedding and queued text go with the delete; RLS hides the row and its file rows (`0072`). It can still be
-  reported, by someone who was in the chat before the delete. The stored files stay fetchable by anyone who
-  already has their address.
+  embedding and queued text go with the delete; RLS hides the row and its file rows (`0072`), and those of a
+  message a moderator removed (`0073`). It can still be reported by someone who has access now and joined
+  before the delete: in a space's chat their current stay counts, which leaving, a ban or a join request
+  restarts; in a group, someone removed and added back still counts as having been there. The reported words
+  of a space's chat are shown to its moderators and project admins; those of a direct or group message in no
+  API view, only in the database. The stored files stay fetchable by anyone who already has their address.
+  Deleting a whole conversation (`DELETE /chat/conversations/:id`, which the creator of a direct or group chat
+  may do) still erases its messages and file rows, leaving only report snapshots. Editing a message overwrites
+  its words, with no history.
 - **Who muted a conversation is known only to them.** The shaper leaves mute state out unless it is told the
   viewer is the row's own user (`shapeConversationMember`), so events and rosters carry none, and the RLS
   roster read leaves the columns out (`0071`).

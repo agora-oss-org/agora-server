@@ -1,7 +1,10 @@
 // Integration: an author deletes a chat message. The row and its words stay for moderation review, and
 // nothing of them reaches anyone through chat, search or RLS, the author included. Real HTTP + socket.io
 // server for the events; REST calls go in-process.
-import { describe, it, expect, beforeAll, afterAll, afterEach } from "vitest";
+import { readFileSync } from "node:fs";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
+import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from "vitest";
 import { and, eq, sql } from "drizzle-orm";
 import { serve } from "@hono/node-server";
 import { io as connectClient, type Socket } from "socket.io-client";
@@ -9,11 +12,15 @@ import { createApp } from "../../src/app.js";
 import { attachRealtime } from "../../src/realtime/socket.js";
 import { getDb } from "../../src/db/index.js";
 import {
-  chatMessageReactions, chatMessages, contentEmbeddings, conversationMembers, files, pendingEmbeddings, profiles, reports, spaceMembers,
+  chatMessageReactions, chatMessages, contentEmbeddings, conversationMembers, files, pendingEmbeddings, profiles, projects, reports, spaceMembers,
 } from "../../src/db/schema/index.js";
+import { indexContent } from "../../src/lib/embeddings.js";
+import { _configure, _reset } from "../../src/lib/embed-throttle.js";
 import { env } from "../../src/lib/env.js";
+import { drainPendingEmbeddings } from "../../src/lib/pending-embeddings.js";
 import { setStorageForTest } from "../../src/lib/storage/index.js";
-import { api, createProject, createUser, deleteProject, base } from "./helpers.js";
+import { invalidateConfig } from "../../src/lib/webhooks.js";
+import { api, createProject, createUser, deleteProject, base, signToken } from "./helpers.js";
 
 type TestUser = { id: string; token: string };
 const ORIGINAL_MODE = env.CONTENT_DELETE_MODE;
@@ -215,10 +222,139 @@ describe("a deleted message", () => {
     }
   });
 
-  it("can't be read over RLS, nor its files or reactions, by a member or its author", async () => {
+  // Deleting takes effect while the provider is still answering: the embedding is stored after the delete.
+  it.each(["written at once", "from the queue"])("leaves no embedding that was made during the delete, %s", async (how) => {
     const s = await scene();
-    const [id, kept] = [await fullMessage(s), await fullMessage(s)];
-    for (const m of [id, kept]) await react(s.member, s.convo, m);
+    const [id, kept] = [await fullMessage(s), (await send(s.author, s.convo)).body.id as string];
+    const voyage = env as { VOYAGE_API_KEY?: string };
+    const key = voyage.VOYAGE_API_KEY;
+    const embed = async (sourceId: string) => {
+      if (how === "written at once") return indexContent(projectId, "message", sourceId, "cruelwords");
+      await getDb().insert(pendingEmbeddings).values({ projectId, sourceType: "message", sourceId, text: "cruelwords", createdAt: new Date(0) });
+      expect(await drainPendingEmbeddings(1)).toEqual({ drained: 1, failed: 0 });
+    };
+    const answer = () => new Response(JSON.stringify({ data: [{ embedding: [1, ...new Array(1023).fill(0)] }] }));
+    const provider = vi.spyOn(globalThis, "fetch");
+    try {
+      voyage.VOYAGE_API_KEY = "test";
+      provider.mockImplementationOnce(async () => answer());
+      await embed(kept);
+      provider.mockImplementationOnce(async () => { expect((await del(s.author, s.convo, id)).status).toBe(200); return answer(); });
+      await embed(id);
+      expect(provider).toHaveBeenCalledTimes(2);
+    } finally { voyage.VOYAGE_API_KEY = key; provider.mockRestore(); }
+    for (const [sourceId, n] of [[kept, 1], [id, 0]] as const) {
+      expect(await getDb().select().from(contentEmbeddings).where(eq(contentEmbeddings.sourceId, sourceId))).toHaveLength(n);
+      expect(await getDb().select().from(pendingEmbeddings).where(eq(pendingEmbeddings.sourceId, sourceId))).toHaveLength(0);
+    }
+  });
+
+  it("leaves no queued text when embedding is paused and it was deleted before the text was queued", async () => {
+    const s = await scene();
+    const [id, kept] = [await fullMessage(s), (await send(s.author, s.convo)).body.id as string];
+    await del(s.author, s.convo, id);
+    const voyage = env as { VOYAGE_API_KEY?: string };
+    const key = voyage.VOYAGE_API_KEY;
+    _configure("write", { windowSeconds: 1, spikeRate: 0, rateMax: 0, resumeRate: 0, resumeMs: 60_000 }); // always paused
+    try {
+      voyage.VOYAGE_API_KEY = "test";
+      for (const m of [id, kept]) await indexContent(projectId, "message", m, "cruelwords");
+    } finally { voyage.VOYAGE_API_KEY = key; _reset(); }
+    const queued = await getDb().select().from(pendingEmbeddings).where(eq(pendingEmbeddings.projectId, projectId));
+    expect(queued.map((r) => r.sourceId).filter((x) => x === id || x === kept)).toEqual([kept]);
+  });
+
+  it("deleted before the send is announced, goes out blank to members and the webhook", async () => {
+    const s = await scene();
+    const hooks: any[] = [];
+    const receiver = http.createServer((req, res) => {
+      let body = "";
+      req.on("data", (d) => { body += d; }).on("end", () => { hooks.push(JSON.parse(body)); res.end("{}"); });
+    });
+    await new Promise<void>((ok) => receiver.listen(0, ok));
+    const hook = (webhookUrl: string | null) => getDb().update(projects)
+      .set({ webhookUrl, webhookSecret: "s", webhookEvents: ["message.created.complete"] }).where(eq(projects.id, projectId))
+      .then(() => invalidateConfig(projectId));
+    const sock = connectClient(`http://localhost:${port}`, { auth: { token: s.member.token }, query: { projectId }, transports: ["websocket"], reconnection: false });
+    open.push(sock);
+    await new Promise<void>((ok, no) => { sock.on("connect", ok); sock.on("connect_error", no); });
+    const created: any[] = [];
+    sock.on("message:created", (m) => created.push(m));
+    // Stands in for the author's other device: the row is deleted right after the insert has answered.
+    await getDb().execute(sql`create or replace function test_delete_at_once_fn() returns trigger language plpgsql as $$
+      begin update chat_messages set user_deleted_at = now() where id = new.id; return null; end $$`);
+    await getDb().execute(sql`create trigger test_delete_at_once after insert on chat_messages for each row
+      when (new.content = 'cruelwords at once') execute function test_delete_at_once_fn()`);
+    try {
+      await hook(`http://127.0.0.1:${(receiver.address() as AddressInfo).port}/`);
+      const plain = await send(s.author, s.convo, { content: "fine" });
+      const res = await send(s.author, s.convo, { content: "cruelwords at once", metadata: { k: "crueltag" } });
+      expect([plain.status, res.status]).toEqual([201, 201]);
+      await settle();
+      expect(created.map((m) => [m.id, m.content])).toEqual([[plain.body.id, "fine"], [res.body.id, null]]);
+      expect(hooks.map((h) => [h.data.id, h.data.content]).sort()).toEqual([[plain.body.id, "fine"], [res.body.id, null]].sort());
+      expect(JSON.stringify([res.body, created, hooks])).not.toMatch(LEAK);
+      expect((await row(res.body.id)).content).toBe("cruelwords at once");
+    } finally {
+      await getDb().execute(sql`drop trigger if exists test_delete_at_once on chat_messages`);
+      await getDb().execute(sql`drop function if exists test_delete_at_once_fn()`);
+      await hook(null);
+      await new Promise((r) => receiver.close(r));
+    }
+  });
+
+  it("is blank in the answer to an edit of a message that quotes it", async () => {
+    const s = await scene();
+    const id = await fullMessage(s);
+    const quote = (await send(s.member, s.convo, { content: "re", quotedMessageId: id })).body.id;
+    await del(s.author, s.convo, id);
+    const edited = await api("PATCH", `${M(s.convo)}/${quote}`, { token: s.member.token, body: { content: "re 2" } });
+    expect(edited).toMatchObject({ status: 200, body: { content: "re 2", quotedMessage: { id, content: null, gif: null, mentions: [], metadata: {} } } });
+    expect(JSON.stringify(edited.body)).not.toMatch(LEAK);
+  });
+
+  it("is blank as the subject of a steward's case", async () => {
+    const s = await scene();
+    const id = await fullMessage(s);
+    const steward = await signToken((await createUser(projectId)).id, "visitor", false, true, false, false, projectId);
+    const opened = await api("POST", `${B}/steward/cases`, { token: steward, body: { subjectType: "message", subjectId: id, summary: "s" } });
+    expect(opened.status).toBe(201);
+    const view = async () => (await api("GET", `${B}/steward/cases/${opened.body.id}`, { token: steward })).body;
+    expect((await view()).subject.message.content).toBe("cruelwords");
+    await del(s.author, s.convo, id);
+    const after = await view();
+    expect(after.subject.message).toMatchObject({ id, content: null, gif: null, mentions: [], metadata: {} });
+    expect(JSON.stringify(after)).not.toMatch(LEAK);
+  });
+
+  it("deleted before migration 0072, loses its embedding and queued text there; a live one keeps them", async () => {
+    const s = await scene();
+    const [id, kept, gone] = [await fullMessage(s), await fullMessage(s), crypto.randomUUID()];
+    await getDb().update(chatMessages).set({ userDeletedAt: new Date() }).where(eq(chatMessages.id, id));
+    const entity = crypto.randomUUID(); // not a message, so not the purge's business
+    const purge = readFileSync(new URL("../../drizzle/0072_deleted_messages_stay_private.sql", import.meta.url), "utf8")
+      .split("--> statement-breakpoint").filter((q) => /^delete from/m.test(q));
+    expect(purge).toHaveLength(2);
+    const undo = new Error("undo"); // it reaches every project, so nothing of it is kept
+    await expect(getDb().transaction(async (tx) => {
+      for (const sourceId of [id, kept, gone, entity]) {
+        const row = { projectId, sourceType: sourceId === entity ? "entity" as const : "message" as const, sourceId };
+        await tx.insert(contentEmbeddings).values({ ...row, embedding: [1, ...new Array(1023).fill(0)] });
+        await tx.insert(pendingEmbeddings).values({ ...row, text: "cruelwords" });
+      }
+      for (const q of purge) await tx.execute(sql.raw(q));
+      for (const t of [contentEmbeddings, pendingEmbeddings]) {
+        const left = (await tx.select({ id: t.sourceId }).from(t)).map((r) => r.id);
+        expect([id, kept, gone, entity].filter((x) => left.includes(x))).toEqual([kept, entity]);
+      }
+      throw undo;
+    })).rejects.toBe(undo);
+  });
+
+  it("can't be read over RLS, nor its files or reactions, by a member or its author; nor can a removed one", async () => {
+    const s = await scene();
+    const [id, removed, kept] = [await fullMessage(s), await fullMessage(s), await fullMessage(s)];
+    for (const m of [id, removed, kept]) await react(s.member, s.convo, m);
     const as = async (u: TestUser) => {
       const authUserId = crypto.randomUUID();
       await getDb().update(profiles).set({ authUserId }).where(eq(profiles.id, u.id));
@@ -234,8 +370,12 @@ describe("a deleted message", () => {
       });
     };
     const [author, member] = [await as(s.author), await as(s.member)];
-    const both = [id, kept].sort();
-    expect(await author()).toEqual({ messages: both, files: both, reactions: both });
+    const all = [id, removed, kept].sort();
+    expect(await author()).toEqual({ messages: all, files: all, reactions: all });
+    await getDb().update(chatMessages).set({ moderationStatus: "removed" }).where(eq(chatMessages.id, removed));
+    const rest = [id, kept].sort();
+    expect(await author()).toEqual({ messages: rest, files: rest, reactions: rest });
+    expect(await member()).toEqual({ messages: rest, files: [], reactions: rest });
     await del(s.author, s.convo, id);
     expect(await author()).toEqual({ messages: [kept], files: [kept], reactions: [kept] });
     expect(await member()).toEqual({ messages: [kept], files: [], reactions: [kept] });
@@ -289,6 +429,31 @@ describe("reporting a message its author has deleted", () => {
     expect((await report(late, id)).status).toBe(404);
     expect(await getDb().select().from(reports).where(eq(reports.targetId, id))).toHaveLength(0);
     expect((await report(s.owner, id)).status).toBe(201); // the owner, who needs no space_members row
+  });
+
+  it("is refused to someone banned, or waiting for approval, when it was deleted", async () => {
+    const s = await scene();
+    const act = async (u: TestUser, action: string) =>
+      expect((await api("PATCH", `${B}/spaces/${s.spaceId}/members/${u.id}/${action}`, { token: s.owner.token })).status).toBe(200);
+    const waiting = await createUser(projectId);
+    await join(waiting, s.spaceId); // opened the chat, left, and asked to come back
+    await api("DELETE", `${B}/spaces/${s.spaceId}/leave`, { token: waiting.token });
+    await api("PATCH", `${B}/spaces/${s.spaceId}`, { token: s.owner.token, body: { requireJoinApproval: true } });
+    expect((await api("POST", `${B}/spaces/${s.spaceId}/join`, { token: waiting.token })).body.membership.status).toBe("pending");
+    await act(s.member, "ban");
+
+    const id = await fullMessage(s);
+    await del(s.author, s.convo, id);
+    await act(s.member, "unban");
+    await act(waiting, "approve");
+    for (const u of [s.member, waiting]) {
+      // They are in the chat again, so it is the join time that refuses.
+      expect((await api("GET", `${B}/spaces/${s.spaceId}/conversation`, { token: u.token })).status).toBeLessThan(300);
+      expect(outcome(await report(u, id))).toEqual([404, "chat/message-not-found"]);
+      const later = (await send(s.author, s.convo)).body.id;
+      await del(s.author, s.convo, later);
+      expect((await report(u, later)).status).toBe(201);
+    }
   });
 
   it("in a group: a member from before may, one added after may not", async () => {

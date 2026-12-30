@@ -512,6 +512,13 @@
 			"when": 1798934400000,
 			"tag": "0072_deleted_messages_stay_private",
 			"breakpoints": true
+		},
+		{
+			"idx": 73,
+			"version": "7",
+			"when": 1799020800000,
+			"tag": "0073_removed_messages_stay_private",
+			"breakpoints": true
 		}
 	]
 }

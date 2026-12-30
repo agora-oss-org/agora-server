@@ -57,13 +57,15 @@ export const notAboutOwnMessage = (viewerId: string): SQL =>
 // ─── filing ──────────────────────────────────────────────────────────────────
 
 /**
- * Whether the reporter was already in the chat when the message's author deleted it. Someone who came later
- * never had it to read, and has nothing to report.
+ * Whether the reporter had joined the chat by the time the message's author deleted it. Someone who came
+ * later never had it to read, and has nothing to report.
  *
- * Their conversation_members row must be older than the delete. It survives leaving, so in a space's chat
- * so must what the access rule reads (lib/conversation-access.ts): owning the space, or an active
- * space_members row, which leaving the space deletes. A group has no such second record: someone who was
- * out of it when the message was posted and deleted, and came back, passes.
+ * Their conversation_members row must be older than the delete. It survives leaving, so a space's chat asks
+ * more: owning the space, or an active space_members row whose `joined_at` is older too. Leaving deletes that
+ * row, and approval and unban restart it (routes/spaces.ts), so it covers only the current stay: someone who
+ * left or was banned and came back after the delete is refused, even if they had read the message before.
+ * A group has no such second record: someone removed from it and added back passes, also for a message
+ * posted and deleted while they were out.
  */
 async function wasInChatBeforeDelete(tx: Tx, messageId: string, userId: string): Promise<boolean> {
   const [row] = await tx.select({ id: conversationMembers.id }).from(chatMessages)
@@ -84,8 +86,8 @@ async function wasInChatBeforeDelete(tx: Tx, messageId: string, userId: string):
  * Report a chat message. The reporter must have access to its conversation now, and the message must not be
  * removed by a moderator. One its author has deleted can still be reported, or posting, being read and
  * deleting would escape every report, but only by someone who was there before the delete
- * (wasInChatBeforeDelete). The snapshot takes the stored words; the reporter is never answered them. With `conversationId` (the older route) the message must
- * also be in that conversation.
+ * (wasInChatBeforeDelete). The snapshot takes the stored words; the reporter is never answered them. With
+ * `conversationId` (the older route) the message must also be in that conversation.
  *
  * Someone who already has an OPEN report on the message gets that one back, `created: false`. Once it is
  * resolved it is closed, and reporting the message again files a new one (as upstream does).

@@ -100,9 +100,11 @@ async function memberUserId(c: any, space: SpaceRow): Promise<string> {
 // Apply a moderator action to a member's row ONLY while it is in the status that action acts on
 // (lib/space-member-transitions.ts). The status sits in the WHERE clause, so check + write are one
 // atomic statement. No matching row → 404 (no membership) or 409 (stale: the row has moved on).
+// Approve and unban start the membership, so `joined_at` is now: until then the row was a request or a ban,
+// and a report on a deleted message asks who was in the space before the delete (lib/reports.ts).
 async function transitionMember(projectId: string, spaceId: string, userId: string, action: MemberAction): Promise<Membership> {
   const { from, to } = MEMBER_TRANSITIONS[action];
-  const [m] = await getDb().update(spaceMembers).set({ status: to }).where(and(
+  const [m] = await getDb().update(spaceMembers).set({ status: to, ...(to === "active" ? { joinedAt: sql`now()` } : {}) }).where(and(
     eq(spaceMembers.projectId, projectId), eq(spaceMembers.spaceId, spaceId),
     eq(spaceMembers.userId, userId), eq(spaceMembers.status, from),
   )).returning();

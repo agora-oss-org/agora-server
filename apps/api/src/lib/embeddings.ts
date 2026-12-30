@@ -5,7 +5,7 @@ import { contentEmbeddings } from "../db/schema/index.js";
 import { env } from "./env.js";
 import { logger } from "./logger.js";
 import { allow } from "./embed-throttle.js";
-import { enqueuePending } from "./pending-embeddings.js";
+import { dropIfMessageDeleted, enqueuePending } from "./pending-embeddings.js";
 import { embeddingDurationMs, embeddingsTotal } from "./telemetry.js";
 
 export type SourceType = "entity" | "comment" | "message" | "event";
@@ -54,12 +54,14 @@ export async function indexContent(projectId: string, sourceType: SourceType, so
   // of calling Voyage. The drain cron replays it once the rate returns to normal.
   if (!allow("write", projectId)) {
     await enqueuePending(projectId, sourceType, sourceId, text);
+    if (sourceType === "message") await dropIfMessageDeleted(getDb(), sourceId);
     return;
   }
   const embedding = await embedText(text, "document");
   await getDb().insert(contentEmbeddings)
     .values({ projectId, sourceType, sourceId, embedding })
     .onConflictDoUpdate({ target: [contentEmbeddings.sourceType, contentEmbeddings.sourceId], set: { embedding, updatedAt: new Date() } });
+  if (sourceType === "message") await dropIfMessageDeleted(getDb(), sourceId);
 }
 
 /** Fire-and-forget indexing for write paths — never let embedding failures break the request. */

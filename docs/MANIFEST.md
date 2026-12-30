@@ -451,8 +451,8 @@ is unconditionally `[]`. The real engine is a separate future spec.
 > is ignored; a direct or group message has none). The reporter must be able to see the message:
 > `403 chat/not-a-member` without access to the conversation, `404 chat/message-not-found` when it is
 > removed or not there, `400 reports/self-report` for their own. A message its author deleted can be reported
-> by someone who was in the chat before the delete, and is `404` to anyone who came (or came back to the
-> space) later; the answer never has its words. Someone whose report on it is
+> by someone who was in the chat before the delete, and is `404` to anyone who came later (or came back to
+> the space, was approved or was unbanned later); the answer never has its words. Someone whose report on it is
 > still open gets that report back with `200` instead of a second one.
 >
 > **`GET /reports/moderated`** answers the SDK's `Report` (`docs/MODELS.md`): one item per target with

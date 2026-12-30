@@ -471,16 +471,16 @@ export const chatRoutes = new Hono<{ Variables: Variables }>()
     for (const file of attachedFiles) {
       await storeUpload({ projectId: c.var.projectId, userId: c.var.auth!.userId, file, assoc: { chatMessageId: row!.id } });
     }
-    // Uploads take a while and the message is already in the list: if its author deleted it meanwhile, the
-    // broadcast below must not carry its words.
-    if (attachedFiles.length > 0) row = (await findMessage(c.var.projectId, convo.id, row!.id)) ?? row;
+    const recipients = await conversationRecipientIds(convo.id);
+    // The message is in the list since the insert, and uploads take a while: if its author has deleted it
+    // meanwhile (from another device), the broadcast below must not carry its words. Read as late as possible.
+    row = (await findMessage(c.var.projectId, convo.id, row!.id)) ?? row;
     const [hydrated] = await hydrateMessages(c.var.projectId, [row!], viewer);
     // localId lets the SDK replace its optimistic message; echoed, never stored.
     const shaped: ShapedMessage = { ...hydrated!, ...(body.localId !== undefined ? { localId: body.localId } : {}) };
     const broadcast = forEveryone(shaped);
     if (!row!.userDeletedAt) indexContentAsync(c.var.projectId, "message", row!.id, row!.content);
     logger.debug({ projectId: c.var.projectId, conversationId: convo.id, messageId: row!.id, userId: c.var.auth!.userId, parentMessageId: row!.parentMessageId ?? null, files: attachedFiles.length }, "chat: message created");
-    const recipients = await conversationRecipientIds(convo.id);
     emitMessageCreated(convo.id, c.var.projectId, recipients, broadcast);
     // Fan out background push to every OTHER member with access (fire-and-forget; honors mute + opt-out).
     for (const userId of recipients) {
