@@ -30,7 +30,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `0067_security_ledger` (needs Postgres 15+) adds `security_events` — one row per sign-in/account event
   with IP address, user agent and, where relevant, the attempted email — and `security_activity_hourly`,
   request totals per hour, account, IP, area and read/write. Always on, with no off switch; rows outlive
-  the account they describe; a ledger failure never fails a request. It never holds passwords, tokens,
+  the account they describe; a ledger failure never fails a request. The OAuth provider stored on
+  `oauth_login` is the one Supabase confirmed for the account, or empty. It never holds passwords, tokens,
   request bodies or message content. **Deployers: update your privacy notice** from `docs/SECURITY.md` →
   *What Agora records about requests*, which also lists the known limits.
 - **`@agora/secure-chat` now records activity counts.** Its REST requests are counted by account, IP and

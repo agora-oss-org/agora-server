@@ -91,7 +91,7 @@ The relay learns *envelope* metadata, not content — and it records some of it 
   into reads and writes, with counts of refused and failed requests. The ledger never holds content,
   ciphertext, or any conversation, group or device id; every secure-chat request is filed under the single
   label `secure-chat`. Realtime `/secure-socket/` connections and events are not counted. Counts can be lost
-  at the bucket cap or in a crash. There is no product metering. Retention and who can read it:
+  at the bucket cap or in a crash or restart. There is no product metering. Retention and who can read it:
   [`SECURITY.md`](SECURITY.md#-what-agora-records-about-requests).
 
 ### What the server is *trusted* and *not trusted* for

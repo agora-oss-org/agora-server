@@ -256,7 +256,8 @@ How Agora is *designed* to be secure — useful context for both operators and r
   private-IP/loopback/metadata blocking, timeout, response-size cap).
 - **Secrets don't leak.** The operator config endpoint reports secrets as booleans and strips credentials
   from `DATABASE_URL`; request logging records method/path/status/duration only — no bodies, tokens, or
-  headers. (IP addresses and user agents are stored separately, in the database — see the next section.)
+  headers. IP addresses and user agents are not in those log lines, but they are stored in the database and,
+  when OpenTelemetry tracing is on, exported with every request's trace — see the next section.
 
 ---
 
@@ -273,7 +274,7 @@ off switch**. If you run Agora, **your privacy notice should reflect this sectio
 | Stored | Detail |
 |---|---|
 | Time, event, outcome | `signup`, `signup_rejected`, `login`, `logout`, `oauth_login`, `external_login`, `token_refresh`, `token_reuse_detected`, `password_change`, `password_reset_request`, `password_reset_complete`, `email_verify`, `verification_email_request`, `account_deletion_request`, `account_deletion_complete`; each a success or a failure |
-| Account id | Empty when no account is known (e.g. a failed sign-in) |
+| Account id | Stored on successful sign-ins, token refreshes and replays, password changes and completed resets, account-deletion events, sign-ups that need no email confirmation, and sign-outs sent with a valid access token. Empty on everything else, including `email_verify`, which stores neither account nor email |
 | IP address | Empty when no valid address was forwarded |
 | User agent | As sent by the client, cut to 512 characters |
 | Attempted email | Lower-cased. Stored on email sign-ups (accepted and rejected), failed sign-ins, password-reset requests and verification-email requests, whether or not an account exists |
@@ -329,9 +330,13 @@ A recorded IP is only as trustworthy as the proxy that sets `X-Forwarded-For`
 ### Known limits
 
 - **Realtime is not recorded.** socket.io and `/secure-socket/` connections and events leave no trace here.
-- **Most failed attempts have no event row.** Only rejected sign-ups (validation webhook), failed sign-ins and
-  replayed refresh tokens are recorded as failures. A wrong current password, an invalid reset or
-  verification link, a failed OAuth callback or an invalid external token only adds to the request counts.
+- **Most failed attempts have no event row.** Only sign-ups rejected by the validation webhook, failed
+  sign-ins and replayed refresh tokens are recorded as failures. A sign-up refused by the auth provider, a
+  wrong current password, an invalid reset or verification link, a failed OAuth callback or an invalid
+  external token only adds to the request counts.
+- **A successful `signup` row does not prove an account was created.** With native auth, signing up with an
+  already-registered email gets the same "confirmation required" reply as a new one, so as not to reveal
+  that the account exists, and is recorded the same way.
 - **First-time OAuth and external sign-ins are not marked as sign-ups.** They are recorded as `oauth_login` /
   `external_login`, without the email and without saying that an account was created.
 - **Linking an OAuth provider to an account is recorded as `oauth_login`**, the same as signing in with it.
@@ -339,14 +344,22 @@ A recorded IP is only as trustworthy as the proxy that sets `X-Forwarded-For`
 - **Requests stopped by the edge rate limiter have an IP but no account**: they are refused before sign-in
   is checked. After a restart they are not counted for a project until that process has served another
   request for it.
-- **Suspended accounts:** refused requests are attributed to the account on project-scoped routes, but not
-  counted at all on the root-mounted `/v7/connections…` routes.
-- **Counts can be incomplete.** They are held in memory and written about every 10 seconds, so a crash loses
-  the unwritten ones. At 50,000 distinct combinations between writes, new ones are dropped and logged; the
-  API also counts them in `agora_security_activity_dropped_total`.
+- **The connection routes outside a project path are only partly counted.** `/v7/connections…` and
+  `/v7/users/:userId/connection…` have no project in the URL, so a request there is counted only when its
+  sign-in is accepted. Requests with a missing or invalid token, from a suspended account, or stopped by the
+  edge rate limiter are never counted on those routes. On project-scoped routes, a suspended account's
+  refused requests are counted against that account.
+- **Counts can be incomplete.** They are held in memory and written about every 10 seconds, so any crash or
+  restart, including a normal deploy, can lose up to that much. At 50,000 distinct combinations between
+  writes, new ones are dropped and logged; the API also counts them in `agora_security_activity_dropped_total`.
 - **Events can be missing.** A failed ledger write is logged and never fails the request.
-- **Filter values can reach other logs.** `?ip=` and `?identifier=` on the read API are part of the URL, so
-  they can appear in OpenTelemetry spans and proxy access logs when those are on.
+- **Tracing keeps a second copy, outside the ledger's retention.** Compose and the env templates leave it off
+  (`OTEL_SDK_DISABLED=true`). When it is on, the trace of **every** HTTP request to the API and secure-chat
+  carries the client IP (the left-most `X-Forwarded-For` entry), the user agent and the full URL: the ids in
+  the path, secure-chat conversation ids included, and query values such as `?ip=` and `?identifier=` on the
+  read API. Traces follow the trace store's own retention (48 hours in the bundled Tempo config); the
+  retention settings and purge above do not touch them. Proxy access logs, if you enable them, are likewise
+  separate.
 - **The purge covers the shared database only.** External per-project databases registered through the DB
   resolver are not purged.
 

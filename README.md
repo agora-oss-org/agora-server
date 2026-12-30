@@ -104,7 +104,7 @@ standard, the same family of guarantees as Signal but designed for large, dynami
   and the *order* of group changes, but never sees *what*. It does learn metadata: the social
   graph, timing, and — recorded in the security ledger — the account, IP address and hourly request counts
   of REST requests (CORS preflights excluded). Realtime `/secure-socket/` connections and events are not
-  counted, and counts can be lost at the ledger's memory cap or in a crash. See
+  counted, and counts can be lost at the ledger's memory cap or in a crash or restart. See
   [what Agora records](docs/SECURITY.md#-what-agora-records-about-requests).
   All cryptography is client-side; the server depends on no crypto library.
 - **No AI in your DMs — on purpose.** Secure chat runs **no** LLM moderation, embeddings, or semantic

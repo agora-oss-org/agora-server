@@ -30,7 +30,7 @@ counted with no account.
 The ledger never holds message content, ciphertext, or any conversation, group or device id; every
 secure-chat request is filed under the single label `secure-chat`. Realtime (`/secure-socket/`) connections and
 events are not counted. Counts can be lost at the bucket cap (50,000 distinct buckets between flushes) or in
-a crash (up to the last ~10 seconds). There is no off switch. See
+a crash or restart (up to the last ~10 seconds). There is no off switch. See
 [`docs/SECURE_CHAT.md` §2](../../docs/SECURE_CHAT.md#2-threat-model--guarantees) and
 [`docs/SECURITY.md`](../../docs/SECURITY.md#-what-agora-records-about-requests) (retention, who can read it).
 
