@@ -446,7 +446,8 @@ is unconditionally `[]`. The real engine is a separate future spec.
 | POST | `/reports` (`{ targetType: "entity"\|"comment"\|"message", targetId, reason, details?, spaceId? }` → `201` with the single report). `spaceId` counts only for an entity or comment, and the SDK sends none: its reports on those reach project admins, not the space's moderators | ✅ |
 | GET | `/reports/moderated?spaceId=&targetType=&targetId=&status=&sortBy=new\|old&page=&limit=` | ✅ |
 | GET | `/reports/:id/files/:fileId` (the bytes of a reported chat message's file) | 🔶 (Agora extension) |
-| GET | `/reports/pending`, `/reports/resolved` | 🔶 (admin app) |
+| GET | `/reports/pending` | 🔶 (admin app) |
+| GET | `/reports/resolved` | 🔶 (admin app) |
 | PATCH | `/reports/:id/resolve` (project admins; `{ action: "removed"\|"approved"\|"dismiss", reason? }` → `{ success: true }`) | 🔶 (admin app) |
 
 > **Reporting a chat message.** The space comes from the message's conversation (a `spaceId` in the body
