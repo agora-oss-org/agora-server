@@ -365,8 +365,12 @@ API drops it afterwards, so a project admin's search can return fewer results th
   `conversation:created` arrives first the group is listed twice and the admin role is lost.
 - **`conversation:created` should refetch the unread summary.** Someone added to a group with unread messages has a
   total badge that misses them.
-- **`message:deleted` does not update an open inbox's `lastMessage`**, so the old words stay there until a refetch. The
-  event goes to the conversation's room only, so the server would have to widen it as well.
+- **`message:deleted` does not update an open inbox's `lastMessage`**, so the old words stay there until a refetch.
+  **Server half done 2026-12-30:** the event, and `message:removed`, went to the conversation's room only; for
+  one of the newest messages (fewer than 5 newer) they now also go to the own room of everyone with access. What the row then shows is the client's part.
+- **An edit does not reach an open inbox**, whose row keeps the old words until a refetch.
+  **Server half done 2026-12-30:** `message:updated` now goes to the same people, by the same rule. Putting the new words in the
+  row is the client's part.
 - The limitations listed in section 5 stand.
 
 **Server follow-ups**
@@ -421,9 +425,17 @@ API drops it afterwards, so a project admin's search can return fewer results th
   database's answer, between commit and eviction; Redis `socketsLeave` is not awaited. New requests are refused all the
   same, and a reconnect clears the room. Fan-out across replicas is not tested.
 - **The send and delete race is narrowed, not closed.** A delete, of the message or of the whole chat, that lands while a send is being shaped can still be
-  followed by the words. The complete fix: hydrate first, then in a short transaction select the row `for share`, emit
+  followed by the words: `message:created` then arrives after the delete event, in inboxes too.
+  An edit has the same race (`message:updated` after the delete or removal), narrowed in the same way: the message is read again
+  just before. Two edits close together can also arrive in the wrong order, the older last; a client can ignore an older
+  `editedAt`. The complete fix, for both: hydrate first, then in a short transaction select the row `for share`, emit
   and commit; if it turns out deleted, hydrate again and send it blank. Don't hydrate inside the transaction, which
   would take a second pool connection.
+- **Server and SDK together: an open inbox row whose message QUOTES a deleted one keeps the quoted words** until a
+  refetch. The delete of the quoted message reaches inboxes only when it is recent, and the SDK blanks only the message
+  itself, never `lastMessage.quotedMessage`.
+- **Server and SDK together: the SDK's `message:removed` handler does not touch the inbox row.** The event now arrives
+  there, but the removed words stay in the row until a refetch.
 - **The moderated-reports list does not say that a message's whole chat was deleted.** `targetState` shows the message as
   kept. Saying so needs a new field and a line in the admin app.
 - **An upload already running when its author is banned completes.** Access is checked before it.

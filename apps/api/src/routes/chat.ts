@@ -3,7 +3,7 @@
 import { Hono } from "hono";
 import { and, eq, desc, asc, count, countDistinct, inArray, isNull, ne, sql } from "drizzle-orm";
 import type { z } from "zod";
-import { muteConversationSchema, sendMessageFieldsSchema, safeGif } from "@agora-server/contract";
+import { muteConversationSchema, sendMessageFieldsSchema } from "@agora-server/contract";
 import type { Variables } from "../http/context.js";
 import { Errors } from "../http/errors.js";
 import { requireAuth } from "../middleware/auth.js";
@@ -13,7 +13,7 @@ import {
 } from "../db/schema/index.js";
 import { shapeConversation, shapeConversationMember, shapeUser, loadMessageFiles, shapeConversationPreview, pickOtherMembers } from "../lib/shape.js";
 import {
-  findMessage, forEveryone, hydrateMessages, isUnread, markRead, messageCursors, softDeleteMessage, toggleMessageReaction,
+  announceMessageEdited, announceMessageHidden, findMessage, forEveryone, hydrateMessages, isUnread, markRead, mayBeLastMessage, messageCursors, softDeleteMessage, toggleMessageReaction,
   type MessageViewer, type ShapedMessage,
 } from "../lib/chat-messages.js";
 import { relocateHiddenFilesAsync } from "../lib/chat-files.js";
@@ -111,7 +111,7 @@ async function assertLinkable(c: any, conversationId: string, messageId: string 
  *  id. One its author deleted keeps its place, blanked by the shaper. */
 async function loadLastMessages(projectId: string, conversationIds: string[], viewer: MessageViewer): Promise<Map<string, ShapedMessage>> {
   const rows = (await Promise.all(conversationIds.map((id) => getDb().select().from(chatMessages)
-    .where(and(eq(chatMessages.conversationId, id), isNull(chatMessages.parentMessageId), excludeRemovedSql(viewer.policy, chatMessages)))
+    .where(and(eq(chatMessages.conversationId, id), mayBeLastMessage(viewer.policy)))
     .orderBy(desc(chatMessages.createdAt)).limit(1)))).flat();
   return new Map((await hydrateMessages(projectId, rows, viewer)).map((m) => [m.conversationId as string, m]));
 }
@@ -550,10 +550,7 @@ export const chatRoutes = new Hono<{ Variables: Variables }>()
     }).where(and(eq(chatMessages.id, msg.id), isNull(chatMessages.userDeletedAt), excludeRemovedSql({ privileged: false }, chatMessages), inLiveConversation())).returning();
     if (!row) await getConversation(c); // a 404 when the whole conversation went meanwhile
     if (!row) throw Errors.badRequest("chat/message-deleted", "Deleted messages cannot be edited"); // deleted or removed meanwhile
-    emitToConversation(convo.id, "message:updated", {
-      messageId: row!.id, conversationId: convo.id, content: row!.content, gif: safeGif(row!.gif),
-      mentions: row!.mentions as any, metadata: row!.metadata as any, editedAt: row!.editedAt,
-    });
+    await announceMessageEdited(row);
     const [shaped] = await hydrateMessages(c.var.projectId, [row], await viewerOf(c));
     return c.json(await enrichSpaceReputation(c, shaped));
   })
@@ -565,7 +562,7 @@ export const chatRoutes = new Hono<{ Variables: Variables }>()
     // Always soft: the words are kept for moderation review and served to nobody here (lib/chat-messages.ts).
     // A repeat is a success that announces nothing.
     const userDeletedAt = await softDeleteMessage(c.var.projectId, msg.id);
-    if (userDeletedAt) emitToConversation(convo.id, "message:deleted", { messageId: msg.id, conversationId: convo.id, userDeletedAt });
+    if (userDeletedAt) await announceMessageHidden(msg, userDeletedAt);
     return c.json({ success: true });
   })
   .post("/conversations/:id/messages/:messageId/reactions", requireAuth, async (c) => {
