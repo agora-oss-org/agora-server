@@ -1,6 +1,6 @@
 # Signal Ledger — Design
 
-> **Status:** DRAFT for approval (2026-12-29). Project 1 of 4 from
+> **Status:** APPROVED (2026-12-29) — plan: `docs/superpowers/plans/2026-12-29-signal-ledger.md`; not yet executed. Project 1 of 4 from
 > [`2026-12-29-abuse-defense-brainstorm.md`](2026-12-29-abuse-defense-brainstorm.md).
 > Nothing here is built.
 

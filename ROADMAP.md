@@ -46,8 +46,8 @@ _Last updated: 2026-07-18_
 - **[Abuse defense & detection](docs/superpowers/specs/2026-12-29-abuse-defense-brainstorm.md)** —
   BRAINSTORM only (no design, no plan): threat catalogue, signal ledger → detection → actions/appeals
   → account linking. Inherits the deferred items from the superseded search-auth/abuse-defaults spec.
-  Project 1 has a DRAFT design awaiting approval (no plan yet):
-  [signal ledger](docs/superpowers/specs/2026-12-29-signal-ledger-design.md).
+  Project 1 — [signal ledger](docs/superpowers/specs/2026-12-29-signal-ledger-design.md) — design
+  APPROVED + [plan](docs/superpowers/plans/2026-12-29-signal-ledger.md) written; NOT executed.
 
 ## 🔬 Research horizon
 
