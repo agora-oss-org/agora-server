@@ -1,8 +1,8 @@
 // Who may use a conversation. The one rule behind the chat routes, the socket's room join, the inbox,
 // unread counts and every fan-out (live events and push).
 //
-// A deleted conversation (deleted_at set) is open to nobody, and every answer about it is the one for a
-// conversation that does not exist. Otherwise everyone needs an ACTIVE conversation_members row. A
+// A deleted conversation (deleted_at set), or the chat of a deleted space, is open to nobody, project admins
+// included, and every answer about it is the one for a conversation that does not exist. Otherwise everyone needs an ACTIVE conversation_members row. A
 // `type = 'space'` conversation needs more: its space exists, is not deleted, and the person owns it or has
 // an ACTIVE space_members row. So a conversation_members row that outlived the space membership grants
 // nothing, and neither does any row in a space conversation with no space_id (a duplicate detached by
@@ -15,7 +15,8 @@
 // Change both together.
 //
 // This file must not import realtime/socket.ts, which imports it.
-import { and, count, eq, isNull, sql, type SQL } from "drizzle-orm";
+import { and, count, eq, sql, type SQL } from "drizzle-orm";
+import type { AnyPgColumn } from "drizzle-orm/pg-core";
 import { getDb, type Db } from "../db/index.js";
 import { chatMessages, conversations, conversationMembers, spaces } from "../db/schema/index.js";
 
@@ -48,16 +49,24 @@ const inSpace = (adminOnly: boolean): SQL => sql`exists (
 export const hasConversationAccess = (): SQL =>
   sql`(${conversations.deletedAt} is null and ${conversationMembers.isActive} and (${conversations.type} <> 'space' or ${inSpace(false)}))`;
 
-/** WHERE condition for any query that reads chat_messages on its own: the message's conversation is not
- *  deleted. Says nothing about who may read it. */
-export const inLiveConversation = (): SQL =>
-  sql`exists (select 1 from conversations live where live.id = ${chatMessages.conversationId} and live.deleted_at is null)`;
+// A group that carries a space's id is not the space's chat, and outlives the space.
+const live = (deletedAt: SQL | AnyPgColumn, type: SQL | AnyPgColumn, spaceId: SQL | AnyPgColumn): SQL => sql`(${deletedAt} is null and not (${type} = 'space'
+  and exists (select 1 from spaces gone where gone.id = ${spaceId} and gone.deleted_at is not null)))`;
 
-/** Whether the conversation exists and is not deleted, now. For looking again after a write: with a soft
+/** WHERE condition for any query that reads conversations: neither it is deleted, nor the space whose chat it is.
+ *  Says nothing about who may read it. The opposite, for what to hide and move, is in hiddenMessageReasons
+ *  (lib/moderation-visibility.ts). */
+export const isLiveConversation = (): SQL => live(conversations.deletedAt, conversations.type, conversations.spaceId);
+
+/** The same for any query that reads chat_messages on its own. */
+export const inLiveConversation = (): SQL =>
+  sql`exists (select 1 from conversations live where live.id = ${chatMessages.conversationId} and ${live(sql`live.deleted_at`, sql`live.type`, sql`live.space_id`)})`;
+
+/** Whether the conversation exists and is not deleted, nor its space, now. For looking again after a write: with a soft
  *  delete no foreign key fails when the conversation went away in between. */
 export async function isConversationLive(projectId: string, conversationId: string): Promise<boolean> {
   const [row] = await getDb().select({ id: conversations.id }).from(conversations)
-    .where(and(eq(conversations.projectId, projectId), eq(conversations.id, conversationId), isNull(conversations.deletedAt))).limit(1);
+    .where(and(eq(conversations.projectId, projectId), eq(conversations.id, conversationId), isLiveConversation())).limit(1);
   return !!row;
 }
 

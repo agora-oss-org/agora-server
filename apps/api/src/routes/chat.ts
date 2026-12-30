@@ -36,7 +36,7 @@ import { enrichSpaceReputation } from "../lib/space-reputation-enrich.js";
 import { activeSpaceRole, respondWithSpaceConversation } from "../lib/space-conversation.js";
 import {
   conversationRecipientIds, countConversationMembers, effectiveRole, findConversationAccess, hasConversationAccess, inLiveConversation,
-  isConversationLive, withPostingRule,
+  isConversationLive, isLiveConversation, withPostingRule,
   type ConversationRow,
 } from "../lib/conversation-access.js";
 import { spacePostingRefusal } from "../lib/space-access.js";
@@ -48,11 +48,11 @@ type MessageRow = typeof chatMessages.$inferSelect;
 
 const conversationNotFound = () => Errors.notFound("chat/conversation-not-found", "Conversation not found");
 
-/** The conversation named in the path. 404 when it does not exist or is deleted: the two answer alike. */
+/** The conversation named in the path. 404 when it does not exist or is deleted, or its space is: they answer alike. */
 async function getConversation(c: any): Promise<ConversationRow> {
   const [row] = await getDb().select({ convo: conversations, spaceRule: spaces.postingPermission }).from(conversations)
     .leftJoin(spaces, eq(spaces.id, conversations.spaceId))
-    .where(and(eq(conversations.projectId, c.var.projectId), eq(conversations.id, c.req.param("id")), isNull(conversations.deletedAt))).limit(1);
+    .where(and(eq(conversations.projectId, c.var.projectId), eq(conversations.id, c.req.param("id")), isLiveConversation())).limit(1);
   if (!row) throw conversationNotFound();
   return withPostingRule(row.convo, row.spaceRule);
 }

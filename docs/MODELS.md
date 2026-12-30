@@ -114,11 +114,11 @@ sent whenever there are any. `/search/content` answers messages without `user`, 
 `user` is the public User, null when the author's account is gone. `quotedMessage` and `parentMessage` are
 ChatMessages one level deep (they carry `user` and `files`, not a quote or parent of their own), null when
 there is none and when the message list would not show it to this viewer: a moderator-removed message is
-null for everyone but project admins, one in a deleted conversation is null in the report view, and a deleted one has the same blanked shape as in the list.
+null for everyone but project admins, one in a deleted conversation or space is null in the report view, and a deleted one has the same blanked shape as in the list.
 A message its author deleted has `userDeletedAt` set and `content` and `gif` null, `mentions` `[]`, `metadata`
 `{}` and no `files`, for everyone, its author included. The row keeps them all; only
 `GET /reports/moderated` serves them, the files without their address (`Report.files`). A message its author deleted, one a moderator removed, and one in
-a deleted chat never have `files`, for any viewer: they have moved to an address nobody is told.
+a deleted chat or space never have `files`, for any viewer: they have moved to an address nobody is told.
 `userReactions` is the viewer's own, and `[]` in socket events and webhooks. Built by
 `hydrateMessages` (`apps/api/src/lib/chat-messages.ts`) for the list, send, edit, `lastMessage` and the report
 view. The `moderat*` fields are set only on a removed message, which only project admins, stewards with a case

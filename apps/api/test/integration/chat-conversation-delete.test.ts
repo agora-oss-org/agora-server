@@ -19,6 +19,7 @@ import { findMessage } from "../../src/lib/chat-messages.js";
 import { findConversationAccess } from "../../src/lib/conversation-access.js";
 import { indexContent } from "../../src/lib/embeddings.js";
 import { env } from "../../src/lib/env.js";
+import { drainPendingEmbeddings } from "../../src/lib/pending-embeddings.js";
 import { dispatchChatMessagePush } from "../../src/lib/push/index.js";
 import { setStorageForTest } from "../../src/lib/storage/index.js";
 import { invalidateConfig } from "../../src/lib/webhooks.js";
@@ -41,6 +42,8 @@ type TestUser = { id: string; token: string };
 const app = createApp();
 const voyage = env as { VOYAGE_API_KEY?: string };
 const ORIGINAL_KEY = voyage.VOYAGE_API_KEY;
+const llm = env as { ANTHROPIC_API_KEY?: string };
+const ORIGINAL_LLM_KEY = llm.ANTHROPIC_API_KEY;
 const VECTOR = [1, ...new Array(1023).fill(0)];
 const NOT_FOUND = [404, "chat/conversation-not-found"];
 let projectId: string;
@@ -58,6 +61,7 @@ beforeAll(async () => {
 });
 afterEach(() => {
   voyage.VOYAGE_API_KEY = ORIGINAL_KEY;
+  llm.ANTHROPIC_API_KEY = ORIGINAL_LLM_KEY;
   vi.restoreAllMocks();
   vi.mocked(dispatchChatMessagePush).mockClear();
   for (const fn of [findConversationAccess, findMessage]) vi.mocked(fn).mockReset(); // back to the real one
@@ -163,7 +167,7 @@ describe("a deleted chat", () => {
     const original = env.CONTENT_DELETE_MODE;
     const s = await scene();
     const removedObjects: string[] = [];
-    setStorageForTest({ put: async () => "", publicUrl: () => "", move: async () => true, remove: async (keys) => { removedObjects.push(...keys); } });
+    setStorageForTest({ put: async () => "", publicUrl: () => "", move: async () => true, get: async () => null, remove: async (keys) => { removedObjects.push(...keys); } });
     await getDb().insert(files).values({ projectId, userId: s.member.id, chatMessageId: s.messageId, type: "document", originalPath: `https://api.test/${projectId}/cruelfile.pdf` });
     await api("POST", `${C(s.convo)}/messages/${s.messageId}/reactions`, { token: s.owner.token, body: { emoji: "🔥" } });
     const stored = async () => [
@@ -263,6 +267,135 @@ describe("a deleted chat", () => {
     });
     await indexContent(projectId, "message", s.messageId, "cruelwords");
     expect(await getDb().select().from(contentEmbeddings).where(eq(contentEmbeddings.sourceId, s.messageId))).toHaveLength(0);
+  });
+});
+
+describe("the chat of a deleted space", () => {
+  const deleteSpace = async (u: TestUser, spaceId: string) => expect((await api("DELETE", `${B}/spaces/${spaceId}`, { token: u.token })).status).toBe(200);
+
+  it("answers as a deleted chat does, to members and project admins", async () => {
+    const s = await scene();
+    const admin = await signToken((await createUser(projectId)).id, "visitor", true, false, false, false, projectId);
+    await deleteSpace(s.owner, s.spaceId);
+    for (const token of [s.owner.token, s.member.token, admin]) {
+      for (const [method, path, body] of [["GET", ""], ["GET", "/messages"], ["POST", "/messages", { content: "x" }], ["DELETE", ""]] as const) {
+        expect(outcome(await api(method, C(s.convo) + path, { token, body }))).toEqual(NOT_FOUND);
+      }
+    }
+    expect(outcome(await report(s.owner, s.messageId))).toEqual([404, "chat/message-not-found"]);
+  });
+
+  it("is out of a project admin's search and ask, what was derived from its words is gone, and the words are kept", async () => {
+    const s = await scene();
+    const other = await scene();
+    // A group that only carries the space's id is not its chat, and stays.
+    const group = (await api("POST", `${B}/chat/conversations`, { token: s.owner.token, body: { type: "group", name: "G", spaceId: s.spaceId } })).body.id as string;
+    const inGroup = (await send(s.owner, group, { content: "groupwords" })).body.id as string;
+    const all = [s.messageId, other.messageId, inGroup];
+    const embed = (sourceId: string) => getDb().insert(contentEmbeddings).values({ projectId, sourceType: "message", sourceId, embedding: VECTOR });
+    for (const sourceId of all) {
+      await embed(sourceId);
+      await getDb().insert(pendingEmbeddings).values({ projectId, sourceType: "message", sourceId, text: "cruelwords" });
+    }
+    const admin = await signToken((await createUser(projectId)).id, "visitor", true, false, false, false, projectId);
+    voyage.VOYAGE_API_KEY = "test";
+    llm.ANTHROPIC_API_KEY = "test";
+    const prompts: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+      if (!String(url instanceof Request ? url.url : url).includes("anthropic")) return new Response(JSON.stringify({ data: [{ embedding: VECTOR }] }));
+      prompts.push(String(init?.body));
+      return new Response("", { status: 500 });
+    });
+    const query = { query: "q", sourceTypes: ["message"], limit: 50 };
+    const search = async (token: string) => (await api("POST", `${B}/search/content`, { token, body: query })).body
+      .map((x: any) => x.record.id).filter((id: string) => all.includes(id)).sort();
+    const ask = async () => {
+      prompts.length = 0;
+      const res = await app.request(`${B}/search/ask`, { method: "POST", headers: { authorization: `Bearer ${admin}`, "content-type": "application/json" }, body: JSON.stringify(query) });
+      const answer = await res.text();
+      expect(prompts.length).toBeGreaterThan(0);
+      return prompts[0]! + answer;
+    };
+    await getDb().update(chatMessages).set({ content: "spacewords" }).where(eq(chatMessages.id, s.messageId));
+    expect(await search(admin)).toEqual([...all].sort());
+    expect(await ask()).toContain("spacewords");
+
+    await deleteSpace(s.owner, s.spaceId);
+    for (const t of [contentEmbeddings, pendingEmbeddings]) {
+      const left = await getDb().select({ id: t.sourceId }).from(t).where(and(eq(t.projectId, projectId), inArray(t.sourceId, all)));
+      expect(left.map((r) => r.id).sort()).toEqual([other.messageId, inGroup].sort());
+    }
+    // Even with an embedding from before this rule, or written late.
+    await embed(s.messageId);
+    expect(await search(admin)).toEqual([other.messageId, inGroup].sort());
+    const asked = await ask();
+    expect(asked).toContain("groupwords");
+    expect(asked).not.toContain("spacewords");
+    for (const u of [s.owner, s.member]) expect(await search(u.token)).not.toContain(s.messageId);
+    const [row] = await getDb().select().from(chatMessages).where(eq(chatMessages.id, s.messageId));
+    expect(row).toMatchObject({ content: "spacewords", userDeletedAt: null });
+  });
+
+  it("sends none of its queued words out, and keeps no embedding made meanwhile", async () => {
+    const s = await scene();
+    voyage.VOYAGE_API_KEY = "test";
+    const provider = vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+      await deleteSpace(s.owner, s.spaceId);
+      return new Response(JSON.stringify({ data: [{ embedding: VECTOR }] }));
+    });
+    await indexContent(projectId, "message", s.messageId, "cruelwords");
+    expect(await getDb().select().from(contentEmbeddings).where(eq(contentEmbeddings.sourceId, s.messageId))).toHaveLength(0);
+    // Queued late: the drain drops it unsent.
+    provider.mockClear();
+    await getDb().insert(pendingEmbeddings).values({ projectId, sourceType: "message", sourceId: s.messageId, text: "queuedwords", createdAt: new Date(0) });
+    await drainPendingEmbeddings(1);
+    expect(provider).not.toHaveBeenCalled();
+    expect(await getDb().select().from(pendingEmbeddings).where(eq(pendingEmbeddings.sourceId, s.messageId))).toHaveLength(0);
+  });
+
+  it("shows no message in a steward's case, and an open report on one is still handled with its words and files", async () => {
+    const objects = new Map<string, Uint8Array>();
+    setStorageForTest({
+      put: async (k, bytes) => { objects.set(k, bytes); return `https://media.test/${k}`; }, publicUrl: (k) => `https://media.test/${k}`,
+      get: async (k) => { const b = objects.get(k); return b ? { body: new Response(b as Uint8Array<ArrayBuffer>).body!, size: b.length } : null; },
+      move: async (from, to) => { const b = objects.get(from); if (b) { objects.set(to, b); objects.delete(from); } return objects.has(to); }, remove: async () => {},
+    });
+    const s = await scene();
+    const form = new FormData();
+    form.append("content", "reported words");
+    form.append("quotedMessageId", s.messageId);
+    form.append("files", new File(["evidence"], "f.txt", { type: "text/plain" }));
+    const sent = await app.request(`${C(s.convo)}/messages`, { method: "POST", headers: { authorization: `Bearer ${s.member.token}` }, body: form });
+    const id = (await sent.json() as any).id as string;
+    const filed = (await report(s.owner, id)).body.id as string;
+    const steward = await signToken((await createUser(projectId)).id, "visitor", false, true, false, false, projectId);
+    const admin = await signToken((await createUser(projectId)).id, "visitor", true, false, false, false, projectId);
+    const { body: kase } = await api("POST", `${B}/steward/cases`, { token: steward, body: { subjectType: "message", subjectId: id, summary: "s" } });
+    const subject = async () => (await api("GET", `${B}/steward/cases/${kase.id}`, { token: steward })).body.subject;
+    expect((await subject()).message.content).toBe("reported words");
+
+    await deleteSpace(s.owner, s.spaceId);
+    expect(await subject()).toEqual({ type: "message", id, message: null });
+    await vi.waitFor(async () => expect((await getDb().select().from(files).where(eq(files.chatMessageId, id)))[0]!.relocatedAt).toBeInstanceOf(Date), 5000);
+    const list = async () => (await api("GET", `${B}/reports/moderated?targetId=${id}`, { token: admin })).body.data;
+    const [item] = await list();
+    expect(item).toMatchObject({ status: "pending", snapshot: { content: "reported words" }, target: { content: "reported words", quotedMessage: null }, files: [{ type: "document" }] });
+    expect(JSON.stringify(item)).not.toMatch(/cruelwords|media\.test|withheld/);
+    const file = await app.request(`${B}/reports/${filed}/files/${item.files[0].id}`, { headers: { authorization: `Bearer ${admin}` } });
+    expect([file.status, await file.text()]).toEqual([200, "evidence"]);
+    expect((await api("PATCH", `${B}/reports/${filed}/resolve`, { token: admin, body: { action: "removed" } })).status).toBe(200);
+    expect((await list())[0]).toMatchObject({ status: "actioned", targetState: { removed: true } });
+  });
+
+  it("is not opened for the first time while its space is being deleted", async () => {
+    const [owner, member] = await users(2) as [TestUser, TestUser];
+    for (let i = 0; i < 5; i += 1) {
+      const spaceId = (await api("POST", `${B}/spaces`, { token: owner.token, body: { name: "S" } })).body.id as string;
+      await api("POST", `${B}/spaces/${spaceId}/join`, { token: member.token });
+      const [opened] = await Promise.all([openChat(member, spaceId), deleteSpace(owner, spaceId)]);
+      expect([200, 201, 404, 409]).toContain(opened.status);
+      if (opened.body.id) expect(outcome(await send(member, opened.body.id))).toEqual(NOT_FOUND);
+    }
   });
 });
 
@@ -500,14 +633,14 @@ describe("a send whose chat is deleted meanwhile", () => {
     try {
       await hook(`http://127.0.0.1:${(receiver.address() as AddressInfo).port}/`);
       vi.mocked(dispatchChatMessagePush).mockClear();
-      setStorageForTest({ put: async () => "https://api.test/f", publicUrl: () => "", move: async () => true, remove: async () => {} });
+      setStorageForTest({ put: async () => "https://api.test/f", publicUrl: () => "", move: async () => true, get: async () => null, remove: async () => {} });
       expect((await multipart(s.convo)).status).toBe(201); // the control: all three do go out
       await settle();
       expect([watcher.named("message:created").length, hooks.length, vi.mocked(dispatchChatMessagePush).mock.calls.length]).toEqual([1, 1, 2]);
 
       setStorageForTest({
         put: async () => { expect((await deleteChat(s.owner, s.convo)).status).toBe(200); return "https://api.test/f"; },
-        publicUrl: () => "", move: async () => true, remove: async () => {},
+        publicUrl: () => "", move: async () => true, get: async () => null, remove: async () => {},
       });
       voyage.VOYAGE_API_KEY = "test";
       const provider = vi.spyOn(globalThis, "fetch");

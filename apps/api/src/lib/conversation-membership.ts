@@ -4,7 +4,7 @@ import { getDb, type Db } from "../db/index.js";
 import { chatMessages, contentEmbeddings, conversations, conversationMembers, pendingEmbeddings, profiles, spaces, spaceMembers } from "../db/schema/index.js";
 import { closeConversationRoom, emitConversationDeleted, emitMemberLeft, emitToConversation, evictFromConversation } from "../realtime/socket.js";
 import { relocateHiddenFilesAsync } from "./chat-files.js";
-import { conversationRecipientIds, type ConversationMemberRow } from "./conversation-access.js";
+import { conversationRecipientIds, isLiveConversation, type ConversationMemberRow } from "./conversation-access.js";
 import { shapeConversationMember, shapeUser } from "./shape.js";
 
 export type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
@@ -84,6 +84,14 @@ function announceConversationDeleted(projectId: string, conversationId: string, 
   closeConversationRoom(conversationId);
 }
 
+/** What was made from the words of its messages: the search embeddings, and the text queued for one. */
+async function clearDerivedText(tx: Tx, projectId: string, conversationId: string): Promise<void> {
+  const messageIds = tx.select({ id: chatMessages.id }).from(chatMessages).where(eq(chatMessages.conversationId, conversationId));
+  for (const t of [contentEmbeddings, pendingEmbeddings]) {
+    await tx.delete(t).where(and(eq(t.projectId, projectId), eq(t.sourceType, "message"), inArray(t.sourceId, messageIds)));
+  }
+}
+
 /**
  * Delete a conversation: nobody can open it again, and a new one can take its place. Always soft, whatever
  * CONTENT_DELETE_MODE says: its messages, reactions, members and reports stay as they are, so a moderator can
@@ -101,10 +109,7 @@ export async function deleteConversation(projectId: string, conversationId: stri
     // Before the write: a deleted conversation gives nobody access.
     const ids = await conversationRecipientIds(conversationId, tx);
     await tx.update(conversations).set({ deletedAt: sql`now()` }).where(eq(conversations.id, live.id));
-    const messageIds = tx.select({ id: chatMessages.id }).from(chatMessages).where(eq(chatMessages.conversationId, live.id));
-    for (const t of [contentEmbeddings, pendingEmbeddings]) {
-      await tx.delete(t).where(and(eq(t.projectId, projectId), eq(t.sourceType, "message"), inArray(t.sourceId, messageIds)));
-    }
+    await clearDerivedText(tx, projectId, live.id);
     return ids;
   });
   if (!recipientIds) return;
@@ -112,26 +117,38 @@ export async function deleteConversation(projectId: string, conversationId: stri
   relocateHiddenFilesAsync({ projectId, conversationId });
 }
 
-/** Before inserting a message, in the same transaction: false when the conversation is gone or deleted. Holds
+/** Before inserting a message, in the same transaction: false when the conversation is gone or deleted, or its space. Holds
  *  off a delete until the message is stored. The insert's trigger takes the same lock (it sets
  *  last_message_at), so sends wait for each other no more than they did. */
 export async function lockLiveConversation(tx: Tx, projectId: string, conversationId: string): Promise<boolean> {
-  const [row] = await tx.select({ id: conversations.id }).from(conversations)
+  const [row] = await tx.select({ type: conversations.type }).from(conversations)
     .where(and(eq(conversations.projectId, projectId), eq(conversations.id, conversationId), isNull(conversations.deletedAt)))
     .limit(1).for("no key update");
-  return !!row;
+  if (row?.type !== "space") return !!row;
+  // A statement of its own: the one above may have waited for the space's delete, and still sees the space as it was before.
+  const [open] = await tx.select({ id: conversations.id }).from(conversations)
+    .where(and(eq(conversations.id, conversationId), isLiveConversation())).limit(1);
+  return !!open;
 }
 
-/** Soft-delete a space and end its chat: nobody has access to it any more, and its files move to new addresses. One transaction, because a
- *  retry after a half-done delete is a 404 and would never reach the room. */
+/** Soft-delete a space and end its chat, as deleteConversation does: nobody has access to it any more, what was derived
+ *  from its words goes, and its files move to new addresses. The chat's own `deleted_at` stays null; every reader asks
+ *  for the space's as well (isLiveConversation). One transaction, because a retry after a half-done delete is a 404 and
+ *  would never reach the room. */
 export async function deleteSpaceAndCloseChat(projectId: string, spaceId: string): Promise<void> {
   const { conversationId, recipientIds } = await getDb().transaction(async (tx) => {
+    // The locks come first, the space's before its chat's. The space's keeps anyone from opening its chat for the first
+    // time meanwhile (the new row's foreign key waits for it); the chat's is for the same reasons as in deleteConversation.
+    const [space] = await tx.select({ id: spaces.id }).from(spaces)
+      .where(and(eq(spaces.projectId, projectId), eq(spaces.id, spaceId), isNull(spaces.deletedAt))).limit(1).for("update");
+    if (!space) return { conversationId: null, recipientIds: [] };
+    const conversationId = await spaceConversationId(tx, projectId, spaceId);
+    if (conversationId) await tx.select({ id: conversations.id }).from(conversations).where(eq(conversations.id, conversationId)).for("update");
     // Before the write: a deleted space gives nobody access.
-    const existing = await spaceConversationId(tx, projectId, spaceId);
-    const recipientIds = existing ? await conversationRecipientIds(existing, tx) : [];
-    await tx.update(spaces).set({ deletedAt: new Date() }).where(and(eq(spaces.projectId, projectId), eq(spaces.id, spaceId)));
-    // Again after it: someone may have opened the chat for the first time in between.
-    return { conversationId: await spaceConversationId(tx, projectId, spaceId), recipientIds };
+    const recipientIds = conversationId ? await conversationRecipientIds(conversationId, tx) : [];
+    await tx.update(spaces).set({ deletedAt: new Date() }).where(eq(spaces.id, space.id));
+    if (conversationId) await clearDerivedText(tx, projectId, conversationId);
+    return { conversationId, recipientIds };
   });
   if (!conversationId) return;
   announceConversationDeleted(projectId, conversationId, recipientIds);

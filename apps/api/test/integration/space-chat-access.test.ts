@@ -69,7 +69,7 @@ async function spaceChat(body: Record<string, unknown> = {}) {
 }
 
 /** Everything a person without access must be refused, on every route behind the member gate. */
-async function expectShutOut(u: TestUser, convo: string, messageId: string) {
+async function expectShutOut(u: TestUser, convo: string, messageId: string, answer: [number, string] = [403, "chat/not-a-member"]) {
   const C = `${B}/chat/conversations/${convo}`;
   const calls: [string, string, unknown?][] = [
     ["GET", C], ["GET", `${C}/preview`], ["GET", `${C}/members`], ["GET", `${C}/messages`],
@@ -84,7 +84,7 @@ async function expectShutOut(u: TestUser, convo: string, messageId: string) {
   ];
   for (const [method, path, body] of calls) {
     const r = await api(method, path, { token: u.token, ...(body ? { body } : {}) });
-    expect([method, path, r.status, r.body.code]).toEqual([method, path, 403, "chat/not-a-member"]);
+    expect([method, path, r.status, r.body.code]).toEqual([method, path, ...answer]);
   }
   const inbox = await api("GET", `${B}/chat/conversations`, { token: u.token });
   expect(inbox.body.conversations.map((c: any) => c.id)).not.toContain(convo);
@@ -288,7 +288,7 @@ describe("a database failure while access is ending", () => {
   const boom = () => { throw new Error("forced failure"); };
   afterEach(() => { vi.restoreAllMocks(); });
 
-  it.each(ENDINGS)("%s: a failure after the write undoes it, and a retry finishes the job", async (_label, build) => {
+  it.each(ENDINGS)("%s: a failure after the write undoes it, and a retry finishes the job", async (label, build) => {
     const { spaceId, convo, member } = await spaceChat();
     const [method, path, token] = await build(spaceId, member);
     const sock = await connect(member.token);
@@ -309,7 +309,7 @@ describe("a database failure while access is ending", () => {
 
     expect((await api(method, path, { token })).status).toBe(200);
     expect(await inRoom(convo, member.id)).toBe(false);
-    expect((await send(member, convo)).status).toBe(403);
+    expect((await send(member, convo)).status).toBe(label === "delete the space" ? 404 : 403);
   });
 
   it.each(ENDINGS)("%s: nothing after the commit can keep the socket in the room", async (_label, build) => {
@@ -361,7 +361,7 @@ describe("a space chat nobody can be in", () => {
     expect((await api("DELETE", `${B}/spaces/${spaceId}`, { token: owner.token })).status).toBe(200);
     expect(await io.in(`conversation:${convo}`).fetchSockets()).toHaveLength(0);
     for (const u of [owner, member]) {
-      await expectShutOut(u, convo, messageId);
+      await expectShutOut(u, convo, messageId, [404, "chat/conversation-not-found"]); // as a deleted chat answers
       const again = await connect(u.token);
       await joinRoom(again, convo);
       expect(await inRoom(convo, u.id)).toBe(false);

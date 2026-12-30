@@ -5,6 +5,7 @@
 import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import { getDb, resolveDbFor, type Db } from "../db/index.js";
 import { chatMessages, contentEmbeddings, conversations, pendingEmbeddings } from "../db/schema/index.js";
+import { isLiveConversation } from "./conversation-access.js";
 import { embedText, embeddingsEnabled, type SourceType } from "./embeddings.js";
 import { env } from "./env.js";
 import { logger } from "./logger.js";
@@ -44,7 +45,7 @@ export async function enqueuePending(
     });
 }
 
-/** Not deleted by its author, nor its whole conversation. `for share` waits for a delete that is under way, so
+/** Not deleted by its author, nor its whole conversation, nor the space whose chat it is. `for share` waits for a delete that is under way, so
  *  the answer is never one that delete is about to change after it has already cleared the embeddings
  *  (lib/chat-messages.ts, lib/conversation-membership.ts). Two statements, not a join: a
  *  join would hold both locks at once, taken in either order, and a send locks the conversation and then its
@@ -56,7 +57,10 @@ async function isLiveMessage(db: Db, id: string): Promise<boolean> {
   if (!msg) return false;
   const [convo] = await db.select({ id: conversations.id }).from(conversations)
     .where(and(eq(conversations.id, msg.conversationId), isNull(conversations.deletedAt))).for("share");
-  return !!convo;
+  if (!convo) return false;
+  // The space last, on its own: a space's delete holds the lock just waited for (deleteSpaceAndCloseChat).
+  const [open] = await db.select({ id: conversations.id }).from(conversations).where(and(eq(conversations.id, convo.id), isLiveConversation()));
+  return !!open;
 }
 
 /** Call after storing an embedding of a message, or its text: both happen in the background, and the message

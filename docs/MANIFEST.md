@@ -263,7 +263,7 @@ content is reachable anonymously.
 | POST | `/spaces` (`visibility?` — see above) | ✅ |
 | GET | `/spaces/:id` | ✅ |
 | PATCH | `/spaces/:id` (`visibility?` — see above; a new `postingPermission` applies to the space's chat at once) | ✅ |
-| DELETE | `/spaces/:id` (the owner; soft. Also closes the space's chat to everyone, who get `conversation:deleted`; its messages are kept) | ✅ |
+| DELETE | `/spaces/:id` (the owner; soft. Also closes the space's chat to everyone, who get `conversation:deleted`: from then on it answers as a deleted chat does, to project admins too; its messages are kept) | ✅ |
 | GET | `/spaces/by-short-id?shortId=` | ✅ |
 | GET | `/spaces/by-slug?slug=` | ✅ |
 | GET | `/spaces/check-slug?slug=` | ✅ |
