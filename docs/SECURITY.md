@@ -582,7 +582,7 @@ trust every project owner that far.
   which counts the flags raised in between. A flag that merely grows is not reported again. Low severity never
   alerts. The same alert can arrive twice if the server stops right after sending it.
 - **`takeover_hint` and `reset_new_network` stay silent if the account has any earlier record from the attacker's
-  network**, a session renewal included, and if the account has no earlier record with an address at all. They also
+  network**, a session renewal included, and if the account has no earlier record with a public address. They also
   match a real member who changes or resets a password while travelling.
 - **A new network means one that is not in the ledger.** While the ledger is young, or once older records have
   expired, a member's usual second network looks new. If they change their password after signing in there,
@@ -593,9 +593,10 @@ trust every project owner that far.
 - **Wrong proxy settings blind most rules, the account-takeover ones included.** If requests are recorded without an
   address, or all with your proxy's private one, these stop working: `signup_flood_ip`, `login_guessing_source`,
   `login_guessing_target`, `login_guessing_pair`, `takeover_hint`, `reset_new_network`, and `scraper_reads` for
-  visitors who aren't signed in. These keep working: `signup_flood_domain`, `token_replay`, `dormant_burst`, and
-  `scraper_reads` for signed-in accounts. The Security tab warns when any events of the last 24 hours have no address
-  or a private one.
+  visitors who aren't signed in. They can't judge such requests, so they stay silent rather than raise false flags: to
+  `takeover_hint` and `reset_new_network` a private address is never a new network, nor a history to compare with.
+  These keep working: `signup_flood_domain`, `token_replay`, `dormant_burst`, and `scraper_reads` for signed-in
+  accounts. The Security tab warns when any events of the last 24 hours have no address or a private one.
 - **Rules see only what the ledger records**, with [its gaps](#known-limits): nothing about sockets, most refused
   sign-ups or lost counts. Events recorded before `token_reuse_detected` had a reason are ignored by `token_replay`.
 - **A repeated token replay may count once.** The first one ends that session's tokens, and later uses are recorded

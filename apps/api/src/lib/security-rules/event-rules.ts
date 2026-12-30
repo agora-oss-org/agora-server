@@ -169,12 +169,14 @@ const tokenReplay = eventRule({
 });
 
 /** Event `e` came from a network its account had never used, and the account has a history to compare
- *  with. Looks back over the whole ledger, not just the window. */
+ *  with. Looks back over the whole ledger, not just the window. A private address is the proxy's, not the
+ *  account's: it is neither a new network nor a history, or breaking or repairing the proxy chain would
+ *  make every account look taken over. */
 const fromNewNetwork = (projectId: string): SQL => {
   const earlier = sql`select 1 from security_events h
     where h.project_id = ${projectId}::uuid and h.profile_id = e.profile_id and h.occurred_at < e.occurred_at`;
-  return sql`e.ip is not null
-    and exists (${earlier} and h.ip is not null)
+  return sql`${isSubjectIp(IP)}
+    and exists (${earlier} and ${isSubjectIp(sql`h.ip`)})
     and not exists (${earlier} and ${ipNetwork(sql`h.ip`)} = ${ipNetwork(IP)})`;
 };
 

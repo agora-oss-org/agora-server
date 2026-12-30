@@ -400,6 +400,31 @@ describe("security event rules", () => {
       expect(await run(key)).toHaveLength(1);
     });
 
+  // A proxy chain that breaks records everyone with the proxy's own address.
+  describe.each([
+    ["takeover_hint", [{ eventType: "login", ago: 20 }, { eventType: "password_change", ago: 10 }]],
+    ["reset_new_network", [{ eventType: "password_reset_complete", ago: 10 }]],
+  ] as const)("%s and private addresses", (key, events) => {
+    const from = (ip: string) => events.map((e): Row => ({ ...e, profileId: someone, ip }));
+    const earlier = (ip: string): Row => ({ eventType: "login", profileId: someone, ip, ago: 5000 });
+
+    it.each(["10.0.0.5", "::ffff:10.0.0.5", "127.0.0.1", "169.254.1.1", "100.64.0.1", "fd00::1"])(
+      "%s is never a new network", async (ip) => {
+        await seed([earlier(HOME_IP), ...from(ip)]);
+        expect(await run(key)).toEqual([]);
+      });
+
+    it("still matches a new public network after earlier records from both kinds", async () => {
+      await seed([earlier(HOME_IP), earlier("10.0.0.5"), ...from(NEW_IP)]);
+      expect(await run(key)).toMatchObject([{ subjectValue: someone, count: 1, evidence: { sampleIps: [NEW_IP] } }]);
+    });
+
+    it("does not take earlier records from private addresses only for a history", async () => {
+      await seed([earlier("10.0.0.5"), ...from(NEW_IP)]);
+      expect(await run(key)).toEqual([]);
+    });
+  });
+
   describe("reset_new_network", () => {
     const reset: Row = { eventType: "password_reset_complete", profileId: someone, ip: NEW_IP };
 
