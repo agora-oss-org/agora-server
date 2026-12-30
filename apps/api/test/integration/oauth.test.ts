@@ -103,7 +103,7 @@ describe("oauth flow orchestration (integration)", () => {
   describe("ensureOAuthProfile (profile upsert)", () => {
     it("derives a username from the email local-part on first login — not left null", async () => {
       const authUserId = randomUUID();
-      const profile = await ensureOAuthProfile(projectId, authUserId, "google", {
+      const { profile } = await ensureOAuthProfile(projectId, authUserId, "google", {
         email: "dana@example.com",
         name: "Dana",
       });
@@ -112,18 +112,19 @@ describe("oauth flow orchestration (integration)", () => {
     });
 
     it("suffixes the username on a collision instead of leaving it null or erroring", async () => {
-      const first = await ensureOAuthProfile(projectId, randomUUID(), "google", { email: "erin@example.com" });
+      const { profile: first } = await ensureOAuthProfile(projectId, randomUUID(), "google", { email: "erin@example.com" });
       expect(first.username).toBe("erin");
       const secondAuthUserId = randomUUID();
-      const second = await ensureOAuthProfile(projectId, secondAuthUserId, "github", { email: "erin@example.com" });
+      const { profile: second } = await ensureOAuthProfile(projectId, secondAuthUserId, "github", { email: "erin@example.com" });
       expect(second.username).not.toBe("erin");
       expect(second.username).toMatch(/^erin-/);
     });
 
     it("is idempotent: a repeat login for the same auth user returns the existing profile, untouched", async () => {
       const authUserId = randomUUID();
-      const first = await ensureOAuthProfile(projectId, authUserId, "google", { email: "frank@example.com" });
-      const second = await ensureOAuthProfile(projectId, authUserId, "google", { email: "different@example.com" });
+      const { profile: first, created } = await ensureOAuthProfile(projectId, authUserId, "google", { email: "frank@example.com" });
+      const { profile: second, created: createdAgain } = await ensureOAuthProfile(projectId, authUserId, "google", { email: "different@example.com" });
+      expect([created, createdAgain]).toEqual([true, false]);
       expect(second.id).toBe(first.id);
       expect(second.username).toBe(first.username);
       expect(second.email).toBe(first.email); // unchanged — not re-upserted from the second call's attrs
@@ -133,7 +134,7 @@ describe("oauth flow orchestration (integration)", () => {
     });
 
     it("still creates a profile (with no username) when the OAuth account has no email", async () => {
-      const profile = await ensureOAuthProfile(projectId, randomUUID(), "github", {});
+      const { profile } = await ensureOAuthProfile(projectId, randomUUID(), "github", {});
       expect(profile.username).toBeNull();
       expect(profile.id).toBeTruthy();
     });

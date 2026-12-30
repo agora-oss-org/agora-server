@@ -67,6 +67,10 @@ const schema = z.object({
   // cap holds across API replicas; unset → in-process (per-replica) limiting. The app fail-opens to
   // in-memory if Redis is unreachable. A single replica needs no Redis. e.g. redis://redis:6379
   REDIS_URL: z.preprocess((v) => (v === "" ? undefined : v), z.string().url().optional()),
+  // Signal-ledger retention: how long security_events rows and security_activity_hourly counters are
+  // kept, in days. Empty=unset→default. There is no off switch for recording itself.
+  SECURITY_EVENT_RETENTION_DAYS: z.preprocess((v) => (v === "" ? undefined : v), z.coerce.number().int().positive().default(180)),
+  SECURITY_ACTIVITY_RETENTION_DAYS: z.preprocess((v) => (v === "" ? undefined : v), z.coerce.number().int().positive().default(90)),
   // Cap on concurrently-open per-DSN connection pools in the @agora/core/db registry
   // (getDbForDsn). Purely generic pool tuning; irrelevant to a single-DATABASE_URL deployment
   // (which never opens more than a handful). Past the cap the least-recently-used IDLE pool is

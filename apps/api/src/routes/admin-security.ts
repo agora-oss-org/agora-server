@@ -1,0 +1,72 @@
+// Signal-ledger read API, mounted at /v7/:projectId/admin/security. Read-only; both routes are gated by
+// requireLedgerReader and always scoped to the request's project.
+import { Hono, type Context } from "hono";
+import { and, count, desc, eq, sql, type SQL } from "drizzle-orm";
+import type { z } from "zod";
+import { securityActivityQuerySchema, securityEventsQuerySchema } from "@agora-server/contract";
+import { getDb } from "../db/index.js";
+import { securityActivityHourly, securityEvents } from "../db/schema/index.js";
+import type { Variables } from "../http/context.js";
+import { paginate, readPagination } from "../http/envelope.js";
+import { Errors } from "../http/errors.js";
+import { requireLedgerReader } from "../lib/security-ledger-access.js";
+import { shapeSecurityActivity, shapeSecurityEvent } from "../lib/shape-security.js";
+import { requireAuth } from "../middleware/auth.js";
+
+function parseFilters<Output>(schema: z.ZodType<Output, z.ZodTypeDef, unknown>, c: Context): Output {
+  const result = schema.safeParse(c.req.query());
+  if (!result.success) {
+    const issue = result.error.issues[0];
+    throw Errors.badRequest("security/invalid-filter", issue?.message ?? "Invalid filter", issue?.path.join(".") || undefined);
+  }
+  return result.data;
+}
+
+export const adminSecurityRoutes = new Hono<{ Variables: Variables }>()
+  // GET /admin/security/events — individual security events, newest first.
+  .get("/events", requireAuth, async (c) => {
+    requireLedgerReader(c);
+    const q = parseFilters(securityEventsQuerySchema, c);
+    const { page, limit, offset } = readPagination(c);
+
+    const t = securityEvents;
+    const filters: SQL[] = [eq(t.projectId, c.var.projectId)];
+    if (q.type) filters.push(eq(t.eventType, q.type));
+    if (q.outcome) filters.push(eq(t.outcome, q.outcome));
+    if (q.profileId) filters.push(sql`${t.profileId} = ${q.profileId}::uuid`);
+    if (q.ip) filters.push(sql`${t.ip} = ${q.ip}::inet`);
+    if (q.identifier) filters.push(eq(t.identifier, q.identifier));
+    if (q.since) filters.push(sql`${t.occurredAt} >= ${q.since}::timestamptz`);
+    if (q.until) filters.push(sql`${t.occurredAt} < ${q.until}::timestamptz`);
+    const where = and(...filters);
+
+    const [rows, [total]] = await Promise.all([
+      // id breaks timestamp ties so pages are stable.
+      getDb().select().from(t).where(where).orderBy(desc(t.occurredAt), desc(t.id)).limit(limit).offset(offset),
+      getDb().select({ n: count() }).from(t).where(where),
+    ]);
+    return c.json(paginate(rows.map(shapeSecurityEvent), total?.n ?? 0, page, limit));
+  })
+  // GET /admin/security/activity — hourly request counters, newest first.
+  .get("/activity", requireAuth, async (c) => {
+    requireLedgerReader(c);
+    const q = parseFilters(securityActivityQuerySchema, c);
+    const { page, limit, offset } = readPagination(c);
+
+    const t = securityActivityHourly;
+    const filters: SQL[] = [eq(t.projectId, c.var.projectId)];
+    if (q.profileId) filters.push(sql`${t.profileId} = ${q.profileId}::uuid`);
+    if (q.ip) filters.push(sql`${t.ip} = ${q.ip}::inet`);
+    if (q.routeClass) filters.push(eq(t.routeClass, q.routeClass));
+    if (q.since) filters.push(sql`${t.hour} >= ${q.since}::timestamptz`);
+    if (q.until) filters.push(sql`${t.hour} < ${q.until}::timestamptz`);
+    const where = and(...filters);
+
+    const [rows, [total]] = await Promise.all([
+      // Many buckets share an hour; the rest of the unique key makes the order total so pages are stable.
+      getDb().select().from(t).where(where)
+        .orderBy(desc(t.hour), t.profileId, t.ip, t.routeClass, t.isWrite).limit(limit).offset(offset),
+      getDb().select({ n: count() }).from(t).where(where),
+    ]);
+    return c.json(paginate(rows.map(shapeSecurityActivity), total?.n ?? 0, page, limit));
+  });

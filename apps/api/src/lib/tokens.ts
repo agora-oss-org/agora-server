@@ -24,8 +24,8 @@ export interface SessionTokens {
 /** Sign a 30-minute access JWT (HS256). sub=profileId; verified by middleware/auth.ts.
  *  `operator` carries the deployment-operator flag, `steward` the conflict-resolution role, and
  *  `powner`/`padmin` the per-project owner/admin grants, and `settingsReadonly` the demo settings-lock
- *  (blocks the five settings-save endpoints), so handlers read all of them without a DB
- *  hit. `projectId` is stamped as the `pid` claim, so root-mounted routes can learn their project
+ *  (blocks settings saves, role grants/revokes and signal-ledger reads), so handlers
+ *  read all of them without a DB hit. `projectId` is stamped as the `pid` claim, so root-mounted routes can learn their project
  *  from the token alone (c.var.auth.projectId). */
 export async function signAccessToken(projectId: string, profileId: string, role: string, operator = false, steward = false, owner = false, admin = false, settingsReadonly = false): Promise<string> {
   return new SignJWT({ role, operator, steward, powner: owner, padmin: admin, settingsReadonly, pid: projectId })
@@ -67,9 +67,10 @@ async function revokeFamily(familyId: string): Promise<void> {
 
 /**
  * Validate a refresh token and rotate it. Throws 401 on invalid/expired tokens, and on REUSE
- * (a spent/revoked token presented outside the grace window) revokes the entire family first.
+ * (a spent/revoked token presented outside the grace window) revokes the entire family first, then
+ * calls `onReuse` with the token owner's profile id so the caller can record it.
  */
-export async function rotateRefreshToken(projectId: string, raw: string): Promise<SessionTokens & { profileId: string }> {
+export async function rotateRefreshToken(projectId: string, raw: string, onReuse?: (profileId: string) => void): Promise<SessionTokens & { profileId: string }> {
   const [row] = await getDb()
     .select()
     .from(refreshTokens)
@@ -87,6 +88,7 @@ export async function rotateRefreshToken(projectId: string, raw: string): Promis
   if (row.revoked) {
     logger.warn({ projectId, profileId: row.profileId, familyId: row.familyId }, "auth: refresh token reuse detected — revoking family");
     await revokeFamily(row.familyId);
+    onReuse?.(row.profileId);
     throw Errors.unauthorized("auth/refresh-reused", "Refresh token reuse detected");
   }
   // Already rotated: allow once inside the grace window (racing tabs); else it's reuse.
@@ -98,6 +100,7 @@ export async function rotateRefreshToken(projectId: string, raw: string): Promis
     }
     logger.warn({ projectId, profileId: row.profileId, familyId: row.familyId }, "auth: rotated refresh token reused past grace — revoking family");
     await revokeFamily(row.familyId);
+    onReuse?.(row.profileId);
     throw Errors.unauthorized("auth/refresh-reused", "Refresh token reuse detected");
   }
   if (row.expiresAt.getTime() < now) {
@@ -112,14 +115,21 @@ export async function rotateRefreshToken(projectId: string, raw: string): Promis
   return { ...(await mintSession(projectId, row.profileId, role, operator, steward, owner, admin, settingsReadonly, row.familyId)), profileId: row.profileId };
 }
 
-/** Sign-out: revoke the family of the presented refresh token (this session). */
-export async function revokeRefreshToken(projectId: string, raw: string): Promise<void> {
+/**
+ * Sign-out: revoke the family of the presented refresh token (this session). Returns the profile id whose
+ * session this ended, or null when nothing was revoked (unknown token, or a session already revoked).
+ */
+export async function revokeRefreshToken(projectId: string, raw: string): Promise<string | null> {
   const [row] = await getDb()
     .select({ familyId: refreshTokens.familyId })
     .from(refreshTokens)
     .where(and(eq(refreshTokens.projectId, projectId), eq(refreshTokens.tokenHash, sha256(raw))))
     .limit(1);
-  if (row) await revokeFamily(row.familyId);
+  if (!row) return null;
+  const [revoked] = await getDb().update(refreshTokens).set({ revoked: true })
+    .where(and(eq(refreshTokens.familyId, row.familyId), eq(refreshTokens.revoked, false)))
+    .returning({ profileId: refreshTokens.profileId });
+  return revoked?.profileId ?? null;
 }
 
 /** Revoke every refresh family for a profile (e.g. password change / global sign-out). */

@@ -36,7 +36,8 @@ Open **Grafana at http://localhost:3000** (anonymous admin). Two dashboards auto
 **Agora** folder:
 
 - **Agora — Overview** — live realtime connections, socket events, embedding throughput + latency
-  (p50/p95/p99), automated-moderation decisions, feed-algorithm mix, and a recent-logs panel.
+  (p50/p95/p99), automated-moderation decisions, feed-algorithm mix, a recent-logs panel, and requests
+  dropped from the security ledger's counts (empty until the first drop).
 - **Agora — Logs** — per-service log volume + a live, filterable log stream (service + free-text vars).
 
 You'll also see three services in Tempo (`agora-api`, `agora-secure-chat`, the scorer trio) and logs in

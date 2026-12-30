@@ -1,8 +1,9 @@
 // Builds the @agora/secure-chat Hono app — the blind MLS Delivery Service, mounted at
 // /v7/:projectId/secure-chat/*. NO side effects (no server bootstrap, no socket.io); index.ts serves it
-// and attaches the /secure realtime. Deliberately MINIMAL vs @agora/api's createApp(): no metering
-// (secure chat is private by design), no other domain routers — just project resolution + the secure
-// routes, which carry their own per-handler requireAuth.
+// and attaches the /secure realtime. Deliberately MINIMAL vs @agora/api's createApp(): no other
+// domain routers — just project resolution + the secure routes, which carry their own per-handler
+// requireAuth. No product metering and no content visibility, but security activity counts (account,
+// IP, hourly request volume) are recorded; conversation, group and device ids never are.
 import crypto from "node:crypto";
 import { Hono, type Context } from "hono";
 import { cors } from "hono/cors";
@@ -11,6 +12,7 @@ import { ApiError, Errors } from "@agora/core/http/errors";
 import { env } from "@agora/core/lib/env";
 import { logger } from "@agora/core/lib/logger";
 import { requestLog } from "@agora/core/middleware/request-log";
+import { countActivity } from "@agora/core/middleware/security-activity";
 import { resolveProject } from "@agora/core/middleware/project";
 import { hydrateSuspensionIndex } from "@agora/core/lib/suspensions";
 import { suspensionIndexReady } from "@agora/core/lib/suspension-index";
@@ -33,6 +35,8 @@ export function createSecureApp() {
   const app = new Hono<{ Variables: Variables }>();
 
   app.use("*", requestLog);
+  // Signal-ledger activity counters: every secure-chat path is the one coarse class "secure-chat".
+  app.use("/v7/*", countActivity());
   app.use("*", cors({ origin: env.CORS_ORIGIN }));
   app.use("*", async (c, next) => {
     c.header("X-Source-Code", SOURCE_URL);
@@ -80,7 +84,8 @@ export function createSecureApp() {
   });
 
   // Project-scoped: /v7/:projectId/secure-chat/*. Every secure route carries its own requireAuth, so we
-  // only resolve the project here — no optionalAuth, no meterUsage (secure chat is private + unmetered).
+  // only resolve the project here — no optionalAuth, no meterUsage. That means no product metering and
+  // no content visibility; security activity counts (account, IP, hourly volume) are still recorded above.
   const project = new Hono<{ Variables: Variables }>();
   project.use("*", resolveProject);
   project.route("/secure-chat", secureChatRoutes);

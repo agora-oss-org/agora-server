@@ -1,0 +1,95 @@
+// Integration: the signal-ledger retention purge (@agora/core lib/security-ledger-purge) and its
+// secret-gated cron route. The purge spans ALL projects, so the direct-call cases pass a `now` far in
+// the past — nothing another test wrote is old enough to be touched — and every assertion on rows is
+// filtered to this file's own project.
+import { describe, it, expect, beforeAll, beforeEach, afterAll } from "vitest";
+import { eq } from "drizzle-orm";
+import { purgeSecurityLedger } from "@agora/core/lib/security-ledger-purge";
+import { getDb } from "../../src/db/index.js";
+import { securityActivityHourly, securityEvents } from "../../src/db/schema/index.js";
+import { env } from "../../src/lib/env.js";
+import { api, createProject, deleteProject } from "./helpers.js";
+
+const DAY = 86_400_000;
+const NOW = new Date("2001-01-01T00:00:00.000Z");
+const daysBefore = (from: Date, days: number) => new Date(from.getTime() - days * DAY);
+
+describe("security ledger purge (integration)", () => {
+  let projectId: string;
+
+  const addEvent = (occurredAt: Date) =>
+    getDb().insert(securityEvents).values({
+      projectId, occurredAt, eventType: "login", outcome: "success", service: "api",
+    });
+  const addActivity = (hour: Date) =>
+    getDb().insert(securityActivityHourly).values({
+      projectId, hour, routeClass: "entities", isWrite: false, requests: 1,
+    });
+  const eventTimes = async () =>
+    (await getDb().select().from(securityEvents).where(eq(securityEvents.projectId, projectId)))
+      .map((r) => r.occurredAt.toISOString());
+  const activityHours = async () =>
+    (await getDb().select().from(securityActivityHourly).where(eq(securityActivityHourly.projectId, projectId)))
+      .map((r) => r.hour.toISOString());
+
+  beforeAll(async () => { projectId = await createProject(); });
+  beforeEach(async () => {
+    await getDb().delete(securityEvents).where(eq(securityEvents.projectId, projectId));
+    await getDb().delete(securityActivityHourly).where(eq(securityActivityHourly.projectId, projectId));
+  });
+  afterAll(async () => { await deleteProject(projectId); });
+
+  it("deletes events older than 180 days and keeps newer ones", async () => {
+    await addEvent(daysBefore(NOW, 181));
+    await addEvent(daysBefore(NOW, 179));
+
+    const result = await purgeSecurityLedger(NOW);
+
+    expect(result.events).toBeGreaterThanOrEqual(1);
+    expect(await eventTimes()).toEqual([daysBefore(NOW, 179).toISOString()]);
+  });
+
+  it("deletes activity buckets older than 90 days and keeps newer ones", async () => {
+    await addActivity(daysBefore(NOW, 91));
+    await addActivity(daysBefore(NOW, 89));
+
+    const result = await purgeSecurityLedger(NOW);
+
+    expect(result.activity).toBeGreaterThanOrEqual(1);
+    expect(await activityHours()).toEqual([daysBefore(NOW, 89).toISOString()]);
+  });
+
+  describe("POST /internal/cron/purge-security-ledger", () => {
+    const PATH = "/internal/cron/purge-security-ledger";
+    const SECRET = "purge_test_secret";
+    const mutableEnv = env as { CRON_SECRET?: string };
+    let saved: string | undefined;
+
+    beforeAll(() => { saved = mutableEnv.CRON_SECRET; mutableEnv.CRON_SECRET = SECRET; });
+    afterAll(() => { mutableEnv.CRON_SECRET = saved; });
+
+    it("rejects a wrong secret and deletes nothing", async () => {
+      const old = daysBefore(new Date(), 200);
+      await addEvent(old);
+
+      const r = await api("POST", PATH, { headers: { "x-cron-secret": "wrong" } });
+
+      expect(r.status).toBe(401);
+      expect(r.body.code).toBe("cron/unauthorized");
+      expect(await eventTimes()).toEqual([old.toISOString()]);
+    });
+
+    it("purges and returns the counts with the right secret", async () => {
+      await addEvent(daysBefore(new Date(), 200));
+      await addActivity(daysBefore(new Date(), 100));
+
+      const r = await api("POST", PATH, { headers: { "x-cron-secret": SECRET } });
+
+      expect(r.status).toBe(200);
+      expect(r.body.events).toBeGreaterThanOrEqual(1);
+      expect(r.body.activity).toBeGreaterThanOrEqual(1);
+      expect(await eventTimes()).toEqual([]);
+      expect(await activityHours()).toEqual([]);
+    });
+  });
+});

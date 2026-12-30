@@ -10,6 +10,7 @@ import {
   feedRequestsTotal,
   socketActiveConnections,
   socketEventsTotal,
+  securityActivityDroppedTotal,
   withSpan,
 } from "./telemetry.js";
 
@@ -23,6 +24,7 @@ describe("telemetry metric names", () => {
       feedRequestsTotal: "agora_feed_requests_total",
       socketActiveConnections: "agora_socket_active_connections",
       socketEventsTotal: "agora_socket_events_total",
+      securityActivityDroppedTotal: "agora_security_activity_dropped_total",
     });
     for (const name of Object.values(METRIC_NAMES)) expect(name).toMatch(/^agora_[a-z_]+$/);
   });
@@ -38,6 +40,7 @@ describe("instruments are no-op-safe without a registered SDK", () => {
       socketActiveConnections.add(1);
       socketActiveConnections.add(-1);
       socketEventsTotal.add(1, { event: "join:conversation" });
+      securityActivityDroppedTotal.add(1);
     }).not.toThrow();
   });
 

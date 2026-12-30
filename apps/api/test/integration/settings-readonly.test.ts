@@ -1,9 +1,14 @@
 // The settings-read-only cap: a demo operator (operator claim + settingsReadonly claim) is blocked on
 // the five settings-SAVE endpoints (403 settings/read-only) but stays free everywhere else — the two
 // non-destructive actions and ordinary member writes. A plain operator (no cap) saves normally.
+// The cap also covers role grants/revokes: it follows the account's email, not the grant, so a capped
+// owner who could grant admin to a second account would escape it.
 import { randomUUID } from "node:crypto";
+import { and, eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { api, base, createProject, createUser, deleteProject, signToken } from "./helpers.js";
+import { getDb } from "../../src/db/index.js";
+import { projectRoles } from "../../src/db/schema/index.js";
 
 describe("settings read-only cap", () => {
   let projectId: string;
@@ -80,5 +85,63 @@ describe("settings read-only cap", () => {
     });
     expect([200, 201]).toContain(res.status);
     expect(res.body.error).toBeUndefined();
+  });
+});
+
+describe("settings read-only cap — role grants", () => {
+  let projectId: string;
+  let B: string;
+  let ownerToken: string;
+  let demoToken: string; // project owner + settingsReadonly
+
+  beforeAll(async () => {
+    projectId = await createProject();
+    B = base(projectId);
+    const { id } = await createUser(projectId);
+    const demo = await createUser(projectId);
+    ownerToken = await signToken(id, "visitor", false, false, true, false, projectId);
+    demoToken = await signToken(demo.id, "visitor", false, false, true, false, projectId, true);
+  });
+
+  afterAll(async () => {
+    if (projectId) await deleteProject(projectId);
+  });
+
+  const rolesOf = async (profileId: string) =>
+    (await getDb().select({ role: projectRoles.role }).from(projectRoles)
+      .where(and(eq(projectRoles.projectId, projectId), eq(projectRoles.profileId, profileId)))).map((r) => r.role);
+
+  type Role = "admin" | "steward";
+  const grants: Array<[string, Role, (id: string) => [string, string, unknown?]]> = [
+    ["POST /roles", "admin", (id) => ["POST", "/roles", { userId: id, role: "admin" }]],
+    ["POST /steward/stewards", "steward", (id) => ["POST", "/steward/stewards", { userId: id }]],
+  ];
+  const revokes: Array<[string, Role, (id: string) => [string, string, unknown?]]> = [
+    ["DELETE /roles/:userId/:role", "admin", (id) => ["DELETE", `/roles/${id}/admin`]],
+    ["DELETE /steward/stewards/:userId", "steward", (id) => ["DELETE", `/steward/stewards/${id}`]],
+  ];
+  const send = (token: string, [method, path, body]: [string, string, unknown?]) => api(method, `${B}${path}`, { token, body });
+
+  it.each(grants)("%s: blocked for a read-only owner with no row written; allowed for a normal owner", async (_name, role, request) => {
+    const target = await createUser(projectId);
+    const blocked = await send(demoToken, request(target.id));
+    expect(blocked.status).toBe(403);
+    expect(blocked.body.code).toBe("settings/read-only");
+    expect(await rolesOf(target.id)).toEqual([]);
+
+    expect((await send(ownerToken, request(target.id))).status).toBe(201);
+    expect(await rolesOf(target.id)).toEqual([role]);
+  });
+
+  it.each(revokes)("%s: blocked for a read-only owner with the row kept; allowed for a normal owner", async (_name, role, request) => {
+    const target = await createUser(projectId);
+    await getDb().insert(projectRoles).values({ projectId, profileId: target.id, role });
+    const blocked = await send(demoToken, request(target.id));
+    expect(blocked.status).toBe(403);
+    expect(blocked.body.code).toBe("settings/read-only");
+    expect(await rolesOf(target.id)).toEqual([role]);
+
+    expect((await send(ownerToken, request(target.id))).status).toBe(200);
+    expect(await rolesOf(target.id)).toEqual([]);
   });
 });

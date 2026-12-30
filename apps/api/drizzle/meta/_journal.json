@@ -470,6 +470,13 @@
 			"when": 1784332800000,
 			"tag": "0066_event_search",
 			"breakpoints": true
+		},
+		{
+			"idx": 67,
+			"version": "7",
+			"when": 1798596924201,
+			"tag": "0067_security_ledger",
+			"breakpoints": true
 		}
 	]
 }

@@ -1,6 +1,7 @@
 // Settings-read-only allowlist (env-configured). An account in this list gets the normal operator/admin
-// view but is blocked from the five settings-SAVE endpoints (the guard is lib/project-roles.ts
-// `assertSettingsWritable`). Powers the shared public-demo login: look at everything, change nothing.
+// view but is blocked from settings saves and role grants/revokes (the guard is lib/project-roles.ts
+// `assertSettingsWritable`) and from reading the signal ledger (lib/security-ledger-access.ts).
+// Powers the shared public-demo login: look at (nearly) everything, change no settings.
 //
 // Matched by email only (case-insensitive) — the demo account is addressed by email. The result is
 // stamped into the access JWT at mint time (lib/tokens.ts) and read back in core middleware/auth.ts,

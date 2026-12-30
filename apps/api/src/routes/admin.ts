@@ -30,6 +30,7 @@ import {
   profiles, reports, spaces, spaceMembers, entities, comments, files, apiUsage, communityStatsHourly,
 } from "../db/schema/index.js";
 import { isProjectAdmin, requireProjectAdmin, assertSettingsWritable } from "../lib/project-roles.js";
+import { adminSecurityRoutes } from "./admin-security.js";
 
 // Spaces where the user is an active admin/moderator (their moderation scope when not an operator).
 async function moderatedSpaceIds(projectId: string, userId: string): Promise<string[]> {
@@ -46,6 +47,8 @@ async function moderatedSpaceIds(projectId: string, userId: string): Promise<str
 }
 
 export const adminRoutes = new Hono<{ Variables: Variables }>()
+  // /admin/security/* — the signal-ledger read API (own, stricter gate: requireLedgerReader).
+  .route("/security", adminSecurityRoutes)
   // GET /admin/dashboard/metrics — role-scoped aggregate for the dashboard cards.
   .get("/dashboard/metrics", requireAuth, async (c) => {
     const projectId = c.var.projectId;

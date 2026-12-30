@@ -131,3 +131,25 @@ exceptions:
     target: README.md
     reason: operator-tier config knob documented in CLAUDE.md + docs/CHEAT-SHEET.md, same as
       OPERATOR_EMAILS (also absent from the top-level README's quickstart/env-file overview)
+  # Signal-ledger retention: read only by the API. Selfhost compose passes it via env_file; dev compose has
+  # no `agora` service (the API runs on the host). docker-compose.prod.yml declares both explicitly.
+  - subject: SECURITY_EVENT_RETENTION_DAYS
+    target: docker-compose.yml
+    reason: passed via env_file; no compose default needed
+  - subject: SECURITY_EVENT_RETENTION_DAYS
+    target: docker-compose.dev.yml
+    reason: dev api runs on the host (apps/api/.env); dev compose has no api service env
+  - subject: SECURITY_ACTIVITY_RETENTION_DAYS
+    target: docker-compose.yml
+    reason: passed via env_file; no compose default needed
+  - subject: SECURITY_ACTIVITY_RETENTION_DAYS
+    target: docker-compose.dev.yml
+    reason: dev api runs on the host (apps/api/.env); dev compose has no api service env
+  # admin-security.ts is mounted inside routes/admin.ts, so the checker (which reads only the mount table in
+  # routes/index.ts) derives a path from the filename. The real routes are /admin/security/*, in MANIFEST.
+  - subject: GET /admin-security/events
+    target: docs/MANIFEST.md
+    reason: nested mount; documented under its real path, /admin/security/events
+  - subject: GET /admin-security/activity
+    target: docs/MANIFEST.md
+    reason: nested mount; documented under its real path, /admin/security/activity

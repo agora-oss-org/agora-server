@@ -4,6 +4,7 @@
 // verify-external-user bypasses Supabase: RS256 verify against the project's public key.
 import { Hono } from "hono";
 import { createPublicKey } from "node:crypto";
+import { ledgerAccount, recordSecurityEvent } from "@agora/core/lib/security-events";
 import { and, eq } from "drizzle-orm";
 import { importSPKI, jwtVerify } from "jose";
 import type { Variables } from "../http/context.js";
@@ -101,16 +102,19 @@ export const authRoutes = new Hono<{ Variables: Variables }>()
     const check = await webhooks.validate(projectId, "user.created", { email: body.email, name: body.name, username: body.username });
     if (!check.valid) {
       logger.info({ projectId }, "auth: sign-up rejected by validation webhook");
+      recordSecurityEvent(c, { type: "signup_rejected", outcome: "failure", identifier: body.email, detail: { reason: "webhook" } });
       throw Errors.forbidden("auth/rejected", check.message ?? "Sign-up rejected by validation webhook");
     }
     const result = await provider.signUp(projectId, body.email, body.password, linkBase);
     if (result.status === "confirmation_required") {
       logger.info({ projectId }, "auth: sign-up pending email confirmation");
+      recordSecurityEvent(c, { type: "signup", outcome: "success", identifier: body.email, detail: { confirmationRequired: true } });
       return c.json({ status: "confirmation_required", email: body.email }, 200);
     }
     const profile = await ensureProfile(projectId, result.authUserId, { email: body.email, name: body.name, username: body.username });
     const session = await sessionResponse(projectId, profile);
     logger.info({ projectId, userId: profile.id, autoConfirmed: true }, "auth: signed up");
+    recordSecurityEvent(c, { type: "signup", outcome: "success", profileId: profile.id, identifier: body.email, detail: { confirmationRequired: false } });
     webhooks.broadcast(projectId, "user.created.complete", session.user);
     return c.json(session, 201);
   })
@@ -121,12 +125,15 @@ export const authRoutes = new Hono<{ Variables: Variables }>()
     const cred = await provider.verifyCredentials(projectId, body.email, body.password);
     if (!cred) {
       logger.info({ projectId }, "auth: sign-in failed (invalid credentials)");
+      recordSecurityEvent(c, { type: "login", outcome: "failure", identifier: body.email, detail: { reason: "invalid-credentials" } });
       throw Errors.unauthorized("auth/invalid-credentials", "Invalid email or password");
     }
     const profile = await ensureProfile(projectId, cred.authUserId, { email: body.email });
     await getDb().update(profiles).set({ lastActive: new Date() }).where(eq(profiles.id, profile.id));
     logger.info({ projectId, userId: profile.id, role: profile.role, operator: isOperator(profile) }, "auth: signed in");
-    return c.json(await sessionResponse(projectId, profile));
+    const session = await sessionResponse(projectId, profile);
+    recordSecurityEvent(c, { type: "login", outcome: "success", profileId: profile.id, detail: { method: "password" } });
+    return c.json(session);
   })
   // Sign-out is idempotent and must NOT require a valid access token: a stale/expired access token
   // (the common case when signing out a long-idle tab) shouldn't block revoking the refresh token.
@@ -134,15 +141,23 @@ export const authRoutes = new Hono<{ Variables: Variables }>()
   // fall back to revoking all of the authed user's tokens when only a valid access token is present.
   .post("/sign-out", optionalAuth, async (c) => {
     const body = parseBody(signOutSchema, await c.req.json().catch(() => ({})), "auth");
-    if (body.refreshToken) await revokeRefreshToken(c.var.projectId, body.refreshToken);
+    let revokedProfileId: string | null = null;
+    if (body.refreshToken) revokedProfileId = await revokeRefreshToken(c.var.projectId, body.refreshToken);
     else if (c.var.auth?.userId) await revokeAllForProfile(c.var.auth.userId);
     logger.info({ projectId: c.var.projectId, userId: c.var.auth?.userId ?? null, byRefreshToken: !!body.refreshToken }, "auth: signed out");
+    // An anonymous call that ended no session leaves no row: it would be a free way to grow the ledger.
+    if (c.var.auth || revokedProfileId) {
+      const profileId = ledgerAccount(c.var.auth, c.var.projectId) ?? revokedProfileId;
+      recordSecurityEvent(c, { type: "logout", outcome: "success", profileId });
+    }
     return c.json({ success: true }); // always 200 — nothing to revoke is still a successful sign-out
   })
   .post("/request-new-access-token", async (c) => {
     const projectId = c.var.projectId;
     const body = parseBody(refreshSchema, await c.req.json().catch(() => ({})), "auth");
-    const { profileId, ...tokens } = await rotateRefreshToken(projectId, body.refreshToken);
+    const { profileId, ...tokens } = await rotateRefreshToken(projectId, body.refreshToken, (reusedBy) =>
+      recordSecurityEvent(c, { type: "token_reuse_detected", outcome: "failure", profileId: reusedBy }));
+    recordSecurityEvent(c, { type: "token_refresh", outcome: "success", profileId });
     // Return the user with the rotated tokens. The SDK's refresh/session-restore path calls
     // setUser(result.user), so omitting it would wipe the current user from the store on every
     // refresh (breaking "is this my message?" checks, optimistic-message authorship, etc.).
@@ -170,6 +185,7 @@ export const authRoutes = new Hono<{ Variables: Variables }>()
     // Invalidate all existing sessions, then hand back a fresh one.
     await revokeAllForProfile(profile.id);
     logger.info({ projectId, userId: profile.id }, "auth: password changed (all sessions revoked)");
+    recordSecurityEvent(c, { type: "password_change", outcome: "success", profileId: profile.id });
     const b = await authBits(projectId, profile);
     return c.json({ success: true, ...(await mintSession(projectId, profile.id, profile.role, b.operator, b.steward, b.owner, b.admin, b.settingsReadonly)) });
   })
@@ -178,6 +194,7 @@ export const authRoutes = new Hono<{ Variables: Variables }>()
     const provider = await getAuthProvider(c.var.projectId);
     const linkBase = provider.usesEmailLinks ? requireEmailLinkBase(body.emailRedirectTo) : undefined;
     await provider.startPasswordReset(c.var.projectId, body.email, linkBase);
+    recordSecurityEvent(c, { type: "password_reset_request", outcome: "success", identifier: body.email });
     return c.json({ success: true });
   })
   .post("/reset-password", async (c) => {
@@ -189,6 +206,7 @@ export const authRoutes = new Hono<{ Variables: Variables }>()
       .where(and(eq(profiles.projectId, projectId), eq(profiles.authUserId, authUserId))).limit(1);
     if (profile) await revokeAllForProfile(profile.id);
     logger.info({ projectId }, "auth: password reset completed");
+    recordSecurityEvent(c, { type: "password_reset_complete", outcome: "success", profileId: profile?.id });
     return c.json({ success: true });
   })
   .post("/verify-email", async (c) => {
@@ -198,6 +216,7 @@ export const authRoutes = new Hono<{ Variables: Variables }>()
     const { authUserId } = await provider.confirmEmail(projectId, body.tokenHash, body.type);
     await getDb().update(profiles).set({ isVerified: true }).where(and(eq(profiles.projectId, projectId), eq(profiles.authUserId, authUserId)));
     logger.info({ projectId }, "auth: email verified");
+    recordSecurityEvent(c, { type: "email_verify", outcome: "success", detail: { type: body.type ?? null } });
     return c.json({ success: true });
   })
   .post("/send-verification-email", async (c) => {
@@ -205,6 +224,7 @@ export const authRoutes = new Hono<{ Variables: Variables }>()
     const provider = await getAuthProvider(c.var.projectId);
     const linkBase = provider.usesEmailLinks ? requireEmailLinkBase(body.emailRedirectTo) : undefined;
     await provider.resendConfirmation(c.var.projectId, body.email, linkBase);
+    recordSecurityEvent(c, { type: "verification_email_request", outcome: "success", identifier: body.email });
     return c.json({ success: true });
   })
   // Self-service account deletion (SDK useRequestAccountDeletion / confirmAccountDeletion). Step 1
@@ -219,6 +239,7 @@ export const authRoutes = new Hono<{ Variables: Variables }>()
     if (!profile?.email) throw Errors.badRequest("auth/no-email", "No email on file for this account");
     await requestAccountDeletion(projectId, profile.id, profile.email);
     logger.info({ projectId, userId: profile.id }, "auth: account-deletion requested");
+    recordSecurityEvent(c, { type: "account_deletion_request", outcome: "success", profileId: profile.id });
     return c.json({ success: true });
   })
   .post("/confirm-account-deletion", requireAuth, async (c) => {
@@ -241,6 +262,7 @@ export const authRoutes = new Hono<{ Variables: Variables }>()
       await getDb().update(profiles).set({ isActive: false }).where(and(eq(profiles.projectId, projectId), eq(profiles.id, profile.id)));
     }
     logger.info({ projectId, userId: profile.id, mode }, "auth: account deleted");
+    recordSecurityEvent(c, { type: "account_deletion_complete", outcome: "success", profileId: profile.id, detail: { mode } });
     return c.json({ success: true });
   })
   .post("/verify-external-user", async (c) => {
@@ -289,5 +311,7 @@ export const authRoutes = new Hono<{ Variables: Variables }>()
       profile = row!;
     }
     logger.info({ projectId, userId: profile.id, foreignId, isNew: !existing }, "auth: external user verified");
-    return c.json(await sessionResponse(projectId, profile));
+    const session = await sessionResponse(projectId, profile);
+    recordSecurityEvent(c, { type: "external_login", outcome: "success", profileId: profile.id, detail: { newAccount: !existing } });
+    return c.json(session);
   });

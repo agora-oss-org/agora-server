@@ -7,6 +7,7 @@ import "./instrument.js"; // start OpenTelemetry BEFORE http/db/socket.io import
 import { serve } from "@hono/node-server";
 import { env } from "@agora/core/lib/env";
 import { logger } from "@agora/core/lib/logger";
+import { startSecurityActivityFlush } from "@agora/core/lib/security-activity";
 import { hydrateSuspensionIndex } from "@agora/core/lib/suspensions";
 import { loadBootModule } from "@agora/core/lib/boot";
 import { createSecureApp } from "./app.js";
@@ -51,6 +52,7 @@ try {
 }
 
 const app = createSecureApp();
+startSecurityActivityFlush(); // periodic flush of signal-ledger counters → security_activity_hourly
 
 const server = serve({ fetch: app.fetch, port: env.SECURE_CHAT_PORT }, (info) => {
   logger.info({ port: info.port, url: `http://localhost:${info.port}/v7` }, "🔒 Agora secure-chat listening");
