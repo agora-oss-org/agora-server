@@ -198,13 +198,19 @@ export function emitMemberLeft(projectId: string, conversationId: string, userId
   ioRef?.to(room(conversationId)).to(userRoom(projectId, userId)).emit("member:left", { conversationId, userId });
 }
 
+// `conversation:deleted` for the room and for everyone who had access, so an inbox drops it when it is not
+// open. One emit over all the rooms: a socket in several gets it once.
+export function emitConversationDeleted(projectId: string, conversationId: string, memberUserIds: string[]): void {
+  ioRef?.to(conversationAndInboxRooms(conversationId, projectId, memberUserIds)).emit("conversation:deleted", { conversationId });
+}
+
 // Take every one of a person's sockets out of a conversation's room, on every replica. Losing access
 // in the database does not do this: a joined socket keeps receiving until it leaves.
 export function evictFromConversation(projectId: string, conversationId: string, userId: string): void {
   ioRef?.in(userRoom(projectId, userId)).socketsLeave(room(conversationId));
 }
 
-// Empty a conversation's room, when it stops being open to anyone (its space was deleted).
+// Empty a conversation's room, when it stops being open to anyone (it or its space was deleted).
 export function closeConversationRoom(conversationId: string): void {
   ioRef?.in(room(conversationId)).socketsLeave(room(conversationId));
 }
@@ -222,10 +228,10 @@ export function emitToUser<E extends keyof ServerToClientEvents>(
   ioRef?.to(userRoom(projectId, userId)).emit(event, ...args);
 }
 
-// Rooms a `message:created` must reach: the conversation room (active thread viewers) + every member's
+// Rooms a `message:created` or `conversation:deleted` must reach: the conversation room (active thread viewers) + every member's
 // user room (inbox-only observers, who never join the conversation room). socket.io unions an array of
 // rooms, so a socket present in several gets exactly ONE delivery.
-export function messageCreatedRooms(conversationId: string, projectId: string, memberUserIds: string[]): string[] {
+export function conversationAndInboxRooms(conversationId: string, projectId: string, memberUserIds: string[]): string[] {
   return [room(conversationId), ...memberUserIds.map((u) => userRoom(projectId, u))];
 }
 
@@ -233,5 +239,5 @@ export function messageCreatedRooms(conversationId: string, projectId: string, m
 // socket server isn't attached (e.g. unit tests). With the Redis adapter attached, crosses replicas.
 export function emitMessageCreated(conversationId: string, projectId: string, memberUserIds: string[], message: unknown): void {
   if (!ioRef) return;
-  ioRef.to(messageCreatedRooms(conversationId, projectId, memberUserIds)).emit("message:created", message);
+  ioRef.to(conversationAndInboxRooms(conversationId, projectId, memberUserIds)).emit("message:created", message);
 }

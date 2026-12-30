@@ -177,6 +177,9 @@ How Agora is *designed* to be secure — useful context for both operators and r
   outside this.) A report keeps the reported words as they were at filing. `GET /reports/moderated` is the
   only route that serves them, or a chat message's content after its author deleted it
   (`apps/api/src/lib/reports.ts`), and the RLS self-read of `reports` leaves those columns out (`0070`).
+- **Who muted a conversation is known only to them.** The shaper leaves mute state out unless it is told the
+  viewer is the row's own user (`shapeConversationMember`), so events and rosters carry none, and the RLS
+  roster read leaves the columns out (`0071`).
 - **Private by default (auth wall).** Every `/v7/:projectId/*` request requires an authenticated
   account. The gate is `authWall` (`packages/core/src/middleware/auth.ts`), mounted group-wide; its
   `AUTH_WALL_ALLOWLIST` constant is the API's entire anonymous surface (the pre-sign-in flows:

@@ -1,0 +1,380 @@
+// Integration: who may post in a space's chat, who learns of a mute, what "read" means, and what reaches
+// someone who does not have the chat open. Runs a real HTTP + socket.io server and a webhook receiver.
+import http from "node:http";
+import { readFileSync } from "node:fs";
+import type { AddressInfo } from "node:net";
+import { describe, it, expect, beforeAll, afterAll, afterEach } from "vitest";
+import { and, eq, sql } from "drizzle-orm";
+import { serve } from "@hono/node-server";
+import { io as connectClient, type Socket } from "socket.io-client";
+import { createApp } from "../../src/app.js";
+import { attachRealtime } from "../../src/realtime/socket.js";
+import { getDb } from "../../src/db/index.js";
+import { chatMessages, conversationMembers, conversations, projects, spaceMembers, spaces } from "../../src/db/schema/index.js";
+import { api, base, createProject, createUser, deleteProject, signToken } from "./helpers.js";
+
+type TestUser = { id: string; token: string };
+
+let projectId: string;
+let B: string;
+let owner: TestUser;
+let server: ReturnType<typeof serve>;
+let io: ReturnType<typeof attachRealtime>;
+let port: number;
+let receiver: http.Server;
+const hooks: string[] = []; // raw webhook bodies
+const open: Socket[] = [];
+
+function connect(u: TestUser): Promise<Socket> {
+  return new Promise((resolve, reject) => {
+    const s = connectClient(`http://localhost:${port}`, { auth: { token: u.token }, query: { projectId }, transports: ["websocket"], reconnection: false });
+    open.push(s);
+    s.on("connect", () => resolve(s));
+    s.on("connect_error", reject);
+    setTimeout(() => reject(new Error("connect timeout")), 5000);
+  });
+}
+function record(s: Socket) {
+  const events: { event: string; payload: any }[] = [];
+  s.onAny((event, payload) => events.push({ event, payload }));
+  return events;
+}
+const settle = (ms = 300) => new Promise((r) => setTimeout(r, ms));
+async function joinRoom(s: Socket, conversationId: string) {
+  s.emit("join:conversation", { conversationId });
+  await settle();
+}
+
+const newSpace = async (body: Record<string, unknown> = {}) =>
+  (await api("POST", `${B}/spaces`, { token: owner.token, body: { name: "Space", ...body } })).body.id as string;
+const patchSpace = (id: string, body: Record<string, unknown>) => api("PATCH", `${B}/spaces/${id}`, { token: owner.token, body });
+const setRole = (spaceId: string, u: TestUser, role: string) =>
+  api("PATCH", `${B}/spaces/${spaceId}/members/${u.id}/role`, { token: owner.token, body: { role } });
+const openChat = (u: TestUser, spaceId: string) => api("GET", `${B}/spaces/${spaceId}/conversation`, { token: u.token });
+const C = (id: string) => `${B}/chat/conversations/${id}`;
+const get = (u: TestUser, path: string) => api("GET", path, { token: u.token });
+const send = (u: TestUser, id: string, content = "hi", extra = {}) => api("POST", `${C(id)}/messages`, { token: u.token, body: { content, ...extra } });
+const read = (u: TestUser, id: string, body?: unknown) => api("POST", `${C(id)}/read`, { token: u.token, ...(body ? { body } : {}) });
+const inboxRow = async (u: TestUser, id: string) => (await get(u, `${B}/chat/conversations?limit=100`)).body.conversations.find((x: any) => x.id === id);
+const badge = async (u: TestUser) => (await get(u, `${B}/chat/conversations/unread-count`)).body;
+const outcome = (r: { status: number; body: any }) => (r.status === 201 ? 201 : [r.status, r.body.code]);
+const REFUSED = [403, "chat/posting-restricted"];
+
+async function spaceMember(spaceId: string, role?: string): Promise<TestUser> {
+  const u = await createUser(projectId);
+  await api("POST", `${B}/spaces/${spaceId}/join`, { token: u.token });
+  if (role) await setRole(spaceId, u, role);
+  await openChat(u, spaceId);
+  return u;
+}
+async function group(...members: TestUser[]) {
+  return (await api("POST", `${B}/chat/conversations`, { token: owner.token, body: { type: "group", name: "G", memberIds: members.map((m) => m.id) } })).body.id as string;
+}
+
+beforeAll(async () => {
+  projectId = await createProject();
+  B = base(projectId);
+  owner = await createUser(projectId);
+  receiver = http.createServer((req, res) => {
+    let body = "";
+    req.on("data", (d) => { body += d; });
+    req.on("end", () => { hooks.push(body); res.end("{}"); });
+  });
+  await new Promise<void>((r) => receiver.listen(0, r));
+  await getDb().update(projects).set({
+    webhookUrl: `http://127.0.0.1:${(receiver.address() as AddressInfo).port}/`, webhookSecret: "s",
+    webhookEvents: ["message.created.complete", "space.updated.complete"],
+  }).where(eq(projects.id, projectId));
+  await new Promise<void>((resolve) => {
+    server = serve({ fetch: createApp().fetch, port: 0 }, (info) => { port = info.port; resolve(); });
+  });
+  io = attachRealtime(server as unknown as Parameters<typeof attachRealtime>[0]);
+});
+afterEach(() => { for (const s of open.splice(0)) s.close(); });
+afterAll(async () => {
+  io?.close();
+  if (server) await new Promise<void>((r) => server.close(() => r()));
+  if (receiver) await new Promise<void>((r) => receiver.close(() => r()));
+  if (projectId) await deleteProject(projectId);
+});
+
+describe("who may post in a space's chat", () => {
+  it("admins only: members are refused; the owner, admins and moderators are not", async () => {
+    const spaceId = await newSpace({ postingPermission: "admins" });
+    const [member, moderator, admin] = [await spaceMember(spaceId), await spaceMember(spaceId, "moderator"), await spaceMember(spaceId, "admin")];
+    const id = (await openChat(owner, spaceId)).body.id;
+    expect(outcome(await send(member, id))).toEqual(REFUSED);
+    for (const u of [moderator, admin, owner]) {
+      expect(outcome(await send(u, id))).toBe(201);
+      // The same answer the space gives for posts.
+      expect((await get(u, `${B}/spaces/${spaceId}/membership/me`)).body.permissions.canPost).toBe(true);
+    }
+    expect((await get(member, `${B}/spaces/${spaceId}/membership/me`)).body.permissions.canPost).toBe(false);
+    // A moderator may post, and is still not the chat's admin.
+    expect((await get(moderator, C(id))).body.currentMember.role).toBe("member");
+    await setRole(spaceId, moderator, "member");
+    expect(outcome(await send(moderator, id))).toEqual(REFUSED);
+  });
+
+  it("follows the space at once, in every response and in the open chat", async () => {
+    const spaceId = await newSpace();
+    const member = await spaceMember(spaceId);
+    const id = (await openChat(owner, spaceId)).body.id;
+    const sock = await connect(member);
+    await joinRoom(sock, id);
+    const seen = record(sock);
+    const shown = async () => {
+      const renamed = await api("PATCH", C(id), { token: owner.token, body: { name: "Chat" } });
+      const all = [(await openChat(member, spaceId)).body, (await get(member, C(id))).body, (await get(member, `${C(id)}/preview`)).body, await inboxRow(member, id), renamed.body];
+      return [...new Set(all.map((b) => b.postingPermission))];
+    };
+    expect(outcome(await send(member, id))).toBe(201);
+    expect(await shown()).toEqual(["members"]);
+
+    expect((await patchSpace(spaceId, { postingPermission: "admins" })).status).toBe(200);
+    expect(outcome(await send(member, id))).toEqual(REFUSED);
+    expect(await shown()).toEqual(["admins"]);
+
+    // "anyone" still means anyone in the space.
+    await patchSpace(spaceId, { postingPermission: "anyone" });
+    expect(outcome(await send(member, id))).toBe(201);
+    expect(await shown()).toEqual(["members"]);
+    expect(outcome(await send(await createUser(projectId), id))).toEqual([403, "chat/not-a-member"]);
+
+    await patchSpace(spaceId, { postingPermission: "members" }); // the same thing to a chat
+    await patchSpace(spaceId, { name: "Renamed" });
+    await settle();
+    expect(seen.filter((e) => e.event === "conversation:updated" && "postingPermission" in e.payload).map((e) => e.payload))
+      .toEqual([{ id, postingPermission: "admins" }, { id, postingPermission: "members" }]);
+  });
+
+  it("the rule stored on the conversation decides nothing for a space, and everything for a group", async () => {
+    const spaceId = await newSpace();
+    const member = await spaceMember(spaceId);
+    const id = (await openChat(member, spaceId)).body.id;
+    await getDb().update(conversations).set({ postingPermission: "admins" }).where(eq(conversations.id, id));
+    expect(outcome(await send(member, id))).toBe(201);
+
+    const g = await group(member);
+    await getDb().update(conversations).set({ postingPermission: "admins", spaceId }).where(eq(conversations.id, g)); // tied to an open space
+    expect(outcome(await send(member, g))).toEqual(REFUSED);
+    expect((await get(member, C(g))).body.postingPermission).toBe("admins");
+  });
+});
+
+describe("mute state is private", () => {
+  const MUTE = /muted(Until|Forever)|muted_(until|forever)/;
+
+  it("is on the caller's own row and in nothing anyone else receives", async () => {
+    const spaceId = await newSpace();
+    const [muter, other, late] = [await spaceMember(spaceId), await spaceMember(spaceId), await createUser(projectId)];
+    const id = (await openChat(owner, spaceId)).body.id;
+    const sockets = await Promise.all([owner, muter, other].map(connect));
+    for (const s of sockets) await joinRoom(s, id);
+    const inboxOnly = await connect(other);
+    const seen = [...sockets, inboxOnly].map(record);
+    hooks.length = 0;
+
+    expect((await api("POST", `${C(id)}/mute`, { token: muter.token, body: { duration: "8h" } })).body.currentMember.mutedUntil).toEqual(expect.any(String));
+    // Everything that makes an event, by and about the person who muted.
+    const said = (await send(muter, id, "one")).body;
+    await send(owner, id, "two", { quotedMessageId: said.id, parentMessageId: said.id });
+    await api("PATCH", `${C(id)}/messages/${said.id}`, { token: muter.token, body: { content: "edited" } });
+    await api("POST", `${C(id)}/messages/${said.id}/reactions`, { token: other.token, body: { emoji: "🔥" } });
+    await api("DELETE", `${C(id)}/messages/${said.id}`, { token: muter.token });
+    await api("PATCH", C(id), { token: owner.token, body: { name: "N" } });
+    await patchSpace(spaceId, { postingPermission: "admins" });
+    await read(muter, id);
+    await api("POST", `${B}/spaces/${spaceId}/join`, { token: late.token });
+    await openChat(late, spaceId);
+    await api("DELETE", `${C(id)}/leave`, { token: muter.token });
+    const back = await openChat(muter, spaceId); // member:joined for a row that still carries the mute
+    const readded = await api("POST", `${C(id)}/members`, { token: owner.token, body: { userId: muter.id } });
+    await group(muter, other); // conversation:created
+    await settle(500);
+
+    expect(back.body.currentMember.mutedUntil).toEqual(expect.any(String)); // it was there to leak
+    const names = new Set(seen.flat().map((e) => e.event));
+    for (const name of ["message:created", "message:updated", "message:deleted", "message:reaction", "thread:reply_count", "conversation:updated", "conversation:created", "member:joined", "member:left"]) {
+      expect(names).toContain(name);
+    }
+    expect(JSON.stringify(seen)).not.toMatch(MUTE);
+    expect(hooks.length).toBeGreaterThan(0);
+    expect(hooks.join()).not.toMatch(MUTE);
+
+    expect(JSON.stringify(readded.body)).not.toMatch(MUTE);
+    for (const viewer of [muter, other, owner]) {
+      const { data } = (await get(viewer, `${C(id)}/members`)).body;
+      expect(data.filter((m: any) => MUTE.test(JSON.stringify(m))).map((m: any) => m.userId)).toEqual([viewer.id]);
+    }
+    for (const viewer of [other, owner]) {
+      for (const body of [(await get(viewer, C(id))).body, (await get(viewer, `${C(id)}/preview`)).body, await inboxRow(viewer, id), (await openChat(viewer, spaceId)).body]) {
+        expect(body.currentMember).toMatchObject({ userId: viewer.id, mutedUntil: null, mutedForever: false });
+        const { currentMember: _own, ...rest } = body;
+        expect(JSON.stringify(rest)).not.toMatch(MUTE);
+      }
+    }
+    for (const body of [(await get(muter, C(id))).body, (await get(muter, `${C(id)}/preview`)).body, await inboxRow(muter, id)]) {
+      expect(body.currentMember.mutedUntil).toEqual(expect.any(String));
+    }
+  });
+
+  it("changing someone's role in a group does not answer their mute", async () => {
+    const bob = await createUser(projectId);
+    const g = await group(bob);
+    await api("POST", `${C(g)}/mute`, { token: bob.token, body: { duration: "forever" } });
+    const r = await api("PATCH", `${C(g)}/members/${bob.id}/role`, { token: owner.token, body: { role: "admin" } });
+    expect([r.status, r.body.role]).toEqual([200, "admin"]);
+    expect(JSON.stringify(r.body)).not.toMatch(MUTE);
+  });
+
+  it("is not readable over RLS either (migration 0071, safe to run again)", async () => {
+    const file = readFileSync(new URL("../../drizzle/0071_private_mute_state.sql", import.meta.url), "utf8");
+    for (const s of file.split("--> statement-breakpoint")) if (s.trim()) await getDb().execute(sql.raw(s));
+    const can = async (role: string, column: string) =>
+      ((await getDb().execute(sql`select has_column_privilege(${role}, 'conversation_members', ${column}, 'select') as ok`)) as any)[0].ok;
+    for (const role of ["anon", "authenticated"]) for (const c of ["muted_until", "muted_forever"]) expect([role, c, await can(role, c)]).toEqual([role, c, false]);
+    for (const c of ["user_id", "role", "is_active", "last_read_at"]) expect([c, await can("authenticated", c)]).toEqual([c, true]);
+  });
+});
+
+describe("marking a conversation read", () => {
+  const position = async (id: string, u: TestUser) => ((await getDb().execute(sql`
+    select last_read_at::text as at from conversation_members where conversation_id = ${id}::uuid and user_id = ${u.id}::uuid`)) as any)[0].at as string | null;
+  const createdAt = async (messageId: string) => ((await getDb().execute(sql`select created_at::text as at from chat_messages where id = ${messageId}::uuid`)) as any)[0].at as string;
+
+  it("reads up to the message and no further, and never backwards", async () => {
+    const bob = await createUser(projectId);
+    const g = await group(bob);
+    const ids: string[] = [];
+    for (const t of ["one", "two", "three"]) ids.push((await send(owner, g, t)).body.id);
+
+    expect((await read(bob, g, { messageId: ids[1] })).body).toEqual({ success: true });
+    expect(await position(g, bob)).toBe(await createdAt(ids[1]!)); // to the microsecond
+    expect((await inboxRow(bob, g)).unreadCount).toBe(1);
+    expect(await badge(bob)).toEqual({ totalUnread: 1, unreadConversationCount: 1 });
+
+    await read(bob, g, { messageId: ids[0] });
+    expect(await position(g, bob)).toBe(await createdAt(ids[1]!));
+
+    await read(bob, g); // an older client: everything
+    expect(await badge(bob)).toEqual({ totalUnread: 0, unreadConversationCount: 0 });
+    const everything = await position(g, bob);
+    await read(bob, g, { messageId: ids[2] });
+    expect(await position(g, bob)).toBe(everything);
+  });
+
+  it("refuses a message that is not in this conversation, and changes nothing", async () => {
+    const bob = await createUser(projectId);
+    const [g, elsewhere, notHis] = [await group(bob), await group(bob), await group()];
+    await send(owner, g);
+    const other = await createProject();
+    try {
+      const outsider = await createUser(other);
+      const foreign = (await api("POST", `${base(other)}/chat/conversations`, { token: outsider.token, body: { type: "group", name: "X" } })).body.id;
+      const inOtherProject = (await api("POST", `${base(other)}/chat/conversations/${foreign}/messages`, { token: outsider.token, body: { content: "x" } })).body.id;
+      for (const messageId of [(await send(owner, elsewhere)).body.id, (await send(owner, notHis)).body.id, inOtherProject, crypto.randomUUID()]) {
+        const r = await read(bob, g, { messageId });
+        expect([r.status, r.body.code]).toEqual([404, "chat/message-not-found"]);
+      }
+    } finally {
+      await deleteProject(other);
+    }
+    for (const messageId of ["nope", 7, null]) {
+      const r = await read(bob, g, { messageId });
+      expect([r.status, r.body.code, r.body.field]).toEqual([400, "chat/invalid-body", "messageId"]);
+    }
+    expect(await position(g, bob)).toBeNull();
+    expect((await read(await createUser(projectId), g)).body.code).toBe("chat/not-a-member");
+  });
+});
+
+describe("the inbox preview", () => {
+  it("counts the members with access, and only other people's visible messages as unread", async () => {
+    const spaceId = await newSpace();
+    const [ann, ben] = [await spaceMember(spaceId), await spaceMember(spaceId)];
+    const id = (await openChat(owner, spaceId)).body.id;
+    await send(ann, id, "my own");
+    await send(ben, id, "counts");
+    const deleted = (await send(ben, id, "deleted")).body.id;
+    const removed = (await send(ben, id, "removed")).body.id;
+    await getDb().update(chatMessages).set({ userDeletedAt: new Date() }).where(eq(chatMessages.id, deleted));
+    await getDb().update(chatMessages).set({ moderationStatus: "removed" }).where(eq(chatMessages.id, removed));
+
+    for (const p of [(await get(ann, `${C(id)}/preview`)).body, await inboxRow(ann, id)]) expect(p).toMatchObject({ unreadCount: 1, memberCount: 3 });
+    expect(await badge(ann)).toEqual({ totalUnread: 1, unreadConversationCount: 1 });
+
+    // A row that outlived the space membership is not a member.
+    await getDb().delete(spaceMembers).where(and(eq(spaceMembers.spaceId, spaceId), eq(spaceMembers.userId, ben.id)));
+    expect((await get(ann, `${C(id)}/preview`)).body.memberCount).toBe(2);
+  });
+
+  it("a new conversation's event carries the count", async () => {
+    const bob = await createUser(projectId);
+    const seen = record(await connect(bob));
+    await group(bob, await createUser(projectId));
+    await settle();
+    expect(seen.map((e) => [e.event, e.payload.memberCount])).toEqual([["conversation:created", 3]]);
+  });
+});
+
+describe("a conversation that is gone", () => {
+  type Ending = (ids: { id: string; spaceId: string }) => Promise<{ status: number }>;
+  const ENDINGS: [string, Ending][] = [
+    ["deleting the chat", ({ id }) => api("DELETE", C(id), { token: owner.token })],
+    ["deleting the space", ({ spaceId }) => api("DELETE", `${B}/spaces/${spaceId}`, { token: owner.token })],
+  ];
+
+  it.each(ENDINGS)("%s tells everyone who had access once, and nobody else", async (_label, end) => {
+    const spaceId = await newSpace();
+    const [member, left, banned, outlived] = [await spaceMember(spaceId), await spaceMember(spaceId), await spaceMember(spaceId), await spaceMember(spaceId)];
+    const never = await createUser(projectId);
+    const id = (await openChat(owner, spaceId)).body.id;
+    await send(owner, id, "secret words");
+    await api("DELETE", `${B}/spaces/${spaceId}/leave`, { token: left.token });
+    await api("PATCH", `${B}/spaces/${spaceId}/members/${banned.id}/ban`, { token: owner.token });
+    await getDb().delete(spaceMembers).where(and(eq(spaceMembers.spaceId, spaceId), eq(spaceMembers.userId, outlived.id)));
+
+    const inRoom = await connect(member);
+    await joinRoom(inRoom, id);
+    const told = [inRoom, await connect(member), await connect(owner)].map(record); // the last two never opened it
+    const notTold = (await Promise.all([left, banned, outlived, never].map(connect))).map(record);
+
+    expect((await end({ id, spaceId })).status).toBe(200);
+    await settle();
+    for (const events of told) expect(events).toEqual([{ event: "conversation:deleted", payload: { conversationId: id } }]);
+    for (const events of notTold) expect(events).toEqual([]);
+    expect(await io.in(`conversation:${id}`).fetchSockets()).toHaveLength(0);
+  });
+
+  it("a refused delete tells nobody", async () => {
+    const spaceId = await newSpace();
+    const [member, moderator] = [await spaceMember(spaceId), await spaceMember(spaceId, "moderator")];
+    const id = (await openChat(owner, spaceId)).body.id;
+    const seen = record(await connect(owner));
+    for (const u of [member, moderator]) {
+      expect((await api("DELETE", C(id), { token: u.token })).status).toBe(403);
+      expect((await api("DELETE", `${B}/spaces/${spaceId}`, { token: u.token })).status).toBe(403);
+    }
+    await settle();
+    expect(seen).toEqual([]);
+    expect(outcome(await send(member, id))).toBe(201);
+  });
+
+  it("deleting a space whose chat was never opened works", async () => {
+    const spaceId = await newSpace();
+    expect((await api("DELETE", `${B}/spaces/${spaceId}`, { token: owner.token })).status).toBe(200);
+    expect((await getDb().select().from(spaces).where(eq(spaces.id, spaceId)))[0]!.deletedAt).not.toBeNull();
+  });
+});
+
+it("a project admin who is a plain member may post where admins only may, as with posts", async () => {
+  const spaceId = await newSpace({ postingPermission: "admins" });
+  const member = await spaceMember(spaceId);
+  const id = (await openChat(member, spaceId)).body.id;
+  expect(outcome(await send({ id: member.id, token: await signToken(member.id, "visitor", true) }, id))).toBe(201);
+  // But never without being in the chat.
+  const outside = await createUser(projectId);
+  expect(outcome(await send({ id: outside.id, token: await signToken(outside.id, "visitor", true) }, id))).toEqual([403, "chat/not-a-member"]);
+  expect(await getDb().select().from(conversationMembers).where(eq(conversationMembers.userId, outside.id))).toEqual([]);
+});

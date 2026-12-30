@@ -295,9 +295,14 @@ describe("a database failure while access is ending", () => {
     await joinRoom(sock, convo);
     const db = getDb();
     const real = db.transaction.bind(db);
-    // Every read inside the transaction comes after the membership write.
+    // The first read after the write fails. Every ending has one.
+    let wrote = false;
     vi.spyOn(db, "transaction").mockImplementationOnce(((fn: any) => real((tx) =>
-      fn(new Proxy(tx, { get: (t, p) => (p === "select" ? boom : Reflect.get(t, p, t)) })))) as any);
+      fn(new Proxy(tx, { get: (t, p) => {
+        if (p === "select" && wrote) return boom;
+        if (p === "insert" || p === "update" || p === "delete") wrote = true;
+        return Reflect.get(t, p, t);
+      } })))) as any);
 
     expect((await api(method, path, { token })).status).toBe(500);
     expect((await send(member, convo, "still in")).status).toBe(201); // nothing was committed

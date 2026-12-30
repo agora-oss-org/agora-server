@@ -2,20 +2,18 @@
 import { and, eq, isNull } from "drizzle-orm";
 import { getDb, type Db } from "../db/index.js";
 import { conversations, conversationMembers, profiles, spaces, spaceMembers } from "../db/schema/index.js";
-import { closeConversationRoom, emitMemberLeft, emitToConversation, evictFromConversation } from "../realtime/socket.js";
-import type { ConversationMemberRow } from "./conversation-access.js";
+import { closeConversationRoom, emitConversationDeleted, emitMemberLeft, emitToConversation, evictFromConversation } from "../realtime/socket.js";
+import { conversationRecipientIds, type ConversationMemberRow } from "./conversation-access.js";
 import { shapeConversationMember, shapeUser } from "./shape.js";
 
 export type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
 
-/** Tell the room someone joined; returns the shaped member (with `user`) for the caller's own reply.
- *  Mute state is private to its owner, so the broadcast leaves it out. */
+/** Tell the room someone joined; returns the shaped member (with `user`) for the caller's own reply. */
 export async function announceMemberJoined(row: ConversationMemberRow) {
   const [p] = await getDb().select().from(profiles).where(eq(profiles.id, row.userId)).limit(1);
-  const shaped = shapeConversationMember(row, p ? shapeUser(p) : null);
-  const { mutedUntil: _until, mutedForever: _forever, ...member } = shaped;
+  const member = shapeConversationMember(row, p ? shapeUser(p) : null);
   emitToConversation(row.conversationId, "member:joined", { conversationId: row.conversationId, member });
-  return shaped;
+  return member;
 }
 
 /** The live half of ending access. Synchronous on purpose: callers run it straight after their write, with
@@ -77,12 +75,30 @@ export async function endSpaceMembership<T>(projectId: string, spaceId: string, 
   return result;
 }
 
-/** Soft-delete a space and empty its chat's live room: nobody has access to it any more. One transaction,
- *  because a retry after a half-done delete is a 404 and would never reach the room. */
+/** The live half of a conversation ending for everyone: the room and each person who had access are told
+ *  once, by id only, and the room is emptied. Synchronous for the same reason as announceMemberLeft. */
+function announceConversationDeleted(projectId: string, conversationId: string, recipientIds: string[]): void {
+  emitConversationDeleted(projectId, conversationId, recipientIds);
+  closeConversationRoom(conversationId);
+}
+
+/** Delete a conversation. Who had access is read first: afterwards there is nothing left to read. */
+export async function deleteConversation(projectId: string, conversationId: string): Promise<void> {
+  const recipientIds = await conversationRecipientIds(conversationId);
+  await getDb().delete(conversations).where(and(eq(conversations.projectId, projectId), eq(conversations.id, conversationId)));
+  announceConversationDeleted(projectId, conversationId, recipientIds);
+}
+
+/** Soft-delete a space and end its chat: nobody has access to it any more. One transaction, because a
+ *  retry after a half-done delete is a 404 and would never reach the room. */
 export async function deleteSpaceAndCloseChat(projectId: string, spaceId: string): Promise<void> {
-  const conversationId = await getDb().transaction(async (tx) => {
+  const { conversationId, recipientIds } = await getDb().transaction(async (tx) => {
+    // Before the write: a deleted space gives nobody access.
+    const existing = await spaceConversationId(tx, projectId, spaceId);
+    const recipientIds = existing ? await conversationRecipientIds(existing, tx) : [];
     await tx.update(spaces).set({ deletedAt: new Date() }).where(and(eq(spaces.projectId, projectId), eq(spaces.id, spaceId)));
-    return spaceConversationId(tx, projectId, spaceId);
+    // Again after it: someone may have opened the chat for the first time in between.
+    return { conversationId: await spaceConversationId(tx, projectId, spaceId), recipientIds };
   });
-  if (conversationId) closeConversationRoom(conversationId);
+  if (conversationId) announceConversationDeleted(projectId, conversationId, recipientIds);
 }

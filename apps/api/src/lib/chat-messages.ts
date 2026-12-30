@@ -3,9 +3,9 @@
 //
 // A message id from a request is only ever resolved INSIDE the conversation the caller was let into
 // (findMessage, toggleMessageReaction). Membership of one conversation must say nothing about another.
-import { and, asc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, sql, type SQL } from "drizzle-orm";
 import { getDb } from "../db/index.js";
-import { chatMessages, chatMessageReactions } from "../db/schema/index.js";
+import { chatMessages, chatMessageReactions, conversationMembers } from "../db/schema/index.js";
 import { Errors } from "../http/errors.js";
 import { excludeRemovedSql, shouldHide, type RemovedPolicy } from "./moderation-visibility.js";
 import { loadMessageFiles, loadUsers, shapeChatMessage } from "./shape.js";
@@ -32,6 +32,33 @@ export async function findMessage(projectId: string, conversationId: string, mes
   if (!UUID_RE.test(messageId)) return null;
   const [row] = await getDb().select().from(chatMessages).where(inConversation(projectId, conversationId, messageId)).limit(1);
   return row ?? null;
+}
+
+/** WHERE condition for an unread message, the one behind both the inbox and the total badge: someone
+ *  else's, not deleted, not removed, newer than the member's read position. The query MUST join
+ *  `conversation_members`. Compared in SQL, because a JS date drops the microseconds and the last message
+ *  read would count as unread again. */
+export const isUnread = (): SQL => and(
+  isNull(chatMessages.userDeletedAt),
+  excludeRemovedSql({ privileged: false }, chatMessages),
+  sql`${chatMessages.userId} is distinct from ${conversationMembers.userId}`,
+  sql`(${conversationMembers.lastReadAt} is null or ${chatMessages.createdAt} > ${conversationMembers.lastReadAt})`,
+)!;
+
+/** Move the person's read position to this message, or to now without one. It never moves back: an older
+ *  message marked late (a second device) must not make read messages unread. False when the message is
+ *  not in this conversation. */
+export async function markRead(projectId: string, conversationId: string, userId: string, messageId?: string): Promise<boolean> {
+  if (messageId !== undefined && !(await findMessage(projectId, conversationId, messageId))) return false;
+  const upTo = messageId === undefined ? sql`now()`
+    : sql`(select ${chatMessages.createdAt} from ${chatMessages} where ${inConversation(projectId, conversationId, messageId)})`;
+  await getDb().update(conversationMembers).set({ lastReadAt: sql`greatest(${conversationMembers.lastReadAt}, ${upTo})` })
+    .where(and(
+      eq(conversationMembers.projectId, projectId),
+      eq(conversationMembers.conversationId, conversationId),
+      eq(conversationMembers.userId, userId),
+    ));
+  return true;
 }
 
 /** Emojis the user has reacted with, grouped per message. */

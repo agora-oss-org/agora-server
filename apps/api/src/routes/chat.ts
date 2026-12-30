@@ -1,7 +1,7 @@
 // /v7/:projectId/chat/*  — conversations, members, messages.
 // REST writes fan out durable socket.io events (realtime/socket.ts) after the DB commit.
 import { Hono } from "hono";
-import { and, eq, desc, asc, count, inArray, gt, isNull, ne, sql } from "drizzle-orm";
+import { and, eq, desc, asc, count, countDistinct, inArray, isNull, ne, sql } from "drizzle-orm";
 import type { z } from "zod";
 import { muteConversationSchema, sendMessageFieldsSchema, safeGif } from "@agora-server/contract";
 import type { Variables } from "../http/context.js";
@@ -9,11 +9,11 @@ import { Errors } from "../http/errors.js";
 import { requireAuth } from "../middleware/auth.js";
 import { getDb } from "../db/index.js";
 import {
-  conversations, conversationMembers, chatMessages, profiles,
+  conversations, conversationMembers, chatMessages, profiles, spaces,
 } from "../db/schema/index.js";
 import { shapeConversation, shapeConversationMember, shapeUser, loadMessageFiles, shapeConversationPreview, pickOtherMembers } from "../lib/shape.js";
 import {
-  findMessage, forEveryone, hydrateMessages, messageCursors, toggleMessageReaction,
+  findMessage, forEveryone, hydrateMessages, isUnread, markRead, messageCursors, toggleMessageReaction,
   type MessageViewer, type ShapedMessage,
 } from "../lib/chat-messages.js";
 import { storeUpload } from "../lib/images.js";
@@ -23,7 +23,7 @@ import { muteDurationToState } from "../lib/mute.js";
 import {
   parseBody, createConversationSchema, directConversationSchema, updateConversationSchema,
   sendMessageSchema, editMessageSchema, messageReactionSchema, reportMessageSchema,
-  addConversationMemberSchema, convMemberRoleSchema,
+  addConversationMemberSchema, convMemberRoleSchema, markConversationReadSchema,
 } from "../lib/validation.js";
 import { emitToConversation, emitToUser, emitMessageCreated } from "../realtime/socket.js";
 import { removedPolicy, excludeRemovedSql, shouldHide, type RemovedPolicy } from "../lib/moderation-visibility.js";
@@ -35,19 +35,33 @@ import { dispatchChatMessagePush } from "../lib/push/index.js";
 import { spaceRepGate } from "../middleware/space-rep.js";
 import { enrichSpaceReputation } from "../lib/space-reputation-enrich.js";
 import { activeSpaceRole, respondWithSpaceConversation } from "../lib/space-conversation.js";
-import { conversationRecipientIds, countConversationMembers, effectiveRole, findConversationAccess, hasConversationAccess } from "../lib/conversation-access.js";
+import {
+  conversationRecipientIds, countConversationMembers, effectiveRole, findConversationAccess, hasConversationAccess, withPostingRule,
+  type ConversationRow,
+} from "../lib/conversation-access.js";
+import { spacePostingRefusal } from "../lib/space-access.js";
 import { fileMessageReport } from "../lib/reports.js";
-import { announceMemberJoined, endConversationAccess } from "../lib/conversation-membership.js";
+import { announceMemberJoined, deleteConversation, endConversationAccess } from "../lib/conversation-membership.js";
 
-type ConversationRow = typeof conversations.$inferSelect;
 type MemberRow = typeof conversationMembers.$inferSelect;
 type MessageRow = typeof chatMessages.$inferSelect;
 
 async function getConversation(c: any): Promise<ConversationRow> {
-  const [row] = await getDb().select().from(conversations)
+  const [row] = await getDb().select({ convo: conversations, spaceRule: spaces.postingPermission }).from(conversations)
+    .leftJoin(spaces, eq(spaces.id, conversations.spaceId))
     .where(and(eq(conversations.projectId, c.var.projectId), eq(conversations.id, c.req.param("id")))).limit(1);
   if (!row) throw Errors.notFound("chat/conversation-not-found", "Conversation not found");
-  return row;
+  return withPostingRule(row.convo, row.spaceRule);
+}
+
+/** Who may post. In a space's chat it is the space's own rule, the one its posts follow and the SDK shows
+ *  as `memberPermissions.canPost`, so moderators may post where admins only may. Anywhere else it is
+ *  the conversation's. Being in the conversation is checked before this (requireMember). */
+async function assertCanPost(c: any, convo: ConversationRow, member: MemberRow): Promise<void> {
+  const refused = convo.type === "space"
+    ? !convo.spaceId || (await spacePostingRefusal(c, convo.spaceId)) !== null
+    : convo.postingPermission === "admins" && member.role !== "admin";
+  if (refused) throw Errors.forbidden("chat/posting-restricted", "Only admins can post in this conversation");
 }
 
 // The gate on every /conversations/:id route. For a space's conversation it also requires being in the
@@ -88,10 +102,12 @@ async function loadLastMessages(c: any, conversationIds: string[]): Promise<Map<
 }
 
 // Build the inbox ConversationPreview for one (conversation, viewing member): latest message,
-// unread count vs the member's lastReadAt, and ≤5 other active members (empty for space chats).
+// unread count, member count, and ≤5 other active members (empty for space chats).
 async function buildConversationPreview(convo: ConversationRow, member: MemberRow, lastMessage: ShapedMessage | null) {
   const [{ u } = { u: 0 }] = await getDb().select({ u: count() }).from(chatMessages)
-    .where(and(eq(chatMessages.conversationId, convo.id), member.lastReadAt ? gt(chatMessages.createdAt, member.lastReadAt) : sql`true`));
+    .innerJoin(conversationMembers, eq(conversationMembers.conversationId, chatMessages.conversationId))
+    .where(and(eq(chatMessages.conversationId, convo.id), eq(conversationMembers.id, member.id), isUnread()));
+  const memberCount = await countConversationMembers(convo.id);
   let otherMembers: ReturnType<typeof pickOtherMembers> = [];
   if (convo.type !== "space") {
     const rows = await getDb().select({ p: profiles }).from(conversationMembers)
@@ -108,7 +124,8 @@ async function buildConversationPreview(convo: ConversationRow, member: MemberRo
     unreadCount: u,
     lastMessage,
     otherMembers,
-    currentMember: shapeConversationMember(member),
+    memberCount,
+    currentMember: shapeConversationMember(member, undefined, member.userId),
   });
 }
 
@@ -131,6 +148,7 @@ async function emitConversationCreated(c: any, convo: ConversationRow, memberIds
         unreadCount: 0,
         lastMessage: null,
         otherMembers: pickOtherMembers(others),
+        memberCount: memberIds.length,
       });
       emitToUser(c.var.projectId, recipientId, "conversation:created", preview);
     }
@@ -162,9 +180,10 @@ export const chatRoutes = new Hono<{ Variables: Variables }>()
     if (types && types.length) conds.push(inArray(conversations.type, types as any));
     if (boundary) conds.push(sql`COALESCE(${conversations.lastMessageAt}, ${conversations.createdAt}) < ${boundary}::timestamptz`);
 
-    const rows = await getDb().select({ convo: conversations, member: conversationMembers, role: effectiveRole() })
+    const rows = await getDb().select({ convo: conversations, member: conversationMembers, role: effectiveRole(), spaceRule: spaces.postingPermission })
       .from(conversationMembers)
       .innerJoin(conversations, eq(conversations.id, conversationMembers.conversationId))
+      .leftJoin(spaces, eq(spaces.id, conversations.spaceId))
       .where(and(...conds))
       .orderBy(sql`COALESCE(${conversations.lastMessageAt}, ${conversations.createdAt}) DESC`)
       .limit(limit + 1);
@@ -172,7 +191,7 @@ export const chatRoutes = new Hono<{ Variables: Variables }>()
     const hasMore = rows.length > limit;
     const page = rows.slice(0, limit);
     const last = await loadLastMessages(c, page.map((r) => r.convo.id));
-    const data = await Promise.all(page.map(({ convo, member, role }) => buildConversationPreview(convo, { ...member, role }, last.get(convo.id) ?? null)));
+    const data = await Promise.all(page.map(({ convo, member, role, spaceRule }) => buildConversationPreview(withPostingRule(convo, spaceRule), { ...member, role }, last.get(convo.id) ?? null)));
     return c.json(await enrichSpaceReputation(c, { conversations: data, hasMore }));
   })
   .post("/conversations", requireAuth, async (c) => {
@@ -220,20 +239,12 @@ export const chatRoutes = new Hono<{ Variables: Variables }>()
   // (the SDK's chat-context fetches this on load; otherwise "unread-count" is captured as an :id → 500).
   .get("/conversations/unread-count", requireAuth, async (c) => {
     const me = c.var.auth!.userId;
-    const rows = (await getDb().execute(sql`
-      select count(*)::int as total_unread,
-             count(distinct m.conversation_id)::int as unread_conversation_count
-      from conversation_members
-      join conversations on conversations.id = conversation_members.conversation_id
-      join chat_messages m on m.conversation_id = conversation_members.conversation_id
-      where conversation_members.project_id = ${c.var.projectId} and conversation_members.user_id = ${me}
-        and ${hasConversationAccess()}
-        and m.user_deleted_at is null
-        and (m.user_id is null or m.user_id <> ${me})
-        and (conversation_members.last_read_at is null or m.created_at > conversation_members.last_read_at)
-    `)) as unknown as { total_unread: number; unread_conversation_count: number }[];
-    const r = rows[0] ?? { total_unread: 0, unread_conversation_count: 0 };
-    return c.json({ totalUnread: r.total_unread, unreadConversationCount: r.unread_conversation_count });
+    const [r] = await getDb().select({ totalUnread: count(), unreadConversationCount: countDistinct(chatMessages.conversationId) })
+      .from(conversationMembers)
+      .innerJoin(conversations, eq(conversations.id, conversationMembers.conversationId))
+      .innerJoin(chatMessages, eq(chatMessages.conversationId, conversationMembers.conversationId))
+      .where(and(eq(conversationMembers.projectId, c.var.projectId), eq(conversationMembers.userId, me), hasConversationAccess(), isUnread()));
+    return c.json(r ?? { totalUnread: 0, unreadConversationCount: 0 });
   })
   .get("/conversations/:id/preview", requireAuth, async (c) => {
     const convo = await getConversation(c);
@@ -245,7 +256,7 @@ export const chatRoutes = new Hono<{ Variables: Variables }>()
     const convo = await getConversation(c);
     const member = await requireMember(c, convo.id);
     const mc = await countConversationMembers(convo.id);
-    return c.json(await enrichSpaceReputation(c, shapeConversation(convo, { memberCount: mc, currentMember: shapeConversationMember(member) })));
+    return c.json(await enrichSpaceReputation(c, shapeConversation(convo, { memberCount: mc, currentMember: shapeConversationMember(member, undefined, member.userId) })));
   })
   .patch("/conversations/:id", requireAuth, async (c) => {
     const convo = await getConversation(c);
@@ -257,7 +268,7 @@ export const chatRoutes = new Hono<{ Variables: Variables }>()
       ...(body.description !== undefined ? { description: body.description } : {}),
     }).where(eq(conversations.id, convo.id)).returning();
     emitToConversation(convo.id, "conversation:updated", { id: convo.id, name: row!.name, description: row!.description } as any);
-    return c.json(shapeConversation(row!));
+    return c.json(shapeConversation({ ...row!, postingPermission: convo.postingPermission }));
   })
   .delete("/conversations/:id", requireAuth, async (c) => {
     const convo = await getConversation(c);
@@ -265,8 +276,7 @@ export const chatRoutes = new Hono<{ Variables: Variables }>()
     // Having opened a space's chat first is not ownership of it: there, only the space's admins delete.
     const isCreator = convo.type !== "space" && convo.createdById === c.var.auth!.userId;
     if (member.role !== "admin" && !isCreator) throw Errors.forbidden("chat/not-admin", "Admin only");
-    await getDb().delete(conversations).where(eq(conversations.id, convo.id));
-    emitToConversation(convo.id, "conversation:deleted", { conversationId: convo.id });
+    await deleteConversation(c.var.projectId, convo.id);
     return c.json({ success: true });
   })
   .delete("/conversations/:id/leave", requireAuth, async (c) => {
@@ -278,8 +288,10 @@ export const chatRoutes = new Hono<{ Variables: Variables }>()
   .post("/conversations/:id/read", requireAuth, async (c) => {
     const convo = await getConversation(c);
     await requireMember(c, convo.id);
-    await getDb().update(conversationMembers).set({ lastReadAt: new Date() })
-      .where(and(eq(conversationMembers.conversationId, convo.id), eq(conversationMembers.userId, c.var.auth!.userId)));
+    const { messageId } = parseBody(markConversationReadSchema, await c.req.json().catch(() => ({})), "chat");
+    if (!(await markRead(c.var.projectId, convo.id, c.var.auth!.userId, messageId))) {
+      throw Errors.notFound("chat/message-not-found", "Message not found");
+    }
     return c.json({ success: true });
   })
   .post("/conversations/:id/mute", requireAuth, async (c) => {
@@ -295,8 +307,7 @@ export const chatRoutes = new Hono<{ Variables: Variables }>()
         eq(conversationMembers.userId, c.var.auth!.userId),
       ))
       .returning();
-    // Self-serialized: only the caller's own row, carrying the mute fields. Never another member's.
-    return c.json(await enrichSpaceReputation(c, { currentMember: shapeConversationMember({ ...row!, role: member.role }) }));
+    return c.json(await enrichSpaceReputation(c, { currentMember: shapeConversationMember({ ...row!, role: member.role }, undefined, member.userId) }));
   })
   // ── members ────────────────────────────────────────────────────────────────
   .get("/conversations/:id/members", requireAuth, async (c) => {
@@ -307,7 +318,7 @@ export const chatRoutes = new Hono<{ Variables: Variables }>()
       .innerJoin(conversations, eq(conversations.id, conversationMembers.conversationId))
       .where(and(eq(conversationMembers.conversationId, convo.id), hasConversationAccess()))
       .orderBy(asc(conversationMembers.createdAt));
-    return c.json(await enrichSpaceReputation(c, { data: rows.map((r) => shapeConversationMember({ ...r.m, role: r.role }, shapeUser(r.p))) }));
+    return c.json(await enrichSpaceReputation(c, { data: rows.map((r) => shapeConversationMember({ ...r.m, role: r.role }, shapeUser(r.p), c.var.auth!.userId)) }));
   })
   .post("/conversations/:id/members", requireAuth, async (c) => {
     const convo = await getConversation(c);
@@ -346,7 +357,7 @@ export const chatRoutes = new Hono<{ Variables: Variables }>()
     const [row] = await getDb().update(conversationMembers).set({ role })
       .where(and(eq(conversationMembers.conversationId, convo.id), eq(conversationMembers.userId, c.req.param("memberId")))).returning();
     if (!row) throw Errors.notFound("chat/member-not-found", "Member not found");
-    return c.json(await enrichSpaceReputation(c, shapeConversationMember(row)));
+    return c.json(await enrichSpaceReputation(c, shapeConversationMember(row, undefined, c.var.auth!.userId)));
   })
   // ── messages ───────────────────────────────────────────────────────────────
   .get("/conversations/:id/messages", requireAuth, async (c) => {
@@ -390,9 +401,7 @@ export const chatRoutes = new Hono<{ Variables: Variables }>()
   .post("/conversations/:id/messages", requireAuth, async (c) => {
     const convo = await getConversation(c);
     const member = await requireMember(c, convo.id);
-    if (convo.postingPermission === "admins" && member.role !== "admin") {
-      throw Errors.forbidden("chat/posting-restricted", "Only admins can post in this conversation");
-    }
+    await assertCanPost(c, convo, member);
     // The SDK's useSendMessage sends multipart/form-data when files are attached, JSON otherwise.
     let body: z.infer<typeof sendMessageFieldsSchema>;
     let attachedFiles: File[] = [];

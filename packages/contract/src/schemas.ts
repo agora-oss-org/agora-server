@@ -496,6 +496,9 @@ export const updateConversationSchema = z
   })
   .refine((v) => Object.keys(v).length > 0, { message: "No updatable fields provided" });
 
+// The SDK sends the newest message it has loaded. No id means "everything up to now" (older clients).
+export const markConversationReadSchema = z.object({ messageId: z.string().uuid().optional() });
+
 const messageBody = {
   content: z.string().max(10000).optional(),
   gif: gifSchema.nullish(),

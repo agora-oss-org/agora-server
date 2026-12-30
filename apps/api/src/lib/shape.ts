@@ -557,19 +557,23 @@ export function shapeConversationPreview(
     unreadCount: number;
     lastMessage: Record<string, unknown> | null;
     otherMembers: Array<{ id: string; name: string | null; username: string | null; avatar: string | null }>;
+    memberCount: number;
     currentMember?: unknown;
   },
 ) {
   const base = shapeConversation(row, {
     unreadCount: opts.unreadCount,
     lastMessage: opts.lastMessage ? previewMessage(opts.lastMessage) : null,
+    memberCount: opts.memberCount,
     ...(opts.currentMember !== undefined ? { currentMember: opts.currentMember } : {}),
   });
   base.otherMembers = opts.otherMembers;
   return base;
 }
 
-export function shapeConversationMember(row: ConversationMemberRow, user?: User | null) {
+/** Mute state is private to the member: it is included only when `viewerId` is the row's own user. Pass no
+ *  viewer for anything more than one person receives. */
+export function shapeConversationMember(row: ConversationMemberRow, user?: User | null, viewerId?: string) {
   const m: Record<string, unknown> = {
     id: row.id,
     projectId: row.projectId,
@@ -577,13 +581,15 @@ export function shapeConversationMember(row: ConversationMemberRow, user?: User 
     userId: row.userId,
     role: row.role ?? null,
     lastReadAt: iso(row.lastReadAt),
-    mutedUntil: iso(row.mutedUntil),
-    mutedForever: row.mutedForever ?? false,
     isActive: row.isActive,
     leftAt: iso(row.leftAt),
     createdAt: iso(row.createdAt)!,
     updatedAt: iso(row.updatedAt)!,
   };
+  if (viewerId !== undefined && viewerId === row.userId) {
+    m.mutedUntil = iso(row.mutedUntil);
+    m.mutedForever = row.mutedForever ?? false;
+  }
   if (user !== undefined) m.user = user;
   return m;
 }

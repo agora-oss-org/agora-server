@@ -8,6 +8,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **Who may post in a space's chat is the space's posting rule**, read when someone posts. The chat kept a copy
+  from the day it was opened, so switching a space to or from admins-only did nothing to its chat, and a
+  moderator, who may post in an admins-only space, was refused in its chat. `postingPermission` on the
+  conversation now always shows the space's rule, and open chats get `conversation:updated` when it changes.
+- **`POST /chat/conversations/:id/read` honours `messageId`**, which the SDK sends: it reads up to that message
+  instead of to now, so a message that arrived but was not loaded stays unread. It never moves backwards,
+  and a message of another conversation is `404 chat/message-not-found`. Without an id it still reads everything.
+- **The inbox's `unreadCount` no longer counts your own or deleted messages**, and neither it nor
+  `/chat/conversations/unread-count` counts moderator-removed ones, so the rows and the badge agree.
 - **`GET /reports/moderated` is the SDK's list.** It ignored the filters `useFetchModeratedReports` sends and
   returned resolved reports only, so a moderator's app never saw an open one. It now honours `spaceId`,
   `targetType`, `status` and `sortBy`, returns open and handled reports, and groups them by target
@@ -33,6 +42,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   never resolves, and a non-UUID is `404 spaces/member-not-found` instead of a `500`.
 
 ### Added
+- **`memberCount` on conversation previews** (the inbox, `/preview`, `conversation:created`). The SDK replaces
+  the open conversation with the preview when a message arrives, so a chat lost its member count.
+- **`conversation:deleted` reaches everyone who had access**, not only those with the chat open, and is sent
+  when a space with a chat is deleted. Until now the chat stayed in the inbox until a refresh.
 - **Reporting a chat message through `POST /reports`** (`targetType: "message"`), which the SDK's
   `useCreateReport` sends and the server refused. The report carries the space of the space's chat it came
   from, so its moderators get it. Reporting the same message again returns the open report.
@@ -64,6 +77,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `404 spaces/member-not-found`. Idempotent. Returns `{ message, membership: { id, status } }`.
 
 ### Security
+- **Other people no longer see that you muted a conversation.** `mutedUntil` / `mutedForever` were on every row
+  of `GET /chat/conversations/:id/members`, so any member could see who had muted it. They are now only on your
+  own row. Migration `0071` closes the same read over RLS. **Client impact:** both fields are absent, not
+  null, on other members.
 - **A chat message can be reported only by someone who can see it.** The conversation route stored whatever
   message id it was given, so a member of any conversation could report another's messages.
 - **Nobody sees a report about their own chat message.** A space moderator or project admin whose message was

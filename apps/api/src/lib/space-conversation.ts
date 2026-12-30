@@ -5,8 +5,8 @@
 //
 // One persistent group chat is bound to a space (a community channel). The caller must be the space
 // owner or an ACTIVE space member; on fetch they're auto-joined to the conversation so EVERY space
-// member can read/post (not just whoever created it first). Posting is gated by the conversation's
-// postingPermission, seeded from the space (admins-only spaces ⇒ admins-only chat).
+// member can read/post (not just whoever created it first). Who may post is the space's own posting rule,
+// read when someone posts (lib/space-access.ts); the conversation's `postingPermission` shows that rule.
 import type { Context } from "hono";
 import { and, eq, isNull } from "drizzle-orm";
 import type { Variables } from "../http/context.js";
@@ -16,8 +16,9 @@ import { conversations, conversationMembers, spaces, spaceMembers } from "../db/
 import { shapeConversation, shapeConversationMember } from "./shape.js";
 import { assertSpaceVisible } from "./space-visibility.js";
 import { enrichSpaceReputation } from "./space-reputation-enrich.js";
-import { countConversationMembers } from "./conversation-access.js";
+import { chatPostingPermission, countConversationMembers, withPostingRule } from "./conversation-access.js";
 import { announceMemberJoined } from "./conversation-membership.js";
+import { emitToConversation } from "../realtime/socket.js";
 import { logger } from "./logger.js";
 
 type Ctx = Context<{ Variables: Variables }>;
@@ -44,6 +45,20 @@ async function findSpaceConversation(space: SpaceRow): Promise<ConversationRow |
   return row;
 }
 
+/** Tell the open chat that the space's posting rule changed, so composers follow without a reload. The rule
+ *  itself is already in force. Never throws: the space is saved, and a reload shows the same thing. */
+export async function announcePostingRule(before: SpaceRow, after: SpaceRow): Promise<void> {
+  const postingPermission = chatPostingPermission(after.postingPermission);
+  if (postingPermission === chatPostingPermission(before.postingPermission)) return;
+  try {
+    const convo = await findSpaceConversation(after);
+    if (convo) emitToConversation(convo.id, "conversation:updated", { id: convo.id, postingPermission });
+  } catch (err) {
+    logger.error("chat: announcing a space's posting rule failed");
+    logger.debug({ err, spaceId: after.id }, "chat: announcing a space's posting rule failed");
+  }
+}
+
 /** Two people can open the chat first at once: `conversations_space_unique` lets one insert through,
  *  and the other waits for it, inserts nothing, and reads the winner's row. That row can be gone again
  *  if the winning conversation was deleted in between, so the whole step gets one retry (the SDK's
@@ -55,7 +70,7 @@ export async function getOrCreateSpaceConversation(space: SpaceRow, userId: stri
 
     const [inserted] = await getDb().insert(conversations).values({
       projectId: space.projectId, type: "space", spaceId: space.id, createdById: userId,
-      postingPermission: space.postingPermission === "admins" ? "admins" : "members",
+      postingPermission: chatPostingPermission(space.postingPermission), // the initial value; reads use the space's
     }).onConflictDoNothing().returning();
     if (inserted) {
       logger.debug({ projectId: space.projectId, conversationId: inserted.id, spaceId: space.id, userId }, "chat: space conversation created");
@@ -110,6 +125,6 @@ export async function respondWithSpaceConversation(c: Ctx, spaceId: string) {
   const me = await joinSpaceConversation(projectId, convo.id, uid, spaceRole === "admin" ? "admin" : "member");
   const memberCount = await countConversationMembers(convo.id);
 
-  const body = shapeConversation(convo, { currentMember: shapeConversationMember(me), memberCount });
+  const body = shapeConversation(withPostingRule(convo, space.postingPermission), { currentMember: shapeConversationMember(me, undefined, uid), memberCount });
   return c.json(await enrichSpaceReputation(c, body), created ? 201 : 200);
 }

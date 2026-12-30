@@ -39,10 +39,13 @@ describe("conversation mute (integration)", () => {
     expect(res.body.currentMember.mutedUntil).toBeNull();
   });
 
-  it("only the caller's row is affected — the other member's mute state is untouched", async () => {
+  it("only the caller's row is affected — the other member's mute state is untouched, and alice's is not shown to them", async () => {
     await api("POST", `${B}/chat/conversations/${conversationId}/mute`, { token: alice.token, body: { duration: "forever" } });
     const members = await api("GET", `${B}/chat/conversations/${conversationId}/members`, { token: bob.token });
     const bobRow = members.body.data.find((m: any) => m.userId === bob.id);
+    const aliceRow = members.body.data.find((m: any) => m.userId === alice.id);
+    expect(aliceRow).not.toHaveProperty("mutedForever");
+    expect(aliceRow).not.toHaveProperty("mutedUntil");
     expect(bobRow.mutedForever).toBe(false);
     expect(bobRow.mutedUntil).toBeNull();
   });

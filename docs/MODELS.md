@@ -80,7 +80,8 @@ memberCount?, currentMember?, avatarFile?`
 A space has at most **one** `type: "space"` conversation (unique index, migration `0067`). A duplicate
 from before that index has `spaceId: null` and `metadata.duplicateSpaceConversation`
 (`{ spaceId, keptConversationId }`).
-ConversationPreview adds: `unreadCount, lastMessage?` (its `content`, and that of its `quotedMessage` / `parentMessage`, truncated to ≤100 codepoints; those two carry no `files`),
+In a `space` conversation `postingPermission` is the space's rule at that moment (`admins`, else `members`), not a stored copy.
+ConversationPreview always has `memberCount` and adds: `unreadCount, lastMessage?` (its `content`, and that of its `quotedMessage` / `parentMessage`, truncated to ≤100 codepoints; those two carry no `files`),
 `otherMembers[]` (≤5 active non-self members as `{id, name, username, avatar}`; **empty for `space`
 conversations**). Returned by `GET /chat/conversations` (list), `GET /chat/conversations/:id/preview`,
 and the `conversation:created` socket event (zero-state: `unreadCount: 0`, `lastMessage: null`).
@@ -90,14 +91,12 @@ from the `conversation:created` payload (client refills on the next list fetch).
 
 ## ConversationMember
 `id, projectId, conversationId, userId, role(admin|member|null), lastReadAt?, mutedUntil?,
-mutedForever(bool), isActive, leftAt?, createdAt, updatedAt, user?`
+mutedForever?(bool), isActive, leftAt?, createdAt, updatedAt, user?`
 In a `space` conversation `role` follows the person's role in the space (owner or admin → `admin`, everyone
 else → `member`), and only people in the space are listed or counted.
-`mutedUntil`/`mutedForever` (migration `0061`) are viewer-only self state — set via
-`POST /chat/conversations/:id/mute`, never another member's. A per-conversation push-suppression
-helper (`isConversationMutedForUser`) exists in `lib/push/index.ts` but is currently **unreachable**:
-no chat `message` push-dispatch call site is wired up yet, so muting a conversation today only
-persists the state — it does not yet suppress any push (there is no message-push path to suppress).
+`mutedUntil`/`mutedForever` (migration `0061`) are private to the member: present only on the viewer's **own**
+row (`currentMember`, and their row in the member list), absent from everyone else's and from every event.
+Set via `POST /chat/conversations/:id/mute`; a muted conversation sends that person no message push.
 
 ## ChatMessage
 `id, localId?, projectId, conversationId, userId?, content?, gif?, mentions[], files?[], metadata(jsonb),

@@ -23,7 +23,7 @@ import { enrichSpaceReputation } from "../lib/space-reputation-enrich.js";
 import { resolveMemberListStatuses } from "../lib/space-member-list.js";
 import { MEMBER_TRANSITIONS, memberTransitionError, type BanActor, type MemberAction } from "../lib/space-member-transitions.js";
 import { discoverableSpacesSql, assertSpaceVisible, assertSpaceVisibleById, spaceVisibleToViewer } from "../lib/space-visibility.js";
-import { respondWithSpaceConversation } from "../lib/space-conversation.js";
+import { announcePostingRule, respondWithSpaceConversation } from "../lib/space-conversation.js";
 import { assertMayBan, writeBan } from "../lib/space-bans.js";
 import { handleChatReport } from "../lib/reports.js";
 import { deleteSpaceAndCloseChat, endSpaceMembership } from "../lib/conversation-membership.js";
@@ -323,6 +323,7 @@ export const spaceRoutes = new Hono<{ Variables: Variables }>()
     }
 
     const [row] = await getDb().update(spaces).set(patch).where(eq(spaces.id, space.id)).returning();
+    await announcePostingRule(space, row!);
     const shaped = shapeSpace(row!);
     logger.info({ projectId: c.var.projectId, spaceId: space.id, userId: c.var.auth!.userId, fields: Object.keys(patch) }, "space: updated");
     webhooks.broadcast(c.var.projectId, "space.updated.complete", shaped);

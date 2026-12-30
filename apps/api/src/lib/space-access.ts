@@ -94,26 +94,27 @@ export async function assertCanReadComment(c: Ctx, commentId: string): Promise<v
   await assertCanReadEntity(c, row.entityId);
 }
 
+export type PostingRefusal = "no-such-space" | "not-a-member" | "admins-only";
+
 /**
- * Assert the caller may POST content into `spaceId`, per the space's `postingPermission`:
+ * Why the caller may not POST into `spaceId`, or null when they may, per the space's `postingPermission`:
  *   - "anyone"   → any authenticated caller
  *   - "members"  → active members (any role) + owner
  *   - "admins"   → owner / admin / moderator only
- * No-ops for space-less content (project-level) and operators. Throws 403 otherwise. This is the
- * write-side counterpart to {@link assertCanReadSpace} (a separate gate from read access).
+ * Operators and project admins always may. The one rule for posts and for the space's chat; each caller
+ * turns the refusal into its own error.
  */
-export async function assertCanPostInSpace(c: Ctx, spaceId: string | null | undefined): Promise<void> {
-  if (!spaceId) return;
-  if (c.var.auth && isProjectAdmin(c.var.auth)) return;
+export async function spacePostingRefusal(c: Ctx, spaceId: string): Promise<PostingRefusal | null> {
+  if (c.var.auth && isProjectAdmin(c.var.auth)) return null;
   const [space] = await getDb()
     .select({ userId: spaces.userId, postingPermission: spaces.postingPermission })
     .from(spaces)
     .where(and(eq(spaces.projectId, c.var.projectId), eq(spaces.id, spaceId), isNull(spaces.deletedAt)))
     .limit(1);
-  if (!space) return; // unknown/deleted space — let the insert's FK / downstream handle it
-  if (space.postingPermission === "anyone") return;
+  if (!space) return "no-such-space";
+  if (space.postingPermission === "anyone") return null;
   const uid = c.var.auth?.userId;
-  if (uid && space.userId === uid) return; // owner ⇒ admin
+  if (uid && space.userId === uid) return null; // owner ⇒ admin
   const [m] = uid
     ? await getDb()
         .select({ role: spaceMembers.role })
@@ -128,10 +129,21 @@ export async function assertCanPostInSpace(c: Ctx, spaceId: string | null | unde
         )
         .limit(1)
     : [];
-  if (!m) throw Errors.forbidden("spaces/not-a-member", "You must be a member of this space to post");
-  if (space.postingPermission === "admins" && m.role !== "admin" && m.role !== "moderator") {
-    throw Errors.forbidden("spaces/posting-restricted", "Only admins can post in this space");
-  }
+  if (!m) return "not-a-member";
+  return space.postingPermission === "admins" && m.role !== "admin" && m.role !== "moderator" ? "admins-only" : null;
+}
+
+/**
+ * Assert the caller may POST content into `spaceId` ({@link spacePostingRefusal}). No-ops for space-less
+ * content (project-level). Throws 403 otherwise. This is the write-side counterpart to
+ * {@link assertCanReadSpace} (a separate gate from read access).
+ */
+export async function assertCanPostInSpace(c: Ctx, spaceId: string | null | undefined): Promise<void> {
+  if (!spaceId) return;
+  const refusal = await spacePostingRefusal(c, spaceId);
+  // unknown/deleted space — let the insert's FK / downstream handle it
+  if (refusal === "not-a-member") throw Errors.forbidden("spaces/not-a-member", "You must be a member of this space to post");
+  if (refusal === "admins-only") throw Errors.forbidden("spaces/posting-restricted", "Only admins can post in this space");
 }
 
 /**

@@ -14,10 +14,23 @@
 //
 // This file must not import realtime/socket.ts, which imports it.
 import { and, count, eq, sql, type SQL } from "drizzle-orm";
-import { getDb } from "../db/index.js";
-import { conversations, conversationMembers } from "../db/schema/index.js";
+import { getDb, type Db } from "../db/index.js";
+import { conversations, conversationMembers, spaces } from "../db/schema/index.js";
 
+export type ConversationRow = typeof conversations.$inferSelect;
 export type ConversationMemberRow = typeof conversationMembers.$inferSelect;
+type SpacePostingPermission = (typeof spaces.$inferSelect)["postingPermission"];
+type Reader = Pick<Db, "select">; // the request's handle, or a transaction
+
+/** The space's posting rule in a chat's terms. "anyone" is "members": only people in the space get in. */
+export const chatPostingPermission = (space: SpacePostingPermission): "members" | "admins" => (space === "admins" ? "admins" : "members");
+
+/** The conversation with the posting rule in force. A space's chat follows its space, so the column on
+ *  its own row, written when the chat was created, is never the answer. `spaceRule` comes from the space
+ *  row (left join it on `conversations.space_id`). Pure. */
+export function withPostingRule(convo: ConversationRow, spaceRule: SpacePostingPermission | null): ConversationRow {
+  return convo.type === "space" && spaceRule ? { ...convo, postingPermission: chatPostingPermission(spaceRule) } : convo;
+}
 
 /** The member row's user is in the conversation's space, optionally as an admin (owner counts). */
 const inSpace = (adminOnly: boolean): SQL => sql`exists (
@@ -54,9 +67,10 @@ export async function findConversationAccess(projectId: string, conversationId: 
   return row ? { ...row.m, role: row.role } : null;
 }
 
-/** Everyone who has access now: the recipients of a message's live event and push. */
-export async function conversationRecipientIds(conversationId: string): Promise<string[]> {
-  const rows = await getDb().select({ userId: conversationMembers.userId }).from(conversationMembers)
+/** Everyone who has access now: the recipients of a message's live event and push, and of the news that
+ *  the conversation is gone (read them before it goes). */
+export async function conversationRecipientIds(conversationId: string, db: Reader = getDb()): Promise<string[]> {
+  const rows = await db.select({ userId: conversationMembers.userId }).from(conversationMembers)
     .innerJoin(conversations, eq(conversations.id, conversationMembers.conversationId))
     .where(and(eq(conversationMembers.conversationId, conversationId), hasConversationAccess()));
   return rows.map((r) => r.userId);
