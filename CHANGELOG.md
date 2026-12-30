@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **secure-chat would not start with `REDIS_URL` set** (0.25.0). It exited at boot with `suspension index hydrate
+  failed at boot — refusing to start`, every time, so an orchestrator restarted it in a loop. The Redis client is
+  built on first use with the offline queue off, and the boot hydrate of the suspension index was that first use: its
+  command went out before the connection was open and was rejected (`Stream isn't writeable`). Rebuilding the index
+  (boot hydrate and the reconcile cron, in both apps) now waits up to 5 s for the connection first, and still fails if
+  Redis does not answer in that time. The API was affected only in passing: it logs the same failure and carries on
+  until the next reconcile.
+
 ## [0.25.0] - 2026-12-30
 
 ### Upgrading: standard chat

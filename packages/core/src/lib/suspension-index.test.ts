@@ -17,7 +17,26 @@ function makeMulti() {
   return chain;
 }
 
+// A minimal emitter for the one event the index waits on. `status` mirrors ioredis: "connecting"
+// until the socket is up, then "ready".
+const readyListeners = new Set<() => void>();
+function emitReady() {
+  fakeRedis.status = "ready";
+  for (const fn of [...readyListeners]) fn();
+}
+
 const fakeRedis = {
+  status: "ready" as string,
+  once: vi.fn((event: string, fn: () => void) => {
+    if (event !== "ready") return;
+    const wrapped = () => { readyListeners.delete(wrapped); fn(); };
+    (fn as { wrapped?: () => void }).wrapped = wrapped;
+    readyListeners.add(wrapped);
+  }),
+  off: vi.fn((event: string, fn: () => void) => {
+    const wrapped = (fn as { wrapped?: () => void }).wrapped;
+    if (event === "ready" && wrapped) readyListeners.delete(wrapped);
+  }),
   sismember: vi.fn(),
   sadd: vi.fn(async () => 1),
   srem: vi.fn(async () => 1),
@@ -39,6 +58,9 @@ const { ApiError } = await import("../http/errors.js");
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.useRealTimers();
+  fakeRedis.status = "ready";
+  readyListeners.clear();
 });
 
 describe("suspension index", () => {
@@ -88,5 +110,42 @@ describe("suspension index", () => {
     await rebuildSuspendedSet([]);
     expect(fakeRedis.del).toHaveBeenCalledWith("suspended:profiles");
     expect(fakeRedis.multi).not.toHaveBeenCalled();
+  });
+
+  // The client is built lazily with enableOfflineQueue:false, so a command sent before the socket is
+  // up is rejected ("Stream isn't writeable"). The boot hydrate is the FIRST use of the client in
+  // secure-chat, where a failed hydrate means refuse to start — it crash-looped on every boot.
+  it("rebuild WAITS for a still-connecting client before sending anything", async () => {
+    fakeRedis.status = "connecting";
+    const done = rebuildSuspendedSet([]);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(fakeRedis.del).not.toHaveBeenCalled();
+    emitReady();
+    await done;
+    expect(fakeRedis.del).toHaveBeenCalledWith("suspended:profiles");
+  });
+
+  it("rebuild with members also waits for the connection", async () => {
+    fakeRedis.status = "connecting";
+    const done = rebuildSuspendedSet(["a"]);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(fakeRedis.multi).not.toHaveBeenCalled();
+    emitReady();
+    await done;
+    expect(fakeRedis.multi).toHaveBeenCalledOnce();
+  });
+
+  it("rebuild REJECTS (never hangs, never sends) when the client does not become ready in time", async () => {
+    vi.useFakeTimers();
+    fakeRedis.status = "connecting";
+    const done = rebuildSuspendedSet([]).catch((e) => e);
+    await vi.advanceTimersByTimeAsync(10_000);
+    const err = await done;
+    expect(err).toBeInstanceOf(Error);
+    expect(String(err.message)).toMatch(/not ready/);
+    expect(fakeRedis.del).not.toHaveBeenCalled();
+    expect(readyListeners.size).toBe(0);
   });
 });

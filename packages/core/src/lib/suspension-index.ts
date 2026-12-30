@@ -71,12 +71,39 @@ export async function removeSuspended(profileId: string): Promise<void> {
   }
 }
 
+/** How long a rebuild waits for a still-connecting client. Above the client's own connectTimeout
+ *  (2s, lib/redis.ts) so one slow connect is waited out, short enough that a down Redis still fails
+ *  the boot promptly. */
+const READY_TIMEOUT_MS = 5000;
+
+/** Resolve once the client can take a command. getRedis() builds the client lazily with
+ *  enableOfflineQueue:false, so a command issued before the socket is up is REJECTED ("Stream isn't
+ *  writeable"), not queued. The boot hydrate is the first thing to touch the client in secure-chat,
+ *  where a failed hydrate means refuse to start — without this wait it crash-looped on every boot
+ *  with REDIS_URL set. Rejects after `timeoutMs`, so a down Redis still fails closed instead of
+ *  hanging the boot. */
+async function redisReady(r: NonNullable<ReturnType<typeof getRedis>>, timeoutMs = READY_TIMEOUT_MS): Promise<void> {
+  if (r.status === "ready") return;
+  await new Promise<void>((resolve, reject) => {
+    const onReady = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      r.off("ready", onReady);
+      reject(new Error(`redis: not ready after ${timeoutMs}ms (status: ${r.status})`));
+    }, timeoutMs);
+    r.once("ready", onReady);
+  });
+}
+
 /** Atomically REPLACE the index with `ids` (temp key + RENAME), so a reconcile/hydrate never leaves a
  *  half-built set visible. Empty `ids` → DEL the key (an empty Redis SET is just a missing key). No-op
- *  when the index is disabled. */
+ *  when the index is disabled. Waits for a still-connecting client first (see redisReady). */
 export async function rebuildSuspendedSet(ids: string[]): Promise<void> {
   const r = getRedis();
   if (!r) return;
+  await redisReady(r);
   if (ids.length === 0) {
     await r.del(KEY);
     return;
