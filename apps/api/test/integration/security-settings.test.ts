@@ -44,7 +44,12 @@ describe("security detection settings", () => {
     const read = await get(tok[who]);
     expect(read.status).toBe(403);
     expect(read.body).not.toHaveProperty("rules");
-    expect((await patch(tok[who], { countExternalSignups: false })).status).toBe(403);
+    const write = await patch(tok[who], { countExternalSignups: false });
+    expect(write.status).toBe(403);
+    if (who === "readonlyOwner") {
+      expect(read.body.code).toBe("security/ledger-denied");
+      expect(write.body.code).toBe("security/ledger-denied");
+    }
     expect(await stored()).toEqual({});
   });
 
@@ -134,5 +139,68 @@ describe("security detection settings", () => {
     expect(res.status).toBe(200);
     expect(res.body.alert).toEqual({ format: "generic", configured: false, host: null, secretSet: false, tokenSet: false });
     expect((await stored()).alert).toEqual({});
+  });
+
+  it.each([
+    [{ secret: "a\u0000b" }, "alert.secret"],
+    [{ token: "a\u0000b" }, "alert.token"],
+    [{ url: "https://203.0.113.10/\u0000" }, "alert.url"],
+  ])("rejects control characters %j and stores nothing", async (alert, field) => {
+    const before = await stored();
+    const res = await patch(tok.owner, { alert: { url: "https://203.0.113.10/hook", secret: "fine", ...alert } });
+    expect(res.status).toBe(400);
+    expect(res.body).toMatchObject({ code: "security/invalid-config", field });
+    expect(await stored()).toEqual(before);
+  });
+
+  describe("changing the alert destination", () => {
+    const A = "https://203.0.113.10/hook";
+    const B_HOST = "https://203.0.113.20/hook";
+    const reset = async (format = "generic") => {
+      const res = await patch(tok.owner, { alert: { format, url: A, secret: "old-sec", token: "old-tok" } });
+      expect(res.status).toBe(200);
+    };
+
+    it("asks for a new secret when a generic URL moves to another host, then drops the old token", async () => {
+      await reset();
+      const refused = await patch(tok.owner, { alert: { url: B_HOST } });
+      expect(refused.status).toBe(400);
+      expect(refused.body).toMatchObject({ code: "security/invalid-config", field: "alert.secret" });
+      expect((await stored()).alert).toMatchObject({ url: A, secret: "old-sec" });
+      const ok = await patch(tok.owner, { alert: { url: B_HOST, secret: "new-sec" } });
+      expect(ok.status).toBe(200);
+      expect(ok.body.alert).toMatchObject({ secretSet: true, tokenSet: false });
+      expect((await stored()).alert).toEqual({ format: "generic", url: B_HOST, secret: "new-sec" });
+    });
+
+    it("drops the ntfy token on a host change and on a scheme downgrade", async () => {
+      for (const url of [B_HOST, "http://203.0.113.10/hook"]) {
+        await reset("ntfy");
+        const res = await patch(tok.owner, { alert: { url } });
+        expect(res.status).toBe(200);
+        expect(res.body.alert).toMatchObject({ secretSet: false, tokenSet: false });
+        expect((await stored()).alert).toEqual({ format: "ntfy", url });
+      }
+    });
+
+    it("cannot be bypassed by clearing the URL and setting it in a second request", async () => {
+      await reset("ntfy");
+      expect((await patch(tok.owner, { alert: { url: null } })).status).toBe(200);
+      const res = await patch(tok.owner, { alert: { url: B_HOST } });
+      expect(res.body.alert).toMatchObject({ secretSet: false, tokenSet: false });
+    });
+
+    it("keeps the credentials on a path change within the same origin", async () => {
+      await reset();
+      const res = await patch(tok.owner, { alert: { url: "https://203.0.113.10/other" } });
+      expect(res.status).toBe(200);
+      expect((await stored()).alert).toMatchObject({ secret: "old-sec", token: "old-tok" });
+    });
+
+    it("keeps the values supplied along with the new URL", async () => {
+      await reset("ntfy");
+      await patch(tok.owner, { alert: { url: B_HOST, secret: "new-sec", token: "new-tok" } });
+      expect((await stored()).alert).toEqual({ format: "ntfy", url: B_HOST, secret: "new-sec", token: "new-tok" });
+    });
   });
 });

@@ -98,8 +98,20 @@ export function parseSecurityConfigPatch(raw: unknown): SecurityConfigPatch {
   throw invalid(issue.message, path.join(".") || undefined);
 }
 
+function originOf(url: unknown): string | null {
+  if (typeof url !== "string") return null;
+  try {
+    const { origin } = new URL(url);
+    return origin === "null" ? null : origin;
+  } catch { return null; }
+}
+
 /** Apply a validated PATCH to the stored jsonb. Objects merge, arrays replace, a null alert
- *  credential is removed. Returns a new object. */
+ *  credential is removed. Returns a new object.
+ *
+ *  The stored secret and token belong to the destination they were entered for: a patch that sets a
+ *  URL of another origin (scheme, host or port), or sets one where none is stored, drops whichever of
+ *  the two it does not supply itself. */
 export function mergeSecurityConfig(stored: unknown, patch: SecurityConfigPatch): Obj {
   const { rules, alert, ...top } = patch;
   const next: Obj = { ...asObj(stored), ...top };
@@ -109,7 +121,15 @@ export function mergeSecurityConfig(stored: unknown, patch: SecurityConfigPatch)
     next.rules = merged;
   }
   if (alert) {
-    const merged: Obj = { ...asObj(next.alert), ...alert };
+    const current = asObj(next.alert);
+    const merged: Obj = { ...current, ...alert };
+    if (typeof alert.url === "string") {
+      const from = originOf(current.url);
+      if (from === null || from !== originOf(alert.url)) {
+        if (alert.secret === undefined) delete merged.secret;
+        if (alert.token === undefined) delete merged.token;
+      }
+    }
     for (const [key, value] of Object.entries(merged)) if (value === null) delete merged[key];
     next.alert = merged;
   }
@@ -168,6 +188,29 @@ export function securityConfigView(effective: ResolvedSecurityConfig): SecurityC
       tokenSet: alert.token !== null,
     },
   };
+}
+
+/** The driver's error code, from the error or anything it wraps. */
+function driverCode(err: unknown): string | undefined {
+  for (let cur = err; cur != null; cur = (cur as { cause?: unknown }).cause) {
+    const { code } = cur as { code?: unknown };
+    if (typeof code === "string") return code;
+  }
+  return undefined;
+}
+
+/** Write the config. A failed query's error carries its parameters (here the alert URL, secret and
+ *  token), and the driver's own error can quote them too, so neither is logged or passed on: the
+ *  replacement keeps only the driver code, which is what `isDbConnectionError` reads. */
+export async function saveSecurityConfig(projectId: string, next: Record<string, unknown>): Promise<void> {
+  try {
+    await getDb().update(projects).set({ securityConfig: next }).where(eq(projects.id, projectId));
+  } catch (err) {
+    const code = driverCode(err);
+    logger.error("saving security detection config failed");
+    logger.debug({ code }, "saving security detection config failed");
+    throw Object.assign(new Error("saving security detection config failed"), { code });
+  }
 }
 
 const CONFIG_TTL_MS = 30_000;

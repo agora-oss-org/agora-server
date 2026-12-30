@@ -149,7 +149,8 @@ For client authors:
   yet. The API's role must own the new tables: if you migrate as another role, change their owner afterwards.
 - **`GET` / `PATCH /settings/security`**: per-project security-detection settings (each rule's switch, severity and
   thresholds, public mail domains, alert cooldown and alert target). Reading needs a ledger reader, saving a project
-  owner who is not settings-read-only. The alert URL, secret and token are never returned. Stored only for now:
+  owner who is not settings-read-only. The alert URL, secret and token are never returned, and pointing the URL at
+  another origin drops the stored secret and token. Stored only for now:
   nothing reads them to raise or send anything yet.
 - `SECURITY_ALERT_ALLOW_PRIVATE_TARGETS` (default `false`): will let security alert webhooks reach private
   addresses. Anything other than `true`, `false` or empty stops the server at boot.

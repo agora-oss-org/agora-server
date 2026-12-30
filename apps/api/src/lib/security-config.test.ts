@@ -1,12 +1,19 @@
-import { describe, expect, it, vi } from "vitest";
+import { inspect } from "node:util";
+import { DrizzleQueryError } from "drizzle-orm";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ALERT_FORMATS, SECURITY_CONFIG_LIMITS, SECURITY_RULES, securityConfigPatchSchema,
 } from "@agora-server/contract";
 import {
   BUILT_IN_PUBLIC_MAIL_DOMAINS, alertConfigured, assertAlertTargetAllowed, assertSecurityConfigConsistent,
   effectivePublicMailDomains, mergeSecurityConfig, parseSecurityConfigPatch, resolveSecurityConfig,
-  securityConfigView,
+  saveSecurityConfig, securityConfigView,
 } from "./security-config.js";
+import { isDbConnectionError } from "@agora/core/db/errors";
+import { logger } from "./logger.js";
+
+const update = vi.hoisted(() => vi.fn<() => Promise<void>>());
+vi.mock("../db/index.js", () => ({ getDb: () => ({ update: () => ({ set: () => ({ where: update }) }) }) }));
 
 const DEFAULT_RULES = {
   signup_flood_ip: { enabled: true, severity: "high", threshold: 5, windowMinutes: 60 },
@@ -99,6 +106,14 @@ describe("securityConfigPatchSchema", () => {
     [{ publicMailDomains: ["nope"] }, "publicMailDomains.0"],
     [{ publicMailDomains: Array.from({ length: 201 }, (_, i) => `d${i}.example.com`) }, "publicMailDomains"],
     [{ alert: { token: "has\r\nnewline" } }, "alert.token"],
+    [{ alert: { token: "a\u0000b" } }, "alert.token"],
+    [{ alert: { secret: "a\u0000b" } }, "alert.secret"],
+    [{ alert: { secret: "a\nb" } }, "alert.secret"],
+    [{ alert: { secret: "a\u0085b" } }, "alert.secret"],
+    [{ alert: { secret: "a\ud800b" } }, "alert.secret"],
+    [{ alert: { url: "https://h.example/\u0000" } }, "alert.url"],
+    [{ alert: { url: "https://h.example/a\tb" } }, "alert.url"],
+    [{ alert: { url: "https://h.example/\udc00" } }, "alert.url"],
   ])("rejects %j naming the field", (body, field) => {
     expect(securityConfigPatchSchema.safeParse(body).success).toBe(false);
     expect(() => parseSecurityConfigPatch(body)).toThrowError(
@@ -107,6 +122,10 @@ describe("securityConfigPatchSchema", () => {
 
   it.each([null, "x", [1]])("rejects a non-object body %j", (body) => {
     expect(() => parseSecurityConfigPatch(body)).toThrowError(expect.objectContaining({ code: "security/invalid-config" }));
+  });
+
+  it("accepts printable non-ASCII in a secret, including surrogate pairs", () => {
+    expect(parseSecurityConfigPatch({ alert: { secret: "clé secrète \u{1F511}" } }).alert?.secret).toBe("clé secrète \u{1F511}");
   });
 
   it("lower-cases and de-duplicates domains", () => {
@@ -133,6 +152,73 @@ describe("mergeSecurityConfig", () => {
       alert: { format: "ntfy", url: "https://ntfy.example/t" },
     });
     expect(stored.alert.token).toBe("tok"); // input untouched
+  });
+});
+
+describe("mergeSecurityConfig and a change of destination", () => {
+  const stored = (url?: string) => ({ alert: { format: "ntfy", ...(url ? { url } : {}), secret: "old-sec", token: "old-tok" } });
+  const alertAfter = (from: object, alert: object) => mergeSecurityConfig(from, { alert }).alert;
+
+  it.each([
+    ["another host", "https://b.example/t"],
+    ["another port", "https://a.example:8443/t"],
+    ["a scheme downgrade", "http://a.example/t"],
+    ["an unparsable URL", "not a url"],
+  ])("drops the stored secret and token for %s", (_what, url) => {
+    expect(alertAfter(stored("https://a.example/t"), { url })).toEqual({ format: "ntfy", url });
+  });
+
+  it("treats no stored URL as a new destination", () => {
+    expect(alertAfter(stored(), { url: "https://a.example/t" })).toEqual({ format: "ntfy", url: "https://a.example/t" });
+  });
+
+  it.each(["https://a.example/other?x=1", "https://A.EXAMPLE:443/t"])("keeps them for the same origin %s", (url) => {
+    expect(alertAfter(stored("https://a.example/t"), { url })).toMatchObject({ secret: "old-sec", token: "old-tok" });
+  });
+
+  it("keeps the credentials re-supplied with the new URL, and only those", () => {
+    expect(alertAfter(stored("https://a.example/t"), { url: "https://b.example/t", token: "new-tok" }))
+      .toEqual({ format: "ntfy", url: "https://b.example/t", token: "new-tok" });
+  });
+
+  it("leaves credentials alone when the patch does not set a URL", () => {
+    expect(alertAfter(stored("https://a.example/t"), { format: "slack" })).toMatchObject({ secret: "old-sec", token: "old-tok" });
+    expect(alertAfter(stored("https://a.example/t"), { url: null })).toMatchObject({ secret: "old-sec", token: "old-tok" });
+  });
+});
+
+describe("saveSecurityConfig", () => {
+  const next = { alert: { url: "https://h.example/URLCRED", secret: "SECRETVAL", token: "TOKENVAL" } };
+  const json = JSON.stringify(next);
+  const failure = (code: string) => new DrizzleQueryError(
+    'update "projects" set "security_config" = $1', [json],
+    Object.assign(new Error("driver said " + json), { code, where: "JSON data: " + json, parameters: [json] }),
+  );
+
+  beforeEach(() => {
+    update.mockReset();
+    vi.restoreAllMocks();
+  });
+
+  it("resolves when the update succeeds", async () => {
+    update.mockResolvedValue(undefined);
+    await expect(saveSecurityConfig("p", next)).resolves.toBeUndefined();
+  });
+
+  it("rethrows and logs nothing that carries the query, parameters or driver text", async () => {
+    update.mockRejectedValue(failure("22P05"));
+    const logs = [vi.spyOn(logger, "error"), vi.spyOn(logger, "debug")];
+    const err = await saveSecurityConfig("p", next).catch((e) => e);
+    expect(err).toBeInstanceOf(Error);
+    const seen = inspect([err, logs.map((l) => l.mock.calls)], { depth: 20, showHidden: true });
+    for (const s of ["URLCRED", "SECRETVAL", "TOKENVAL", "security_config"]) expect(seen).not.toContain(s);
+    expect(logs[0]!.mock.calls[0]![0]).toBe("saving security detection config failed");
+  });
+
+  it("keeps the driver code, so an unreachable database is still classed as one", async () => {
+    update.mockRejectedValue(failure("ECONNREFUSED"));
+    const err = await saveSecurityConfig("p", next).catch((e) => e);
+    expect(isDbConnectionError(err)).toBe(true);
   });
 });
 

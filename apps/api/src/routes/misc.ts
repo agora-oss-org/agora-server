@@ -25,7 +25,7 @@ import { invalidateSocialWeather } from "../lib/social-weather.js";
 import { requireLedgerReader } from "../lib/security-ledger-access.js";
 import {
   assertAlertTargetAllowed, assertSecurityConfigConsistent, getSecurityConfig, invalidateSecurityConfig,
-  mergeSecurityConfig, parseSecurityConfigPatch, resolveSecurityConfig, securityConfigView,
+  mergeSecurityConfig, parseSecurityConfigPatch, resolveSecurityConfig, saveSecurityConfig, securityConfigView,
 } from "../lib/security-config.js";
 import { isProjectAdmin, requireProjectOwner, assertSettingsWritable } from "../lib/project-roles.js";
 
@@ -300,7 +300,7 @@ export const miscRoutes = new Hono<{ Variables: Variables }>()
     const effective = resolveSecurityConfig(next);
     assertSecurityConfigConsistent(effective);
     if (body.alert?.url) await assertAlertTargetAllowed(body.alert.url);
-    await getDb().update(projects).set({ securityConfig: next }).where(eq(projects.id, c.var.projectId));
+    await saveSecurityConfig(c.var.projectId, next);
     invalidateSecurityConfig(c.var.projectId);
     return c.json(securityConfigView(effective));
   })

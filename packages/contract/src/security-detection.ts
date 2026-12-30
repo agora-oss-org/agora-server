@@ -92,6 +92,12 @@ const rulePatchSchema = (key: SecurityRuleKey) =>
     ),
   }).strict();
 
+// Postgres jsonb refuses NUL and unpaired surrogates, and no credential or URL has any use for the
+// other control characters: refuse them here rather than fail at the write.
+const UNSTORABLE = /[\p{Cc}\p{Cs}]/u;
+const storableText = (max: number) =>
+  z.string().min(1).max(max).refine((v) => !UNSTORABLE.test(v), "Control characters are not allowed");
+
 /** PATCH /settings/security: a deep partial of the stored shape, unknown keys refused at every level.
  *  `null` on an alert credential clears it. */
 export const securityConfigPatchSchema = z.object({
@@ -106,8 +112,8 @@ export const securityConfigPatchSchema = z.object({
   alertCooldownMinutes: z.number().int().optional(),
   alert: z.object({
     format: z.enum(ALERT_FORMATS).optional(),
-    url: z.string().min(1).max(2048).nullable().optional(),
-    secret: z.string().min(1).max(512).nullable().optional(),
+    url: storableText(2048).nullable().optional(),
+    secret: storableText(512).nullable().optional(),
     // Sent in an Authorization header: visible ASCII only.
     token: z.string().max(512).regex(/^[\x21-\x7e]+$/, "Token must be visible ASCII").nullable().optional(),
   }).strict().optional(),
