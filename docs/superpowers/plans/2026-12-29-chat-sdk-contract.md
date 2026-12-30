@@ -124,3 +124,94 @@ the public chat; secure chat is not touched.
   with the SDK; `CHANGELOG.md` complete; the audit's unfixed items (16, 17, 19, 22, 23, 25, 26, and
   the two the server cannot resolve) listed in a "Not fixed here" section of the audit file.
 - `pnpm -r typecheck`, `pnpm test`, the full chat, spaces and reports integration files.
+
+## Tasks 8 to 10: decided by Jenova, 2026-12-30
+
+Her answers to the audit's "Needs the owner's decision" list: (1) deleting a whole chat is a soft
+delete; (2) an edit keeps no history: the original is what the report stored at report time, which
+is already built; (3) a deleted message's files move to a new address; (4) fix secure chat's
+missing project check; (5) a report's snapshot is kept as long as the report.
+
+For these tasks the integration database is `chatfix_merged`, not `postgres` (which ran the old
+migration numbers):
+`TMPDIR="$HOME/.cache/agora-tmp" TEST_DATABASE_URL="postgresql://postgres:chatfix-local-only@127.0.0.1:55433/chatfix_merged" pnpm --filter @agora/api exec vitest run -c vitest.integration.config.ts <files>`.
+New migrations start at `0075`, with a journal `when` later than `0074`'s and not in the future
+(`src/migration-journal.test.ts` checks).
+
+## Task 8: deleting a whole conversation is a soft delete
+
+- `DELETE` on a standard chat conversation no longer deletes the row. It sets `deleted_at` on the
+  conversation (new column, migration `0075`); every message, reaction, member row, file and
+  report stays as stored. Who may delete does not change.
+- A deleted conversation is open to nobody, on every path, exactly as a conversation that does not
+  exist: the one access rule (`findConversationAccess`) and its SQL twin (`space_chat_open_to`, RLS
+  policies on conversations, members, messages, reactions), the inbox and unread summary, previews,
+  search and `match_content`, embeddings, push, socket room joins and live events. Answers are the
+  same ones a missing conversation gives today (no new error code that tells a deleted chat from a
+  missing one). The room is emptied and `conversation:deleted` is announced as today.
+- A new conversation can replace it: `conversations_space_unique` and the direct-chat lookup count
+  only rows with `deleted_at` null, so a space's Chat opens a fresh conversation and a direct chat
+  between the same two people starts a new one. The deleted one never comes back; no route
+  restores it.
+- Review of its words works as for a deleted message: a moderator handling a report on one of its
+  messages still sees the report's snapshot; a report filed before the deletion stays in the
+  space's list. Nobody can file a new report on a message of a deleted conversation.
+- Account deletion and space deletion keep doing what they do today.
+- Also close the audit follow-up "A send can still announce its words when the whole conversation
+  was deleted meanwhile": no broadcast, no push and no embedding for a send whose conversation
+  turns out deleted.
+- `deleteConversation` in `lib/conversation-membership.ts` is the one place; one transaction.
+- Kept for as long as other messages are kept (Jenova, 2026-12-29): no retention job.
+- Docs in the same commit: `docs/PRIVACY-POSTURE.md` (deleting a chat hides it and does not erase
+  it), `SECURITY.md` if it states the old rule, MANIFEST, MODELS, CHANGELOG, and the audit's
+  status section.
+- Integration tests: after the delete every member, the creator and a space admin get the
+  not-found answer on read, send, react, edit, mark-read, search and socket join; the rows still
+  hold the content; a direct SQL read as a member (RLS) returns nothing; the space opens a new
+  conversation with none of the old messages; an open report on an old message is still listed
+  and handled with its snapshot; a new report on an old message is refused; `migration-upgrade`
+  still passes.
+
+## Task 9: a deleted message's files move to a new address
+
+- The bucket is public-read, so a file's address is its only lock. When a standard chat message is
+  deleted by its author, removed by a moderator, or its conversation is deleted (Task 8), each of
+  its stored files (the original and every variant) moves to a new key that cannot be derived from
+  the old one or from anything a client was ever sent (at least 128 bits from `crypto`), the old
+  object is gone, and the `files` row points at the new key. The new address is never served by
+  any route or event.
+- `StorageProvider` gains a move (`lib/storage/provider.ts`, both the S3 and Supabase providers,
+  and the test fake): copy then remove, or the store's own move.
+- The row is the record of what has moved. A failure leaves the file where it was, logs an error
+  with a message only, and is picked up again: one function relocates every file of a deleted
+  message or conversation that has not moved yet, safe to run twice, called after the delete
+  commits and again from a place that runs without a request (name it in the docs). The delete
+  itself never fails or waits because storage is slow.
+- A conversation with many files is moved in bounded batches, not one unbounded burst.
+- Posts and comments are not touched.
+- Docs: PRIVACY-POSTURE (the file leaves its address; a CDN or a reader who already fetched it may
+  hold a copy), MANIFEST or MODELS where storage is described, CHANGELOG, the audit's status.
+- Tests: unit tests for the key (no part of the old key or ids in it) and for move on each
+  provider with a mocked client; integration: after a message delete the old key is removed from
+  the fake store and the row has the new one; nothing in the list, a quote, an event or the report
+  view carries either address; a failed move is retried by the second run and moves once; deleting
+  a conversation moves its messages' files.
+
+## Task 10: secure chat checks the token's project, and typing checks the room
+
+- Every secure-chat REST route and the secure socket's handshake refuse a token that was not
+  minted for the project the request names, the way `authWall` does for the API
+  (`apps/api/src/routes/index.ts`). Reuse that code; do not write a second rule. The socket takes
+  its project from the verified token's claim or refuses when the query disagrees.
+- `secure:typing:start` / `stop` are ignored unless the socket is a member of that conversation.
+- Negative tests for each: a valid token of project A against project B on a REST route (listing a
+  user's devices, claiming one-time keys, starting a conversation) and on the handshake; typing in
+  a conversation the socket is not in reaches nobody. Secure chat has unit tests only today: add
+  what its setup allows and say in the report what stays unrun.
+- No change to what secure chat stores or encrypts.
+- Docs: SECURITY.md if it describes secure chat's auth, CHANGELOG under Security, the audit's
+  status. Also add to CHANGELOG's upgrade notes for this release: stop the API while the
+  migrations run (migrating while the old API serves chat can deadlock; it fails safely and can be
+  rerun). And record decisions (2) and (5) above in PRIVACY-POSTURE: an edit overwrites; the words
+  as they were when reported are kept with the report, for as long as the report is kept, and
+  outlive the message and its author's account.
