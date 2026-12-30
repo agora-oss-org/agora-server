@@ -2,7 +2,7 @@
 // cascades, but no cascade can reach MinIO/Supabase Storage — so the delete handlers collect the files
 // rows FIRST (collectFileRows), hard-delete the parent row, then remove the objects asynchronously
 // (removeMediaAsync, best-effort). Soft mode never calls into this module: tombstoned content is
-// conceptually recoverable, so its media must survive.
+// conceptually recoverable, so its media must survive. Nor does deleting a chat message, soft in either mode.
 import { and, eq, inArray, or, sql } from "drizzle-orm";
 import { getDb } from "../db/index.js";
 import { comments, files } from "../db/schema/index.js";
@@ -19,7 +19,6 @@ export interface FileRowLike {
 export type FileAssoc =
   | { entityId: string } // the entity's own files + its comments' files (comments cascade with it)
   | { commentId: string } // the comment's files + its reply subtree's files (parent_id cascade)
-  | { chatMessageId: string }
   | { eventId: string };
 
 /**
@@ -80,12 +79,6 @@ export async function collectFileRows(projectId: string, assoc: FileAssoc): Prom
       .select()
       .from(files)
       .where(and(eq(files.projectId, projectId), inArray(files.commentId, ids)));
-  }
-  if ("chatMessageId" in assoc) {
-    return getDb()
-      .select()
-      .from(files)
-      .where(and(eq(files.projectId, projectId), eq(files.chatMessageId, assoc.chatMessageId)));
   }
   return getDb()
     .select()

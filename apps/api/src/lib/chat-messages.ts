@@ -5,7 +5,7 @@
 // (findMessage, toggleMessageReaction). Membership of one conversation must say nothing about another.
 import { and, asc, eq, inArray, isNull, sql, type SQL } from "drizzle-orm";
 import { getDb } from "../db/index.js";
-import { chatMessages, chatMessageReactions, conversationMembers } from "../db/schema/index.js";
+import { chatMessages, chatMessageReactions, contentEmbeddings, conversationMembers, pendingEmbeddings } from "../db/schema/index.js";
 import { Errors } from "../http/errors.js";
 import { excludeRemovedSql, shouldHide, type RemovedPolicy } from "./moderation-visibility.js";
 import { loadMessageFiles, loadUsers, shapeChatMessage } from "./shape.js";
@@ -32,6 +32,27 @@ export async function findMessage(projectId: string, conversationId: string, mes
   if (!UUID_RE.test(messageId)) return null;
   const [row] = await getDb().select().from(chatMessages).where(inConversation(projectId, conversationId, messageId)).limit(1);
   return row ?? null;
+}
+
+/**
+ * An author deletes their message. Always soft, whatever CONTENT_DELETE_MODE says: the row, its words and its
+ * files stay so a moderator can review them, and the shaper serves none of it (shapeChatMessage). What was
+ * derived from the words goes: the search embedding, and the text queued for one.
+ *
+ * Answers when it was deleted, or null when it already was, which changes nothing.
+ */
+export async function softDeleteMessage(projectId: string, messageId: string): Promise<Date | null> {
+  return getDb().transaction(async (tx) => {
+    // The database's clock, as `created_at` has it: a report compares the two (lib/reports.ts).
+    const [row] = await tx.update(chatMessages).set({ userDeletedAt: sql`now()` })
+      .where(and(eq(chatMessages.projectId, projectId), eq(chatMessages.id, messageId), isNull(chatMessages.userDeletedAt)))
+      .returning({ at: chatMessages.userDeletedAt });
+    if (!row) return null;
+    for (const t of [contentEmbeddings, pendingEmbeddings]) {
+      await tx.delete(t).where(and(eq(t.projectId, projectId), eq(t.sourceType, "message"), eq(t.sourceId, messageId)));
+    }
+    return row.at;
+  });
 }
 
 /** WHERE condition for an unread message, the one behind both the inbox and the total badge: someone
@@ -81,7 +102,7 @@ async function loadUserReactions(messageIds: string[], userId: string): Promise<
  * not show it to this viewer: removed by a moderator, gone, or (an id stored before ids were checked)
  * from another conversation.
  *
- * `review` keeps the content of the rows themselves when their author has deleted them. It is for the
+ * `review` keeps the content and files of the rows themselves when their author has deleted them. It is for the
  * report view alone (lib/reports.ts) and never reaches a quote or parent, which nobody reported.
  */
 export async function hydrateMessages(
@@ -157,8 +178,8 @@ export interface ReactionToggle {
 }
 
 /**
- * Add the user's reaction, or take it back. Null when the message is not in this conversation, or is
- * removed and the viewer may not see it.
+ * Add the user's reaction, or take it back. Null when the message is not in this conversation, is removed
+ * and the viewer may not see it, or (adding only) was deleted by its author.
  *
  * The emoji rule is for adding only: reactions from before it (":fire:") can still be taken back.
  *
@@ -171,7 +192,7 @@ export async function toggleMessageReaction(
   if (emoji.includes("\0")) throw invalidEmoji(); // Postgres can't take it even as a parameter
   if (!UUID_RE.test(messageId)) return null;
   return getDb().transaction(async (tx) => {
-    const [msg] = await tx.select({ id: chatMessages.id, moderationStatus: chatMessages.moderationStatus }).from(chatMessages)
+    const [msg] = await tx.select({ id: chatMessages.id, moderationStatus: chatMessages.moderationStatus, userDeletedAt: chatMessages.userDeletedAt }).from(chatMessages)
       .where(inConversation(projectId, conversationId, messageId)).limit(1).for("no key update");
     if (!msg || shouldHide(viewer.policy, msg.moderationStatus)) return null;
 
@@ -180,6 +201,7 @@ export async function toggleMessageReaction(
       .returning({ id: chatMessageReactions.id });
     const delta = takenBack.length > 0 ? -1 : 1;
     if (delta === 1) {
+      if (msg.userDeletedAt) return null;
       if (!isReactionEmoji(emoji)) throw invalidEmoji();
       await tx.insert(chatMessageReactions).values({ projectId, messageId: msg.id, userId: viewer.userId, emoji });
     }

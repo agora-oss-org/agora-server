@@ -177,6 +177,12 @@ How Agora is *designed* to be secure — useful context for both operators and r
   outside this.) A report keeps the reported words as they were at filing. `GET /reports/moderated` is the
   only route that serves them, or a chat message's content after its author deleted it
   (`apps/api/src/lib/reports.ts`), and the RLS self-read of `reports` leaves those columns out (`0070`).
+- **A deleted chat message is hidden, not erased.** Standard chat only, whatever `CONTENT_DELETE_MODE` says: the
+  row, its words and its files are kept for moderation review, for as long as any other message
+  (`docs/PRIVACY-POSTURE.md` §5). `shapeChatMessage` blanks it for everyone, its author included; the search
+  embedding and queued text go with the delete; RLS hides the row and its file rows (`0072`). It can still be
+  reported, by someone who was in the chat before the delete. The stored files stay fetchable by anyone who
+  already has their address.
 - **Who muted a conversation is known only to them.** The shaper leaves mute state out unless it is told the
   viewer is the row's own user (`shapeConversationMember`), so events and rosters carry none, and the RLS
   roster read leaves the columns out (`0071`).

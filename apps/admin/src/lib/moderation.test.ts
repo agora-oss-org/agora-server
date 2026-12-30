@@ -17,7 +17,7 @@ describe("reportedMessage", () => {
   it("keeps the reported words and says what changed", () => {
     const m = reportedMessage(item({ targetState: { ...state, content: "nice", edited: true, deleted: true, removed: true } }), "r1")!;
     expect(m.content).toBe("first");
-    expect(m.notes).toEqual(["Edited. It now reads: nice", "Deleted by its author since.", "Already removed by a moderator."]);
+    expect(m.notes).toEqual(["Edited. It now reads: nice", "Deleted by its author.", "Already removed by a moderator."]);
   });
   it("still shows them when the message is gone", () => {
     const m = reportedMessage(item({ target: null, targetState: { ...state, gone: true, content: null } }), "r1")!;

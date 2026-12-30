@@ -129,10 +129,13 @@ describe("shapeChatMessage", () => {
     expect(quotedMessage).not.toHaveProperty("quotedMessage"); // one level deep
   });
 
-  it("blanks content/gif when user-deleted", () => {
-    const review = shapeChatMessage({ ...base, content: "words", userDeletedAt: D }, { review: true });
-    expect([review.content, review.userDeletedAt]).toEqual(["words", D.toISOString()]); // the report view only
-    const m = shapeChatMessage({ ...base, userDeletedAt: D });
+  it("blanks everything its author said when user-deleted, except in the report view", () => {
+    const row = { ...base, content: "words", mentions: [{ id: "u2" }], metadata: { k: "v" }, userDeletedAt: D };
+    const review = shapeChatMessage(row, { review: true, files: ["f"] });
+    expect(review).toMatchObject({ content: "words", mentions: [{ id: "u2" }], metadata: { k: "v" }, files: ["f"], userDeletedAt: D.toISOString() });
+    const m = shapeChatMessage(row, { files: ["f"] });
+    expect(m).toMatchObject({ mentions: [], metadata: {}, reactionCounts: { "🔥": 2 } });
+    expect(m).not.toHaveProperty("files"); // the SDK's own delete leaves `files` undefined, not []
     expect(m.content).toBeNull();
     expect(m.gif).toBeNull();
     expect(m.userDeletedAt).toBe(iso);

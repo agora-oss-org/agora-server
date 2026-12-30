@@ -505,6 +505,13 @@
 			"when": 1798848000000,
 			"tag": "0071_private_mute_state",
 			"breakpoints": true
+		},
+		{
+			"idx": 72,
+			"version": "7",
+			"when": 1798934400000,
+			"tag": "0072_deleted_messages_stay_private",
+			"breakpoints": true
 		}
 	]
 }

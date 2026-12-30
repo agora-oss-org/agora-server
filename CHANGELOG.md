@@ -8,6 +8,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **Deleting a chat message hides it and keeps it**, whatever `CONTENT_DELETE_MODE` says, so a moderator can
+  still review what was said. Nobody is served anything of it, its author included: the message stays in its
+  place, and in quotes of it, with no content, GIF, mentions, metadata or files. Its row, words and files are
+  kept exactly as long as any other message's. With the default `hard`, the row and its files used to be
+  erased and replies to it moved to the top level. **On upgrade**, messages deleted earlier in that mode are
+  not brought back; if you promised your members that a deleted chat message is erased, change that promise.
+  Entities, comments and events still follow `CONTENT_DELETE_MODE`.
+- **A deleted chat message can be reported**, by someone who was in the chat before it was deleted, so posting
+  and deleting is no way around a report. The reporter gets none of its words back.
+- **A deleted chat message can't be quoted, replied to, reacted to or given a file.** Existing quotes and
+  replies stay, and your own reaction can still be taken back.
 - **Who may post in a space's chat is the space's posting rule**, read when someone posts. The chat kept a copy
   from the day it was opened, so switching a space to or from admins-only did nothing to its chat, and a
   moderator, who may post in an admins-only space, was refused in its chat. `postingPermission` on the
@@ -77,6 +88,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `404 spaces/member-not-found`. Idempotent. Returns `{ message, membership: { id, status } }`.
 
 ### Security
+- **A deleted chat message no longer leaves its words behind elsewhere.** Its mentions and metadata were still
+  served after a soft delete; a direct database read by a member (RLS) returned the whole row, and its author
+  the addresses of its files; its search embedding, and its text while queued for one, stayed. Migration
+  `0072` closes the reads and removes what earlier deletes left.
 - **Other people no longer see that you muted a conversation.** `mutedUntil` / `mutedForever` were on every row
   of `GET /chat/conversations/:id/members`, so any member could see who had muted it. They are now only on your
   own row. Migration `0071` closes the same read over RLS. **Client impact:** both fields are absent, not

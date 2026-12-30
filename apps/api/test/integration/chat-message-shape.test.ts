@@ -10,13 +10,11 @@ import { createApp } from "../../src/app.js";
 import { attachRealtime } from "../../src/realtime/socket.js";
 import { getDb } from "../../src/db/index.js";
 import { chatMessageReactions, chatMessages, files, profiles } from "../../src/db/schema/index.js";
-import { env } from "../../src/lib/env.js";
 import { setStorageForTest } from "../../src/lib/storage/index.js";
 import { api, createProject, createUser, deleteProject, base, signToken } from "./helpers.js";
 
 type TestUser = { id: string; token: string };
 
-const ORIGINAL_MODE = env.CONTENT_DELETE_MODE;
 const app = createApp();
 let projectId: string;
 let B: string;
@@ -65,10 +63,7 @@ beforeAll(async () => {
   sock.emit("join:conversation", { conversationId: convo });
   await new Promise((r) => setTimeout(r, 300));
 });
-afterEach(() => {
-  (env as { CONTENT_DELETE_MODE: string }).CONTENT_DELETE_MODE = ORIGINAL_MODE;
-  setStorageForTest(null);
-});
+afterEach(() => { setStorageForTest(null); });
 afterAll(async () => {
   sock?.close();
   io?.close();
@@ -194,7 +189,6 @@ describe("edit", () => {
   });
 
   it("refuses a deleted or a removed message", async () => {
-    (env as { CONTENT_DELETE_MODE: string }).CONTENT_DELETE_MODE = "soft";
     const deleted = (await send(alice, convo, { content: "gone" })).body.id;
     await api("DELETE", `${M(convo)}/${deleted}`, { token: alice.token });
     const removed = (await send(alice, convo, { content: "awful" })).body.id;
@@ -367,7 +361,6 @@ describe("a quote shows what the list shows", () => {
   });
 
   it("deleted by its author: the same blanked message as at top level", async () => {
-    (env as { CONTENT_DELETE_MODE: string }).CONTENT_DELETE_MODE = "soft";
     const quoted = (await send(bob, convo, { content: "regretted" })).body.id;
     const quote = (await send(alice, convo, { content: "re", quotedMessageId: quoted })).body.id;
     await api("DELETE", `${M(convo)}/${quoted}`, { token: bob.token });

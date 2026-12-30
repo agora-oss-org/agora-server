@@ -348,10 +348,10 @@ lock). Removing the last host is rejected (`400 events/last-host`); a hidden gue
 | DELETE | `/chat/conversations/:id/members/:id` | ✅ |
 | PATCH | `/chat/conversations/:id/members/:id/role` (`400 chat/space-role` in a space's chat: roles there are the space's) | ✅ |
 | GET | `/chat/conversations/:id/messages` (query: `limit`, `sort`, `parentId`, `before` ISO cursor, **`after` ISO cursor** — reconnect catch-up: `created_at > after` ms-truncated, ascending; `400 chat/invalid-after` on a malformed timestamp) → `{ messages, hasMore, oldestCreatedAt, newestCreatedAt }`, both cursors null on an empty page | ✅ |
-| POST | `/chat/conversations/:id/messages` (`403 chat/posting-restricted` when the posting rule below refuses. JSON, or `multipart/form-data` with `files` → uploaded files returned in `message.files`; both held to the same field rules. `parentMessageId` / `quotedMessageId` may be null, otherwise must name a message of this conversation the caller can see, and a parent must not itself be a reply (threads are one level deep): `400 chat/invalid-parent` / `chat/invalid-quote`) → the full `ChatMessage` | ✅ |
+| POST | `/chat/conversations/:id/messages` (`403 chat/posting-restricted` when the posting rule below refuses. JSON, or `multipart/form-data` with `files` → uploaded files returned in `message.files`; both held to the same field rules. `parentMessageId` / `quotedMessageId` may be null, otherwise must name a message of this conversation the caller can see and its author has not deleted, and a parent must not itself be a reply (threads are one level deep): `400 chat/invalid-parent` / `chat/invalid-quote`) → the full `ChatMessage` | ✅ |
 | PATCH | `/chat/conversations/:id/messages/:id` (author only → the full `ChatMessage`; `400 chat/message-deleted` / `chat/message-removed`, and `chat/empty-message` when no content, gif or file would be left) | ✅ |
-| DELETE | `/chat/conversations/:id/messages/:id` | ✅ |
-| POST | `/chat/conversations/:id/messages/:id/reactions` (toggle; body `{ emoji }`, adding takes exactly one visible character of at most 10 code points: `400 chat/invalid-emoji`; an older, longer one can still be taken back. → `{ reactionCounts, userReactions, delta: 1\|-1 }`, `userReactions` being the caller's full set after it. `404 chat/message-not-found` unless the message is in this conversation) | ✅ |
+| DELETE | `/chat/conversations/:id/messages/:id` (author only: `403 chat/not-author`. Always soft, whatever `CONTENT_DELETE_MODE` says: the row, words and files are kept for moderation review, and every read and event shows `content`/`gif` null, `mentions` `[]`, `metadata` `{}` and no `files`. → `{ success: true }`, also when it was deleted already, which emits nothing) | ✅ |
+| POST | `/chat/conversations/:id/messages/:id/reactions` (toggle; body `{ emoji }`, adding takes exactly one visible character of at most 10 code points: `400 chat/invalid-emoji`; an older, longer one can still be taken back. → `{ reactionCounts, userReactions, delta: 1\|-1 }`, `userReactions` being the caller's full set after it. `404 chat/message-not-found` unless the message is in this conversation, and when adding to a deleted one; one's own reaction there can be taken back) | ✅ |
 | POST | `/chat/conversations/:id/messages/:id/report` | older clients (the SDK uses `POST /reports`); same rules, answers `{ success: true }` |
 | GET | `/chat/spaces/:id/conversation` (older clients; the same handler as `GET /spaces/:id/conversation`, which the SDK calls) | 🔶 |
 
@@ -449,7 +449,9 @@ is unconditionally `[]`. The real engine is a separate future spec.
 > **Reporting a chat message.** The space comes from the message's conversation (a `spaceId` in the body
 > is ignored; a direct or group message has none). The reporter must be able to see the message:
 > `403 chat/not-a-member` without access to the conversation, `404 chat/message-not-found` when it is
-> deleted, removed or not there, `400 reports/self-report` for their own. Someone whose report on it is
+> removed or not there, `400 reports/self-report` for their own. A message its author deleted can be reported
+> by someone who was in the chat before the delete, and is `404` to anyone who came (or came back to the
+> space) later; the answer never has its words. Someone whose report on it is
 > still open gets that report back with `200` instead of a second one.
 >
 > **`GET /reports/moderated`** answers the SDK's `Report` (`docs/MODELS.md`): one item per target with

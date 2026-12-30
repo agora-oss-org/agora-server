@@ -17,7 +17,7 @@ import {
 } from "@agora-server/contract";
 import { Errors } from "../http/errors.js";
 import { getDb } from "../db/index.js";
-import { chatMessages, conversations, reports, spaceMembers, spaces } from "../db/schema/index.js";
+import { chatMessages, conversationMembers, conversations, reports, spaceMembers, spaces } from "../db/schema/index.js";
 import { emitToConversation } from "../realtime/socket.js";
 import { findConversationAccess } from "./conversation-access.js";
 import { endSpaceMembership, type Tx } from "./conversation-membership.js";
@@ -57,8 +57,34 @@ export const notAboutOwnMessage = (viewerId: string): SQL =>
 // ─── filing ──────────────────────────────────────────────────────────────────
 
 /**
- * Report a chat message. The reporter must be able to see it now: in its conversation, and the message
- * neither deleted nor removed by a moderator. With `conversationId` (the older route) the message must
+ * Whether the reporter was already in the chat when the message's author deleted it. Someone who came later
+ * never had it to read, and has nothing to report.
+ *
+ * Their conversation_members row must be older than the delete. It survives leaving, so in a space's chat
+ * so must what the access rule reads (lib/conversation-access.ts): owning the space, or an active
+ * space_members row, which leaving the space deletes. A group has no such second record: someone who was
+ * out of it when the message was posted and deleted, and came back, passes.
+ */
+async function wasInChatBeforeDelete(tx: Tx, messageId: string, userId: string): Promise<boolean> {
+  const [row] = await tx.select({ id: conversationMembers.id }).from(chatMessages)
+    .innerJoin(conversations, eq(conversations.id, chatMessages.conversationId))
+    .innerJoin(conversationMembers, and(eq(conversationMembers.conversationId, conversations.id), eq(conversationMembers.userId, userId)))
+    .where(and(
+      eq(chatMessages.id, messageId),
+      sql`${conversationMembers.createdAt} <= ${chatMessages.userDeletedAt}`,
+      sql`(${conversations.type} <> 'space' or exists (
+        select 1 from spaces s where s.id = ${conversations.spaceId} and (s.user_id = ${conversationMembers.userId} or exists (
+          select 1 from space_members sm where sm.space_id = s.id and sm.user_id = ${conversationMembers.userId}
+            and sm.status = 'active' and sm.joined_at <= ${chatMessages.userDeletedAt}))))`,
+    )).limit(1);
+  return !!row;
+}
+
+/**
+ * Report a chat message. The reporter must have access to its conversation now, and the message must not be
+ * removed by a moderator. One its author has deleted can still be reported, or posting, being read and
+ * deleting would escape every report, but only by someone who was there before the delete
+ * (wasInChatBeforeDelete). The snapshot takes the stored words; the reporter is never answered them. With `conversationId` (the older route) the message must
  * also be in that conversation.
  *
  * Someone who already has an OPEN report on the message gets that one back, `created: false`. Once it is
@@ -87,7 +113,8 @@ export async function fileMessageReport(o: {
     // The lock makes a double tap run one after the other, so the second finds the first's report.
     const [msg] = await tx.select().from(chatMessages)
       .where(and(eq(chatMessages.projectId, o.projectId), eq(chatMessages.id, o.messageId))).limit(1).for("no key update");
-    if (!msg || msg.userDeletedAt || shouldHide(o.reporter.policy, msg.moderationStatus)) throw notFound();
+    if (!msg || shouldHide(o.reporter.policy, msg.moderationStatus)) throw notFound();
+    if (msg.userDeletedAt && !(await wasInChatBeforeDelete(tx, msg.id, o.reporter.userId))) throw notFound();
     if (msg.userId === o.reporter.userId) throw Errors.badRequest("reports/self-report", "You cannot report your own message");
 
     const [open] = await tx.select().from(reports).where(and(

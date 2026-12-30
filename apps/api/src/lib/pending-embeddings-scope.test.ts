@@ -10,6 +10,7 @@ vi.mock("./embeddings.js", () => ({
 }));
 
 import { resetDbResolver, runWithDb, setDbResolver, type Db } from "../db/index.js";
+import { embedText } from "./embeddings.js";
 import { drainPendingEmbeddings } from "./pending-embeddings.js";
 
 const P1 = "11111111-1111-1111-1111-111111111111";
@@ -26,10 +27,11 @@ function ambientDb(rows: unknown[]) {
   };
 }
 
-// Tenant stub: insert().values().onConflictDoUpdate() -> ok.
-function tenantDb() {
+// Tenant stub: insert().values().onConflictDoUpdate() -> ok; select().from().where().limit() -> live messages.
+function tenantDb(live: unknown[] = []) {
   const insert = vi.fn(() => ({ values: () => ({ onConflictDoUpdate: async () => [] }) }));
-  return { db: { insert } as unknown as Db, insert };
+  const select = () => ({ from: () => ({ where: () => ({ limit: async () => live }) }) });
+  return { db: { insert, select } as unknown as Db, insert };
 }
 
 describe("drainPendingEmbeddings × resolver scope", () => {
@@ -47,5 +49,16 @@ describe("drainPendingEmbeddings × resolver scope", () => {
     expect(result).toEqual({ drained: 1, failed: 0 });
     expect(tenant.insert).toHaveBeenCalledTimes(1); // content write → resolved handle
     expect(ambient.del).toHaveBeenCalledTimes(1); // queue delete → ambient handle
+  });
+
+  it.each([["deleted", [], 0], ["live", [{ id: "m1" }], 1]] as const)("a %s chat message: its words go to the provider only when it is live", async (_label, live, sent) => {
+    vi.mocked(embedText).mockClear();
+    const ambient = ambientDb([{ projectId: P1, sourceType: "message", sourceId: "m1", text: "words", attempts: 0, createdAt: new Date() }]);
+    const tenant = tenantDb([...live]);
+    setDbResolver(async () => tenant.db);
+    expect(await runWithDb(ambient.db, () => drainPendingEmbeddings(10))).toEqual({ drained: sent, failed: 0 });
+    expect(embedText).toHaveBeenCalledTimes(sent);
+    expect(tenant.insert).toHaveBeenCalledTimes(sent);
+    expect(ambient.del).toHaveBeenCalledTimes(1); // out of the queue either way
   });
 });

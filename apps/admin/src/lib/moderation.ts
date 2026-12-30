@@ -52,7 +52,7 @@ export function reportedMessage(item: ModeratedReport, reportId: string): Report
   const notes: string[] = [];
   if (state?.gone) notes.push("The message no longer exists. This is what was reported.");
   if (state && !state.gone && state.content !== content) notes.push(`Edited. It now reads: ${state.content || "(no text)"}`);
-  if (state?.deleted) notes.push("Deleted by its author since.");
+  if (state?.deleted) notes.push("Deleted by its author.");
   if (state?.removed) notes.push("Already removed by a moderator.");
   return { ...target, content, gif: snapshot ? snapshot.gif : target?.gif, notes };
 }

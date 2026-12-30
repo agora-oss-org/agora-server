@@ -162,8 +162,8 @@ export interface ReportSnapshot {
   takenAt: string;
 }
 
-// What became of a reported message since the item's first report. `content` / `gif` are its words now
-// (an author's delete keeps them), null when it is gone.
+// What became of a reported message. `content` / `gif` are its words now (an author's delete keeps them),
+// null when it is gone. `deleted` may predate the report: a deleted message can still be reported.
 export interface ReportTargetState {
   edited: boolean;
   deleted: boolean; // by its author

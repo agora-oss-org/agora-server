@@ -130,6 +130,15 @@ holds:
   disk can read it" (not intended).
 - **Deletion must mean gone — derived data included.** Deleting a post should not leave its embedding,
   its graph edges, its moderation row, or its counts behind.
+- **The deliberate exception: a deleted standard chat message is hidden, not erased.** Deleting one takes it
+  from every member at once, its author included: no chat route, event, search or direct database read
+  returns its words, mentions, metadata or files. But the row and its files are **kept for moderation review**,
+  so that someone who writes something abusive can't make it unreviewable by deleting it. This holds whatever
+  `CONTENT_DELETE_MODE` says. It is kept for **exactly as long as a message that was not deleted**: there is no
+  separate retention rule, and whatever later removes old messages removes deleted ones with them. Who can
+  still read it: whoever handles a report on it (`GET /reports/moderated`), and whoever can read the database.
+  A file's address is public to anyone who already has it, before and after the delete. Tell your members
+  this. Secure chat is not affected: there the server never had the words.
 
 ---
 
@@ -145,7 +154,9 @@ square can be" goes from aspiration to defensible fact.
 - [ ] **Retention limits + true deletion of derived data.** *Verified gap:* the primary content row is
       handled — `CONTENT_DELETE_MODE` now defaults to **`hard`**, so by default deleting an
       entity/comment truly `DELETE`s the row, FK-cascades its dependents, and removes its uploaded media
-      from storage (`soft` keeps the recoverable `deletedAt` tombstone). But the **derived stores still
+      from storage (`soft` keeps the recoverable `deletedAt` tombstone). A deleted standard chat message is
+      kept on purpose ([§5](#5-what-as-private-as-possible-means-beyond-the-floors)), and its embedding and
+      queued text are removed. But for the rest the **derived stores still
       orphan**: `content_embeddings` and `moderation_analyses` have **no FK to the content row** (only to
       `projects`/`spaces`) and the delete handlers don't touch them, and **Neo4j graph edges get no
       cleanup** on content/account deletion — so a hard delete removes the plaintext row while its
@@ -187,6 +198,9 @@ square can be" goes from aspiration to defensible fact.
 > a community square's operator must be able to read content to moderate, rank, and search it. We meet
 > Signal's bar exactly where Signal sets it (chat), and we're honest about the square being a different,
 > operator-trusted surface.
+
+**"Chat" above means secure chat.** Standard chat is part of the square: the operator can read it, and a
+message deleted there is hidden from members but kept for moderation review.
 
 "Signal w/ community" is the banner. **This table is the fine print.** Keep them both true.
 

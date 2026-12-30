@@ -594,13 +594,15 @@ export function shapeConversationMember(row: ConversationMemberRow, user?: User 
   return m;
 }
 
-/** `quotedMessage` / `parentMessage` arrive already shaped by this same function (lib/chat-messages.ts). */
+/** A message its author deleted keeps its words in the row for moderation review, so blanking it HERE is what
+ *  keeps them from everyone, the author included. What is blanked is what the SDK blanks on its own copy.
+ *  `quotedMessage` / `parentMessage` arrive already shaped by this same function (lib/chat-messages.ts). */
 export function shapeChatMessage(
   row: ChatMessageRow,
   opts: {
     userReactions?: string[]; user?: User | null; localId?: string; files?: unknown[];
     quotedMessage?: Record<string, unknown> | null; parentMessage?: Record<string, unknown> | null;
-    /** Keep a deleted message's content. ONLY for the report view (lib/reports.ts). */
+    /** Keep a deleted message's content, mentions, metadata and files. ONLY for the report view (lib/reports.ts). */
     review?: boolean;
   } = {},
 ) {
@@ -612,8 +614,8 @@ export function shapeChatMessage(
     userId: row.userId ?? null,
     content: deleted ? null : row.content ?? null,
     gif: deleted ? null : safeGif(row.gif),
-    mentions: (row.mentions as unknown[]) ?? [],
-    metadata: (row.metadata as Record<string, unknown>) ?? {},
+    mentions: deleted ? [] : (row.mentions as unknown[]) ?? [],
+    metadata: deleted ? {} : (row.metadata as Record<string, unknown>) ?? {},
     parentMessageId: row.parentMessageId ?? null,
     quotedMessageId: row.quotedMessageId ?? null,
     threadReplyCount: row.threadReplyCount,
@@ -630,7 +632,7 @@ export function shapeChatMessage(
     updatedAt: iso(row.updatedAt)!,
   };
   if (opts.user !== undefined) msg.user = opts.user;
-  if (opts.files !== undefined) msg.files = opts.files;
+  if (opts.files !== undefined && !deleted) msg.files = opts.files;
   if (opts.quotedMessage !== undefined) msg.quotedMessage = opts.quotedMessage;
   if (opts.parentMessage !== undefined) msg.parentMessage = opts.parentMessage;
   // Echo the client's optimistic-message token so the SDK can reconcile (replace) its

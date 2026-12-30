@@ -1,7 +1,7 @@
 // /v7/:projectId/storage/*  — uploads land in Supabase Storage; rows in `files`.
 import { Hono } from "hono";
 import { randomUUID } from "node:crypto";
-import { and, eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import type { Variables } from "../http/context.js";
 import { Errors } from "../http/errors.js";
 import { requireAuth } from "../middleware/auth.js";
@@ -15,14 +15,14 @@ import { storeImageFromUpload } from "../lib/images.js";
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // A file attached to a chat message is shown to everyone in the conversation, so only the message's
-// author may attach one, and only while they still have access. One answer for every refusal: it must not
+// author may attach one, not once they have deleted it, and only while they still have access. One answer for every refusal: it must not
 // say whether the message exists.
 async function assertCanAttachToMessage(c: any, messageId: string): Promise<void> {
   const { projectId } = c.var;
   const { userId } = c.var.auth;
   const [msg] = UUID_RE.test(messageId)
     ? await getDb().select({ conversationId: chatMessages.conversationId }).from(chatMessages)
-        .where(and(eq(chatMessages.projectId, projectId), eq(chatMessages.id, messageId), eq(chatMessages.userId, userId))).limit(1)
+        .where(and(eq(chatMessages.projectId, projectId), eq(chatMessages.id, messageId), eq(chatMessages.userId, userId), isNull(chatMessages.userDeletedAt))).limit(1)
     : [];
   if (msg && (await findConversationAccess(projectId, msg.conversationId, userId))) return;
   throw Errors.forbidden("storage/message-not-yours", "You can only attach files to your own message in a chat you are in");

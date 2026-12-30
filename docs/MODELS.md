@@ -107,6 +107,9 @@ moderatedByType?, moderationReason?, createdAt, updatedAt, user, quotedMessage?,
 ChatMessages one level deep (they carry `user` and `files`, not a quote or parent of their own), null when
 there is none and when the message list would not show it to this viewer: a moderator-removed message is
 null for everyone but project admins, and a deleted one has the same blanked shape as in the list.
+A message its author deleted has `userDeletedAt` set and `content` and `gif` null, `mentions` `[]`, `metadata`
+`{}` and no `files`, for everyone, its author included. The row keeps them all; only
+`GET /reports/moderated` serves them.
 `userReactions` is the viewer's own, and `[]` in socket events and webhooks. Built by
 `hydrateMessages` (`apps/api/src/lib/chat-messages.ts`) for the list, send, edit and `lastMessage`.
 

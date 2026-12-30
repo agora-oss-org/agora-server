@@ -13,12 +13,10 @@ import {
 } from "../db/schema/index.js";
 import { shapeConversation, shapeConversationMember, shapeUser, loadMessageFiles, shapeConversationPreview, pickOtherMembers } from "../lib/shape.js";
 import {
-  findMessage, forEveryone, hydrateMessages, isUnread, markRead, messageCursors, toggleMessageReaction,
+  findMessage, forEveryone, hydrateMessages, isUnread, markRead, messageCursors, softDeleteMessage, toggleMessageReaction,
   type MessageViewer, type ShapedMessage,
 } from "../lib/chat-messages.js";
 import { storeUpload } from "../lib/images.js";
-import { env } from "../lib/env.js";
-import { collectFileRows, removeMediaAsync } from "../lib/storage-cleanup.js";
 import { muteDurationToState } from "../lib/mute.js";
 import {
   parseBody, createConversationSchema, directConversationSchema, updateConversationSchema,
@@ -81,15 +79,16 @@ async function getMessage(c: any, conversationId: string): Promise<MessageRow> {
   return msg;
 }
 
-/** A parent or quote must be a message of this conversation that the sender can see. A parent must also be
- *  top-level: threads are one level deep, and the SDK would show a reply to a reply nowhere. */
+/** A parent or quote must be a message of this conversation that the sender can see and its author has not
+ *  deleted; links made before a delete stay. A parent must also be top-level: threads are one level deep,
+ *  and the SDK would show a reply to a reply nowhere. */
 async function assertLinkable(c: any, conversationId: string, messageId: string | null | undefined, policy: RemovedPolicy, kind: "parent" | "quote") {
   if (!messageId) return;
   const msg = await findMessage(c.var.projectId, conversationId, messageId);
-  const visible = !!msg && !shouldHide(policy, msg.moderationStatus);
+  const visible = !!msg && !msg.userDeletedAt && !shouldHide(policy, msg.moderationStatus);
   if (visible && (kind === "quote" || msg.parentMessageId === null)) return;
-  if (kind === "parent") throw Errors.badRequest("chat/invalid-parent", "Parent message not found in this conversation, or is itself a reply", "parentMessageId");
-  throw Errors.badRequest("chat/invalid-quote", "Quoted message not found in this conversation", "quotedMessageId");
+  if (kind === "parent") throw Errors.badRequest("chat/invalid-parent", "Parent message not found in this conversation, deleted, or is itself a reply", "parentMessageId");
+  throw Errors.badRequest("chat/invalid-quote", "Quoted message not found in this conversation, or deleted", "quotedMessageId");
 }
 
 /** Each conversation's newest message the viewer may see, hydrated in one batch, by conversation id. */
@@ -430,7 +429,7 @@ export const chatRoutes = new Hono<{ Variables: Variables }>()
     const check = await webhooks.validate(c.var.projectId, "message.created", { ...body, conversationId: convo.id, userId: c.var.auth!.userId });
     if (!check.valid) throw Errors.forbidden("chat/rejected", check.message ?? "Message rejected by validation webhook");
     // Trigger (0002) bumps conversation.last_message_at + parent thread_reply_count.
-    const [row] = await getDb().insert(chatMessages).values({
+    let [row] = await getDb().insert(chatMessages).values({
       projectId: c.var.projectId, conversationId: convo.id, userId: c.var.auth!.userId,
       content: body.content, gif: body.gif, mentions: await sanitizeMentions(c.var.projectId, body.mentions), metadata: body.metadata ?? undefined,
       parentMessageId: body.parentMessageId, quotedMessageId: body.quotedMessageId,
@@ -439,11 +438,14 @@ export const chatRoutes = new Hono<{ Variables: Variables }>()
     for (const file of attachedFiles) {
       await storeUpload({ projectId: c.var.projectId, userId: c.var.auth!.userId, file, assoc: { chatMessageId: row!.id } });
     }
+    // Uploads take a while and the message is already in the list: if its author deleted it meanwhile, the
+    // broadcast below must not carry its words.
+    if (attachedFiles.length > 0) row = (await findMessage(c.var.projectId, convo.id, row!.id)) ?? row;
     const [hydrated] = await hydrateMessages(c.var.projectId, [row!], viewer);
     // localId lets the SDK replace its optimistic message; echoed, never stored.
     const shaped: ShapedMessage = { ...hydrated!, ...(body.localId !== undefined ? { localId: body.localId } : {}) };
     const broadcast = forEveryone(shaped);
-    indexContentAsync(c.var.projectId, "message", row!.id, row!.content);
+    if (!row!.userDeletedAt) indexContentAsync(c.var.projectId, "message", row!.id, row!.content);
     logger.debug({ projectId: c.var.projectId, conversationId: convo.id, messageId: row!.id, userId: c.var.auth!.userId, parentMessageId: row!.parentMessageId ?? null, files: attachedFiles.length }, "chat: message created");
     const recipients = await conversationRecipientIds(convo.id);
     emitMessageCreated(convo.id, c.var.projectId, recipients, broadcast);
@@ -495,17 +497,10 @@ export const chatRoutes = new Hono<{ Variables: Variables }>()
     await requireMember(c, convo.id);
     const msg = await getMessage(c, convo.id);
     if (msg.userId !== c.var.auth!.userId) throw Errors.forbidden("chat/not-author", "Not the message author");
-    const now = new Date();
-    if (env.CONTENT_DELETE_MODE === "hard") {
-      // Collect files rows BEFORE the delete — the FK cascade takes them with the message row.
-      const fileRows = await collectFileRows(c.var.projectId, { chatMessageId: msg.id });
-      await getDb().delete(chatMessages).where(eq(chatMessages.id, msg.id));
-      removeMediaAsync(fileRows, `chat message ${msg.id}`);
-    } else {
-      await getDb().update(chatMessages).set({ userDeletedAt: now }).where(eq(chatMessages.id, msg.id));
-    }
-    // Same socket event in both modes — clients drop the message from view either way.
-    emitToConversation(convo.id, "message:deleted", { messageId: msg.id, conversationId: convo.id, userDeletedAt: now });
+    // Always soft: the words are kept for moderation review and served to nobody here (lib/chat-messages.ts).
+    // A repeat is a success that announces nothing.
+    const userDeletedAt = await softDeleteMessage(c.var.projectId, msg.id);
+    if (userDeletedAt) emitToConversation(convo.id, "message:deleted", { messageId: msg.id, conversationId: convo.id, userDeletedAt });
     return c.json({ success: true });
   })
   .post("/conversations/:id/messages/:messageId/reactions", requireAuth, async (c) => {

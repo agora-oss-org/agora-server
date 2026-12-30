@@ -35,6 +35,8 @@ underneath as a verified backstop.
 - **Content deletion defaults to hard** (`CONTENT_DELETE_MODE=hard`) — a delete truly removes the row
   *and* its uploaded media from storage, rather than tombstoning and orphaning the objects in the
   bucket. `soft` keeps the recoverable-tombstone behavior. A privacy-forward default; set per deploy.
+  **Standard chat messages are the exception**: deleting one always hides it from everyone and keeps it, with
+  its files, for moderation review, as long as any other message is kept.
 - **RLS backstop** — since the auth wall, `anon` has no `SELECT` grants at all (the `0008` public-read
   policies were revoked in migration `0064`); `authenticated` still denies any private-space, removed,
   or draft row directly.

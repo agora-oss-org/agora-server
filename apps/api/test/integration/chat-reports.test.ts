@@ -82,17 +82,13 @@ describe("who may report a chat message", () => {
     expect((await api("POST", `${B}/reports`, { body: { targetType: "message", targetId: s.messageId, reason: "spam" } })).status).toBe(401);
   });
 
-  it("refuses a deleted message, a removed one, and one's own", async () => {
+  it("refuses a removed message and one's own; a deleted one is in chat-message-delete.test.ts", async () => {
     const s = await scene();
     expect(outcome(await report(s.author, s.messageId))).toEqual([400, "reports/self-report"]);
-    const deleted = await send(s.author, s.convo);
     const removed = await send(s.author, s.convo);
-    await getDb().update(chatMessages).set({ userDeletedAt: new Date() }).where(eq(chatMessages.id, deleted));
     await getDb().update(chatMessages).set({ moderationStatus: "removed" }).where(eq(chatMessages.id, removed));
-    for (const id of [deleted, removed]) {
-      expect(outcome(await report(s.member, id))).toEqual([404, "chat/message-not-found"]);
-      expect(await rowsFor(id)).toHaveLength(0);
-    }
+    expect(outcome(await report(s.member, removed))).toEqual([404, "chat/message-not-found"]);
+    expect(await rowsFor(removed)).toHaveLength(0);
   });
 
   it("stores the message's own space, whatever the body says, on both routes", async () => {

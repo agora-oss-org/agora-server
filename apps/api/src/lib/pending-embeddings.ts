@@ -2,9 +2,9 @@
 // breaker is tripped, indexContent enqueues the skipped item here instead of dropping it; the drain cron
 // replays the backlog into content_embeddings at a deliberately bounded pace (its batch size × cadence),
 // so the backfill can never re-blow Voyage even while the live path is still tripped.
-import { and, asc, eq, sql } from "drizzle-orm";
-import { getDb, resolveDbFor } from "../db/index.js";
-import { contentEmbeddings, pendingEmbeddings } from "../db/schema/index.js";
+import { and, asc, eq, isNull, sql } from "drizzle-orm";
+import { getDb, resolveDbFor, type Db } from "../db/index.js";
+import { chatMessages, contentEmbeddings, pendingEmbeddings } from "../db/schema/index.js";
 import { embedText, embeddingsEnabled, type SourceType } from "./embeddings.js";
 import { env } from "./env.js";
 import { logger } from "./logger.js";
@@ -44,10 +44,18 @@ export async function enqueuePending(
     });
 }
 
+/** Not deleted by its author. A deleted message keeps its row, so nothing else takes its queued text away
+ *  when it was queued around the moment of the delete. */
+async function isLiveMessage(db: Db, id: string): Promise<boolean> {
+  const [row] = await db.select({ id: chatMessages.id }).from(chatMessages)
+    .where(and(eq(chatMessages.id, id), isNull(chatMessages.userDeletedAt))).limit(1);
+  return !!row;
+}
+
 /**
  * Replay up to `limit` of the oldest pending embeds into content_embeddings, deleting each on success.
  * Deliberately decoupled from the live breaker: the operator bounds the Voyage pace via `limit` and the
- * cron cadence. No-op when embeddings are disabled. Failures bump `attempts` and stay queued.
+ * cron cadence. A deleted chat message is dropped, its words never sent out. No-op when embeddings are disabled. Failures bump `attempts` and stay queued.
  */
 export async function drainPendingEmbeddings(limit = 100): Promise<{ drained: number; failed: number }> {
   if (!embeddingsEnabled()) return { drained: 0, failed: 0 };
@@ -55,19 +63,24 @@ export async function drainPendingEmbeddings(limit = 100): Promise<{ drained: nu
   let drained = 0;
   let failed = 0;
   for (const row of rows) {
+    const dequeue = () => getDb().delete(pendingEmbeddings)
+      .where(and(eq(pendingEmbeddings.sourceType, row.sourceType), eq(pendingEmbeddings.sourceId, row.sourceId)));
     try {
-      const embedding = await embedText(row.text, "document");
       // Seam: the embedding row belongs to the row's project — write it on that project's
       // handle. Queue bookkeeping below stays on the ambient handle (the queue it was read from).
       const target = await resolveDbFor(row.projectId);
+      if (row.sourceType === "message" && !(await isLiveMessage(target, row.sourceId))) {
+        await dequeue();
+        continue;
+      }
+      const embedding = await embedText(row.text, "document");
       await target.insert(contentEmbeddings)
         .values({ projectId: row.projectId, sourceType: row.sourceType, sourceId: row.sourceId, embedding })
         .onConflictDoUpdate({
           target: [contentEmbeddings.sourceType, contentEmbeddings.sourceId],
           set: { embedding, updatedAt: new Date() },
         });
-      await getDb().delete(pendingEmbeddings)
-        .where(and(eq(pendingEmbeddings.sourceType, row.sourceType), eq(pendingEmbeddings.sourceId, row.sourceId)));
+      await dequeue();
       drained += 1;
     } catch (e) {
       failed += 1;
