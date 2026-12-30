@@ -8,6 +8,7 @@ export const REACTION_TYPES = [
   "sad",
   "angry",
   "funny",
+  "hug",
 ] as const;
 export type ReactionType = (typeof REACTION_TYPES)[number];
 export type ReactionCounts = Record<ReactionType, number>;

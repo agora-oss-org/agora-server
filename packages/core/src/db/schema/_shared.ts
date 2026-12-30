@@ -8,7 +8,7 @@ import { sql } from "drizzle-orm";
 
 // ─── Enums (mirror @replyke/core types) ──────────────────────────────────────
 export const userRole = pgEnum("user_role", ["admin", "moderator", "visitor"]);
-export const reactionType = pgEnum("reaction_type", ["upvote", "downvote", "like", "love", "wow", "sad", "angry", "funny"]);
+export const reactionType = pgEnum("reaction_type", ["upvote", "downvote", "like", "love", "wow", "sad", "angry", "funny", "hug"]);
 // "message" is used by reports (chat-message reports); reactions only ever use entity|comment.
 export const reactionTarget = pgEnum("reaction_target", ["entity", "comment", "message"]);
 export const moderationStatus = pgEnum("moderation_status", ["approved", "removed"]);
@@ -59,5 +59,5 @@ export const authEmailTokenKind = pgEnum("auth_email_token_kind", ["confirm", "r
 // projectRole: per-project trust tier (owner|admin|steward), DB-backed grant in project_roles.
 export const projectRole = pgEnum("project_role", ["owner", "admin", "steward"]);
 
-// ─── Reusable jsonb default: the 8 v7 reaction counts, all zero ──────────────
-export const zeroReactionCounts = sql`'{"upvote":0,"downvote":0,"like":0,"love":0,"wow":0,"sad":0,"angry":0,"funny":0}'::jsonb`;
+// ─── Reusable jsonb default: the 9 v7 reaction counts, all zero ──────────────
+export const zeroReactionCounts = sql`'{"upvote":0,"downvote":0,"like":0,"love":0,"wow":0,"sad":0,"angry":0,"funny":0,"hug":0}'::jsonb`;

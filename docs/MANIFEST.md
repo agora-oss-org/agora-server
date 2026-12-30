@@ -716,14 +716,14 @@ Every returned object must match the TS interfaces or the typed hooks break. Ful
 lists captured in `docs/MODELS.md` (source: `interfaces/models/`):
 
 `Entity`, `Comment` (+ `GifData`, `TopComment`), `User`/`AuthUser`/`UserFull`,
-`Reaction` (+ `ReactionCounts`, 8 `ReactionType`s), `Space`/`SpaceDetailed`/`SpacePreview`,
+`Reaction` (+ `ReactionCounts`, 9 `ReactionType`s), `Space`/`SpaceDetailed`/`SpacePreview`,
 `SpaceMember`, `Rule`, `Conversation`/`ConversationPreview`, `ConversationMember`,
 `ChatMessage`, `Follow`, `Connection` (+ its many response shapes), `Collection`,
 `File`/`FileImage`, `Image`, `Mention` (user|space), `Project`,
 `Event`/`EventRsvp`/`EventInvite`, `PushDevice`, and the 17-variant
 `UnifiedAppNotification` union.
 
-**Reaction types (8):** `upvote, downvote, like, love, wow, sad, angry, funny`.
+**Reaction types (9):** `upvote, downvote, like, love, wow, sad, angry, funny, hug`.
 **v6→v7 note:** `Entity`/`Comment` keep legacy `upvotes[]`/`downvotes[]` arrays AND the v7
 `reactionCounts` object + `userReaction`. Reproduce both for compatibility.
 

@@ -69,6 +69,7 @@ async function expectCurrent(sql: ReturnType<typeof connect>) {
     pg_get_indexdef(to_regclass('public.chat_messages_hidden_idx')) like '%user_deleted_at IS NOT NULL%removed%' as hidden_messages_indexed,
     (select count(*) from pg_class where relname in ('conversations_deleted_idx', 'spaces_deleted_idx') and relkind = 'i') = 2 as deleted_parents_indexed,
     pg_get_functiondef('private.is_hidden_chat_message(uuid)'::regprocedure) like '%s.deleted_at is not null%' as deleted_space_files_hidden,
+    public.reaction_reputation('hug') = 2 as hug_counts_as_love,
     not has_column_privilege('authenticated', 'public.reports', 'snapshot_content', 'select') as snapshot_private,
     not has_column_privilege('authenticated', 'public.conversation_members', 'muted_until', 'select') as mute_private`;
   expect(Object.entries(has!).filter(([, ok]) => ok !== true)).toEqual([]);

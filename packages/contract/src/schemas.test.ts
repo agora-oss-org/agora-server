@@ -24,6 +24,7 @@ describe("reactionSchema — the SDK field-name contract", () => {
   it("accepts the SDK's { reactionType }", () => {
     expect(reactionSchema.safeParse({ reactionType: "upvote" }).success).toBe(true);
     expect(reactionSchema.safeParse({ reactionType: "funny" }).success).toBe(true);
+    expect(reactionSchema.safeParse({ reactionType: "hug" }).success).toBe(true);
   });
 
   it("rejects the legacy { type } field (the exact drift the integration suite hit)", () => {

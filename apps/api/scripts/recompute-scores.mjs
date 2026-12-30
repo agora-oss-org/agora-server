@@ -12,7 +12,7 @@ if (!DB) { console.error("DATABASE_URL required"); process.exit(1); }
 const i = process.argv.indexOf("--project");
 const only = i !== -1 ? process.argv[i + 1] : null;
 
-const DEFAULT_WEIGHTS = { upvote: 1, like: 1, love: 2, wow: 1, funny: 1, sad: 0, angry: 0, downvote: 1 };
+const DEFAULT_WEIGHTS = { upvote: 1, like: 1, love: 2, wow: 1, funny: 1, hug: 2, sad: 0, angry: 0, downvote: 1 };
 const sql = postgres(DB, { prepare: false, onnotice() {} });
 try {
   const rows = only

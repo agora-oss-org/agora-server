@@ -12,6 +12,7 @@ describe("reaction taxonomy", () => {
       "sad",
       "angry",
       "funny",
+      "hug",
     ]);
   });
 

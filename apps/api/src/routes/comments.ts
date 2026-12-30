@@ -15,7 +15,7 @@ import { comments, reactions } from "../db/schema/index.js";
 import { env } from "../lib/env.js";
 import { collectFileRows, removeMediaAsync } from "../lib/storage-cleanup.js";
 import { readPagination, paginate } from "../http/envelope.js";
-import { shapeComment, parseInclude, attachUserReactions, loadUsers } from "../lib/shape.js";
+import { shapeComment, shapeReactionCounts, parseInclude, attachUserReactions, loadUsers } from "../lib/shape.js";
 import {
   parseBody,
   createCommentSchema,
@@ -312,8 +312,9 @@ async function toggleCommentReaction(c: any, type: string) {
   const res = await getDb().execute(
     sql`select toggle_reaction(${projectId}::uuid, 'comment'::reaction_target, ${id}::uuid, ${userId}::uuid, ${type}::reaction_type) as counts`
   );
+  const counts = (res as any)[0]?.counts;
   return {
-    reactionCounts: (res as any)[0]?.counts ?? null,
+    reactionCounts: counts ? shapeReactionCounts(counts) : null,
     userReaction: await currentReaction(projectId, id, userId),
   };
 }
@@ -333,7 +334,7 @@ async function clearCommentReaction(c: any) {
       )
     );
   const [row] = await getDb().select({ rc: comments.reactionCounts }).from(comments).where(eq(comments.id, id)).limit(1);
-  return { reactionCounts: row?.rc ?? null, userReaction: null };
+  return { reactionCounts: row ? shapeReactionCounts(row.rc) : null, userReaction: null };
 }
 
 async function currentReaction(projectId: string, id: string, userId: string) {

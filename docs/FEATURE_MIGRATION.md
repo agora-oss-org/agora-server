@@ -368,7 +368,7 @@ GET /:projectId/entities
 ```
 Built via `buildQueryParams` (`store/api/entityListsApi.ts:192-221`; strips `undefined`, omits
 `followedOnly` when false; only `sourceId`/`spaceId` forward explicit `null`). Params: `page`,
-`limit` (10 default, `useEntityList.ts:149`), `sortBy`, `sortByReaction` (one of the 8 reaction
+`limit` (10 default, `useEntityList.ts:149`), `sortBy`, `sortByReaction` (one of the 9 reaction
 types; default `upvote`; used by `top`/`controversial`), `sortDir` (`asc|desc`), `sortType`
 (`auto|numeric|text|boolean|timestamp`), `timeFrame`, `userId`, `followedOnly`, `sourceId`,
 `spaceId`, `spaceReputationId`, `spaceReputationDescendants`, `include`, the bracket-serialized

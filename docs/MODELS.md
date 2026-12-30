@@ -49,8 +49,8 @@ lastActive, createdAt, updatedAt, spaceReputation?`
 
 ## Reaction
 `id, projectId, targetType(entity|comment), targetId, userId, reactionType, createdAt, updatedAt, user?`
-- ReactionType (8): `upvote(+1) downvote(-1) like(+1) love(+2) wow(+1) sad(0) angry(0) funny(+1)` (→ reputation)
-- ReactionCounts: object with all 8 keys → number
+- ReactionType (9): `upvote(+1) downvote(-1) like(+1) love(+2) wow(+1) sad(0) angry(0) funny(+1) hug(+2)` (→ reputation)
+- ReactionCounts: object with all 9 keys → number (a type with none is `0`)
 
 ## Space / SpaceDetailed
 `id, projectId, shortId, slug?, name, description?, avatarFileId?, bannerFileId?, userId,
