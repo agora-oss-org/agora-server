@@ -10,6 +10,8 @@ import { io as connectClient, type Socket } from "socket.io-client";
 import { createApp } from "../../src/app.js";
 import { attachRealtime } from "../../src/realtime/socket.js";
 import { getDb } from "../../src/db/index.js";
+import { INBOX_NEWER_LIMIT } from "../../src/lib/chat-messages.js";
+import { setStorageForTest } from "../../src/lib/storage/index.js";
 import { chatMessages, conversationMembers, conversations, profiles, projects, reports, spaceMembers, spaces } from "../../src/db/schema/index.js";
 import { api, base, createProject, createUser, deleteProject, signToken } from "./helpers.js";
 
@@ -90,7 +92,7 @@ beforeAll(async () => {
   });
   io = attachRealtime(server as unknown as Parameters<typeof attachRealtime>[0]);
 });
-afterEach(() => { for (const s of open.splice(0)) s.close(); });
+afterEach(() => { setStorageForTest(null); for (const s of open.splice(0)) s.close(); });
 afterAll(async () => {
   io?.close();
   if (server) await new Promise<void>((r) => server.close(() => r()));
@@ -570,10 +572,11 @@ describe("hiding the message an inbox shows", () => {
     for (const events of notTold) expect(events).toEqual([]);
   });
 
-  it.each(PATHS)("when it is an older message or a thread reply and %s, only the open chat is told", async (_label, event, hide) => {
+  it.each(PATHS)("when it is a much older message or a thread reply and %s, only the open chat is told", async (_label, event, hide) => {
     const s = await scene();
     const older = (await send(s.author, s.id, "older")).body.id;
-    const newest = (await send(s.author, s.id, "newest")).body.id;
+    let newest = "";
+    for (let i = 0; i < INBOX_NEWER_LIMIT; i++) newest = (await send(s.author, s.id, `newer ${i}`)).body.id;
     const reply = (await send(s.author, s.id, "reply", { parentMessageId: newest })).body.id; // the latest of all, and in no inbox
     const inRoom = await connect(s.member);
     await joinRoom(inRoom, s.id);
@@ -584,8 +587,9 @@ describe("hiding the message an inbox shows", () => {
     expect(hiddenOnly(inbox)).toEqual([]);
   });
 
-  it("follows what the inbox shows: a later reply or removed message does not count, a later deleted one does", async () => {
+  it("follows what the inbox shows: later replies and removed messages do not count, later deleted ones do", async () => {
     const s = await scene();
+    const old = (await send(s.author, s.id, "0")).body.id;
     const [first, second, third] = [(await send(s.author, s.id, "1")).body.id, (await send(s.author, s.id, "2")).body.id, (await send(s.author, s.id, "3")).body.id];
     await send(s.author, s.id, "reply", { parentMessageId: first });
     const inbox = record(await connect(s.member));
@@ -595,10 +599,81 @@ describe("hiding the message an inbox shows", () => {
     expect(await shown()).toMatchObject({ id: second, content: "2" }); // a removed one gives way to the one before
     await byAuthor({ ...s, messageId: second });
     expect(await shown()).toMatchObject({ id: second, content: null }); // a deleted one keeps its place, blank
-    await byAuthor({ ...s, messageId: first });
     await byAuthor({ ...s, messageId: second }); // again: not news
+    for (let i = 3; i < INBOX_NEWER_LIMIT; i++) await send(s.author, s.id, "more");
+    await byAuthor({ ...s, messageId: first }); // one short of the limit: the reply and the removed one are not counted
+    await send(s.author, s.id, "one more");
+    await byAuthor({ ...s, messageId: old }); // past it, with the deleted ones counted
     await settle();
-    expect(hiddenOnly(inbox).map((e) => [e.event, e.payload.messageId])).toEqual([["message:removed", third], ["message:deleted", second]]);
+    expect(hiddenOnly(inbox).map((e) => [e.event, e.payload.messageId]))
+      .toEqual([["message:removed", third], ["message:deleted", second], ["message:deleted", first]]);
+  });
+
+  it("reaches an inbox that shows an older message, because its upload was slow and it was announced last", async () => {
+    const s = await scene();
+    const inbox = record(await connect(s.member));
+    let finish!: () => void;
+    const uploaded = new Promise<void>((r) => { finish = r; });
+    setStorageForTest({ put: async () => { await uploaded; return "https://api.test/slow"; }, publicUrl: () => "", move: async () => true, get: async () => null, remove: async () => {} });
+    const form = new FormData();
+    form.set("content", "slow");
+    form.set("files", new File(["x"], "a.txt", { type: "text/plain" }));
+    const sending = fetch(`http://localhost:${port}${C(s.id)}/messages`, { method: "POST", headers: { authorization: `Bearer ${s.author.token}` }, body: form });
+    let slow: string | undefined;
+    for (let i = 0; i < 100 && !slow; i++) {
+      await settle(20);
+      slow = (await getDb().select({ id: chatMessages.id }).from(chatMessages).where(eq(chatMessages.conversationId, s.id)))[0]?.id;
+    }
+    const quick = (await send(s.author, s.id, "quick")).body.id;
+    finish();
+    expect((await sending).status).toBe(201);
+    await settle();
+    expect(inbox.filter((e) => e.event === "message:created").map((e) => e.payload.id)).toEqual([quick, slow]); // so the row shows the slow one
+    expect((await inboxRow(s.member, s.id)).lastMessage.id).toBe(quick);
+
+    expect((await byAuthor({ ...s, messageId: slow! })).status).toBe(200);
+    await settle();
+    expect(hiddenOnly(inbox).map((e) => [e.event, e.payload.messageId])).toEqual([["message:deleted", slow]]);
+  });
+
+  it("a steward's escalation of a removed message announces nothing and keeps the first removal's record", async () => {
+    const s = await scene();
+    const messageId = (await send(s.author, s.id)).body.id;
+    const removal = async () => {
+      const [m] = await getDb().select().from(chatMessages).where(eq(chatMessages.id, messageId));
+      return [m!.moderationStatus, m!.moderationReason, m!.moderatedById, m!.moderatedAt];
+    };
+    const inbox = record(await connect(s.member));
+    expect((await byModerator({ ...s, messageId })).status).toBe(200);
+    const first = await removal();
+    expect(first[2]).toBe(owner.id);
+    const token = await signToken((await createUser(projectId)).id, "visitor", false, true);
+    const opened = await api("POST", `${B}/steward/cases`, { token, body: { subjectType: "message", subjectId: messageId, summary: "x" } });
+    for (const reason of ["mine", "again"]) { // the second is a repeated escalation
+      const r = await api("POST", `${B}/steward/cases/${opened.body.id}/escalate`, { token, body: { reason } });
+      expect([r.status, r.body.state, r.body.outcome]).toEqual([200, "closed", "escalated"]);
+    }
+    expect(await removal()).toEqual(first);
+    await settle();
+    expect(hiddenOnly(inbox)).toHaveLength(1);
+
+    // A message that is not there is still a 404.
+    const missing = await api("POST", `${B}/steward/cases`, { token, body: { subjectType: "message", subjectId: crypto.randomUUID(), summary: "x" } });
+    expect(outcome(await api("POST", `${B}/steward/cases/${missing.body.id}/escalate`, { token, body: {} }))).toEqual([404, "steward/subject-not-found"]);
+  });
+
+  it("removed together with a ban, the banned author hears that they are out and not of the removal", async () => {
+    const s = await scene();
+    const messageId = (await send(s.author, s.id)).body.id;
+    const reportId = await reported({ messageId });
+    const inRoom = await connect(s.author);
+    await joinRoom(inRoom, s.id);
+    const authorSees = [inRoom, await connect(s.author)].map(record);
+    const memberSees = record(await connect(s.member));
+    expect((await api("PATCH", `${B}/spaces/${s.spaceId}/chat/reports/${reportId}`, { token: owner.token, body: { actions: ["remove-message", "ban-user"] } })).status).toBe(200);
+    await settle();
+    for (const events of authorSees) expect(events).toEqual([{ event: "member:left", payload: { conversationId: s.id, userId: s.author.id } }]);
+    expect(memberSees.map((e) => e.event)).toEqual(["message:removed"]);
   });
 
   it("reaches the other person of a direct chat, and nobody who left a group", async () => {

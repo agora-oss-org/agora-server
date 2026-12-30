@@ -258,15 +258,16 @@ export function emitToUser<E extends keyof ServerToClientEvents>(
   ioRef?.to(userRoom(projectId, userId)).emit(event, ...args);
 }
 
-// Rooms a `message:created`, a `conversation:deleted` or the newest message's `message:deleted` / `message:removed` must reach: the conversation room (active thread viewers) + every member's
-// user room (inbox-only observers, who never join the conversation room). socket.io unions an array of
-// rooms, so a socket present in several gets exactly ONE delivery.
+// Rooms a `message:created`, a `conversation:deleted`, or the `message:deleted` / `message:removed` of a message an inbox
+// may show must reach: the conversation room (active thread viewers) + every member's user room (inbox-only
+// observers, who never join the conversation room). socket.io unions an array of rooms, so a socket present in
+// several gets exactly ONE delivery.
 export function conversationAndInboxRooms(conversationId: string, projectId: string, memberUserIds: string[]): string[] {
   return [room(conversationId), ...memberUserIds.map((u) => userRoom(projectId, u))];
 }
 
 // `message:deleted` / `message:removed` for the room, and for the inboxes of the people named (none when the message is
-// not the one their row shows). Use announceMessageHidden (lib/chat-messages.ts), which decides who that is. One emit
+// too old to be in their row). Use announceMessageHidden (lib/chat-messages.ts), which decides who that is. One emit
 // over all the rooms: a socket in several gets it once.
 export function emitMessageHidden<E extends "message:deleted" | "message:removed">(
   conversationId: string, projectId: string, inboxUserIds: string[], event: E, ...args: Parameters<ServerToClientEvents[E]>

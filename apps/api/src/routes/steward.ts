@@ -269,7 +269,6 @@ export const stewardRoutes = new Hono<{ Variables: Variables }>()
       moderatedById: c.var.auth!.userId, moderatedByType: "user" as const,
     };
     let removed = false;
-    let hiddenMessage: Parameters<typeof announceMessageHidden>[0] | undefined;
     if (row.subjectType === "entity") {
       const [u] = await getDb().update(entities).set(mod)
         .where(and(eq(entities.projectId, c.var.projectId), eq(entities.id, row.subjectId))).returning({ id: entities.id });
@@ -279,14 +278,21 @@ export const stewardRoutes = new Hono<{ Variables: Variables }>()
         .where(and(eq(comments.projectId, c.var.projectId), eq(comments.id, row.subjectId))).returning({ id: comments.id });
       removed = !!u;
     } else {
+      const subject = and(eq(chatMessages.projectId, c.var.projectId), eq(chatMessages.id, row.subjectId));
+      // One already removed keeps the first removal's record and is not announced again (as removeMessage in
+      // lib/reports.ts); the case closes all the same.
       const [u] = await getDb().update(chatMessages).set(mod)
-        .where(and(eq(chatMessages.projectId, c.var.projectId), eq(chatMessages.id, row.subjectId)))
+        .where(and(subject, sql`${chatMessages.moderationStatus} is distinct from 'removed'`))
         .returning({ id: chatMessages.id, projectId: chatMessages.projectId, conversationId: chatMessages.conversationId, parentMessageId: chatMessages.parentMessageId });
-      removed = !!u;
-      hiddenMessage = u;
+      removed = !!u || (await getDb().select({ id: chatMessages.id }).from(chatMessages).where(subject).limit(1)).length > 0;
+      if (u) {
+        // Straight after the write: if something below fails, trying again would not announce it. Connected chat
+        // clients drop the message live (entities/comments hide on next read).
+        relocateHiddenFilesAsync({ projectId: u.projectId, messageId: u.id });
+        await announceMessageHidden(u);
+      }
     }
     if (!removed) throw Errors.notFound("steward/subject-not-found", "Case subject content not found");
-    if (hiddenMessage) relocateHiddenFilesAsync({ projectId: c.var.projectId, messageId: row.subjectId });
 
     const [updated] = await getDb().update(stewardCases).set({
       outcome: "escalated", state: "closed", closedAt: new Date(), resolutionNote: reason, updatedAt: new Date(),
@@ -303,8 +309,6 @@ export const stewardRoutes = new Hono<{ Variables: Variables }>()
       await getDb().update(reports).set({ resolvedAt: new Date(), resolvedById: c.var.auth!.userId, resolution: "actioned" })
         .where(and(eq(reports.projectId, c.var.projectId), closes, isNull(reports.resolvedAt), notAboutOwnMessage(c.var.auth!.userId)));
     }
-    // Tell connected chat clients to drop the removed message live (entities/comments hide on next read).
-    if (hiddenMessage) await announceMessageHidden(hiddenMessage);
     await notifyStewardCaseEvent(c.var.projectId, {
       kind: "closed", caseId: row.id, actorId: c.var.auth!.userId, outcome: "escalated",
       complainantId: row.complainantId, respondentId: row.respondentId, subjectType: row.subjectType,

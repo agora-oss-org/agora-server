@@ -153,10 +153,11 @@ For client authors:
   the open conversation with the preview when a message arrives, so a chat lost its member count.
 - **`conversation:deleted` reaches everyone who had access**, not only those with the chat open, and is sent
   when a space with a chat is deleted. Until now the chat stayed in the inbox until a refresh.
-- **`message:deleted` and `message:removed` reach the inbox when the newest message is hidden.** They went only to
+- **`message:deleted` and `message:removed` reach the inbox when a recent message is hidden.** They went only to
   people with the chat open, so everyone else's inbox kept showing the deleted words until a refresh. They now also go to
-  each person with access, once, with the same payload (ids, no words). Hiding an older message still tells only the
-  open chat.
+  each person with access, once, with the same payload (ids, no words). Hiding one with 5 or more newer messages, or a
+  thread reply, still tells only the open chat. **Client impact:** the message named may not be the one your inbox row
+  shows; match `messageId`.
 - **Reporting a chat message through `POST /reports`** (`targetType: "message"`), which the SDK's
   `useCreateReport` sends and the server refused. The report carries the space of the space's chat it came
   from, so its moderators get it. Reporting the same message again returns the open report.
@@ -252,6 +253,8 @@ For client authors:
   stays the space's chat; whoever planted it has no rights in it unless the space gives them.
 
 ### Fixed
+- **A steward's escalation of a chat message that was already removed changes nothing on it.** It replaced who removed it
+  and why, and sent `message:removed` again. The case still closes.
 - **A message sent while its chat was being deleted is no longer announced.** Its words could still go out in
   `message:created` and the webhook, with a push. Now nothing goes out and the sender gets
   `404 chat/conversation-not-found`; it was a `500` when the chat was gone before the message was stored.
