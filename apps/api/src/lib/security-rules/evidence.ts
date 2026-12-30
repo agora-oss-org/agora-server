@@ -7,7 +7,8 @@ export const EVIDENCE_SAMPLE_MAX = 20;
 
 const WINDOW = ["windowStart", "windowEnd"] as const;
 
-/** `min…` and `threshold` are the settings the rule ran with; the rest is what it measured. */
+/** `min…` and `threshold` are the settings the rule ran with; the rest is what it measured.
+ *  `signInsSince`: how far back counted sign-ins may lie, which is before `windowStart`. */
 export const EVIDENCE_KEYS: Record<SecurityRuleKey, readonly string[]> = {
   signup_flood_ip: [...WINDOW, "threshold", "attempts", "rejected", "sampleEmails", "sampleProfileIds"],
   signup_flood_domain: [...WINDOW, "threshold", "attempts", "sampleEmails", "sampleIps"],
@@ -17,7 +18,7 @@ export const EVIDENCE_KEYS: Record<SecurityRuleKey, readonly string[]> = {
   token_replay: [...WINDOW, "events", "sampleIps"],
   scraper_reads: [],
   dormant_burst: [],
-  takeover_hint: [...WINDOW, "signIns", "sampleIps"],
+  takeover_hint: [...WINDOW, "signInsSince", "signIns", "sampleIps"],
   reset_new_network: [...WINDOW, "resets", "sampleIps"],
 };
 

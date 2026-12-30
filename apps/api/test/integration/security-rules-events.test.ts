@@ -54,30 +54,40 @@ describe("security event rules", () => {
   const guessedFrom = (i: number) => ({ ip: `192.0.2.${1 + (i % 3)}` });
   const cases: {
     key: SecurityRuleKey; below: Row[]; extra: Row; subjectType: string; subjectValue: string; count: number;
+    /** Every evidence key besides the window, so that a column the allowlist drops is noticed. */
+    evidenceKeys: string[];
   }[] = [
-    { key: "signup_flood_ip", below: signups(4), extra: signups(5)[4]!, subjectType: "ip", subjectValue: IP, count: 5 },
+    {
+      key: "signup_flood_ip", below: signups(4), extra: { ...signups(5)[4]!, profileId: someone },
+      subjectType: "ip", subjectValue: IP, count: 5,
+      evidenceKeys: ["threshold", "attempts", "rejected", "sampleEmails", "sampleProfileIds"],
+    },
     {
       key: "signup_flood_domain", below: signups(19), extra: signups(20)[19]!,
       subjectType: "email_domain", subjectValue: "example.com", count: 20,
+      evidenceKeys: ["threshold", "attempts", "sampleEmails", "sampleIps"],
     },
     {
       key: "login_guessing_source",
       below: failedLogins(9, (i) => ({ identifier: `u${i}@example.com` })),
       extra: failedLogins(1, () => ({ identifier: "u9@example.com" }))[0]!,
       subjectType: "ip", subjectValue: IP, count: 10,
+      evidenceKeys: ["minDistinctEmails", "distinctEmails", "failures", "sampleEmails"],
     },
     {
       key: "login_guessing_target", below: failedLogins(9, guessedFrom), extra: failedLogins(1, guessedFrom)[0]!,
       subjectType: "email", subjectValue: "victim@example.com", count: 10,
+      evidenceKeys: ["minFailures", "minDistinctIps", "failures", "distinctIps", "sampleIps"],
     },
     {
       key: "login_guessing_pair", below: failedLogins(19), extra: failedLogins(1)[0]!,
       subjectType: "ip", subjectValue: IP, count: 20,
+      evidenceKeys: ["minFailures", "failures", "sampleEmails"],
     },
     {
       key: "token_replay", below: [],
       extra: { eventType: "token_reuse_detected", outcome: "failure", profileId: someone, ip: IP, detail: { reason: "rotated" } },
-      subjectType: "profile", subjectValue: someone, count: 1,
+      subjectType: "profile", subjectValue: someone, count: 1, evidenceKeys: ["events", "sampleIps"],
     },
     {
       key: "takeover_hint",
@@ -86,16 +96,16 @@ describe("security event rules", () => {
         { eventType: "login", profileId: someone, ip: NEW_IP, ago: 20 },
       ],
       extra: { eventType: "password_change", profileId: someone, ip: NEW_IP },
-      subjectType: "profile", subjectValue: someone, count: 1,
+      subjectType: "profile", subjectValue: someone, count: 1, evidenceKeys: ["signInsSince", "signIns", "sampleIps"],
     },
     {
       key: "reset_new_network", below: [{ eventType: "login", profileId: someone, ip: HOME_IP, ago: 5000 }],
       extra: { eventType: "password_reset_complete", profileId: someone, ip: NEW_IP },
-      subjectType: "profile", subjectValue: someone, count: 1,
+      subjectType: "profile", subjectValue: someone, count: 1, evidenceKeys: ["resets", "sampleIps"],
     },
   ];
 
-  describe.each(cases)("$key", ({ key, below, extra, subjectType, subjectValue, count }) => {
+  describe.each(cases)("$key", ({ key, below, extra, subjectType, subjectValue, count, evidenceKeys }) => {
     it("stays quiet one step under the threshold", async () => {
       if (below.length) await seed(below);
       expect(await run(key)).toEqual([]);
@@ -108,6 +118,7 @@ describe("security event rules", () => {
       expect(matches[0]!.evidence).toMatchObject({
         windowStart: "2026-12-10T11:00:00.000Z", windowEnd: NOW.toISOString(),
       });
+      expect(Object.keys(matches[0]!.evidence).sort()).toEqual(["windowStart", "windowEnd", ...evidenceKeys].sort());
     });
 
     it("ignores another project's rows", async () => {
@@ -302,8 +313,27 @@ describe("security event rules", () => {
       expect(await run("takeover_hint")).toEqual([]);
     });
 
-    it("measures the gap from the sign-in, which may be older than the window itself", async () => {
-      await seed([home, { ...signIn, ago: 65 }, change]);
+    it("does not take linking a provider for a sign-in", async () => {
+      await seed([home, { ...signIn, eventType: "oauth_login", detail: { provider: "google", flow: "link" } }, change]);
+      expect(await run("takeover_hint")).toEqual([]);
+    });
+
+    it.each([{ flow: "signin" }, {}])("counts an oauth_login with detail %j", async (detail) => {
+      await seed([home, { ...signIn, eventType: "oauth_login", detail }, change]);
+      expect(await run("takeover_hint")).toHaveLength(1);
+    });
+
+    it("needs the change inside the window; the sign-in may be older, and the evidence says how far back", async () => {
+      await seed([home, { ...signIn, ago: 70 }, { ...change, ago: 60 }]);
+      expect(await run("takeover_hint")).toEqual([]);
+      await seed([{ ...change, ago: 59 }]);
+      expect(await run("takeover_hint")).toMatchObject([
+        { count: 1, evidence: { signInsSince: "2026-12-10T10:00:00.000Z", windowStart: "2026-12-10T11:00:00.000Z" } },
+      ]);
+    });
+
+    it("matches a change exactly the window length after the sign-in", async () => {
+      await seed([home, { ...signIn, ago: 70 }, change]);
       expect(await run("takeover_hint")).toHaveLength(1);
     });
 
@@ -312,6 +342,13 @@ describe("security event rules", () => {
       expect(await run("takeover_hint")).toEqual([]);
     });
   });
+
+  it.each(cases.filter((c) => c.key === "takeover_hint" || c.key === "reset_new_network"))(
+    "$key: the same account id and IP in another project do not make the IP known", async ({ key, below, extra }) => {
+      await seed([{ eventType: "login", profileId: someone, ip: NEW_IP, ago: 4000 }], otherProjectId);
+      await seed([...below, extra]);
+      expect(await run(key)).toHaveLength(1);
+    });
 
   describe("reset_new_network", () => {
     const reset: Row = { eventType: "password_reset_complete", profileId: someone, ip: NEW_IP };

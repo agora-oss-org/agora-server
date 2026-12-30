@@ -28,11 +28,14 @@ interface RuleDefinition<K extends WindowedRuleKey> {
   subject: (value: string) => Subject;
   /** The evidence key the headline count is stored under. */
   countAs: string;
-  /** The thresholds the rule ran with, as evidence. */
-  thresholds?: (rule: SecurityRuleConfig<K>) => Record<string, number>;
+  /** What the rule ran with (thresholds, extra bounds), as evidence. */
+  settings?: (rule: SecurityRuleConfig<K>, windowStart: string) => Record<string, number | string>;
   /** Selects `subject` and `count`, one row per subject; any other column is evidence. */
   query: (input: QueryInput<K>) => SQL;
 }
+
+const minutesBefore = (iso: string, minutes: number): string =>
+  new Date(Date.parse(iso) - minutes * 60_000).toISOString();
 
 function eventRule<K extends WindowedRuleKey>(def: RuleDefinition<K>): Rule {
   return {
@@ -40,8 +43,8 @@ function eventRule<K extends WindowedRuleKey>(def: RuleDefinition<K>): Rule {
     source: "ledger",
     async run({ projectId, now, config, limit }) {
       const rule = config.rules[def.key] as SecurityRuleConfig<K>;
-      const windowStart = new Date(now.getTime() - rule.windowMinutes * 60_000).toISOString();
       const windowEnd = now.toISOString();
+      const windowStart = minutesBefore(windowEnd, rule.windowMinutes);
       const inWindow = sql`e.project_id = ${projectId}::uuid
         and e.occurred_at > ${windowStart}::timestamptz and e.occurred_at <= ${windowEnd}::timestamptz`;
 
@@ -53,7 +56,7 @@ function eventRule<K extends WindowedRuleKey>(def: RuleDefinition<K>): Rule {
         ...def.subject(subject),
         count,
         evidence: buildEvidence(def.key, {
-          windowStart, windowEnd, ...def.thresholds?.(rule), ...measured, [def.countAs]: count,
+          windowStart, windowEnd, ...def.settings?.(rule, windowStart), ...measured, [def.countAs]: count,
         }),
       }));
     },
@@ -73,7 +76,7 @@ const signupFloodIp = eventRule({
   key: "signup_flood_ip",
   subject: ipSubject,
   countAs: "attempts",
-  thresholds: ({ threshold }) => ({ threshold }),
+  settings: ({ threshold }) => ({ threshold }),
   // A first sign-in through a provider creates an account without a `signup` row.
   query: ({ config, rule, inWindow }) => sql`
     select ${ipGroupExpr(IP)} as "subject", count(*)::int as "count",
@@ -92,7 +95,7 @@ const signupFloodDomain = eventRule({
   key: "signup_flood_domain",
   subject: emailDomainSubject,
   countAs: "attempts",
-  thresholds: ({ threshold }) => ({ threshold }),
+  settings: ({ threshold }) => ({ threshold }),
   query: ({ config, rule, inWindow }) => {
     // Drizzle renders a JS array as a parenthesised list, not an array literal: bind each value.
     const publicDomains = sql.join(effectivePublicMailDomains(config).map((d) => sql`${d}::text`), sql`, `);
@@ -113,7 +116,7 @@ const loginGuessingSource = eventRule({
   key: "login_guessing_source",
   subject: ipSubject,
   countAs: "distinctEmails",
-  thresholds: ({ distinctEmails }) => ({ minDistinctEmails: distinctEmails }),
+  settings: ({ distinctEmails }) => ({ minDistinctEmails: distinctEmails }),
   query: ({ rule, inWindow }) => sql`
     select ${ipGroupExpr(IP)} as "subject", count(distinct ${EMAIL})::int as "count",
       count(*)::int as "failures", ${sample(EMAIL)} as "sampleEmails"
@@ -127,7 +130,7 @@ const loginGuessingTarget = eventRule({
   key: "login_guessing_target",
   subject: emailSubject,
   countAs: "failures",
-  thresholds: ({ failures, distinctIps }) => ({ minFailures: failures, minDistinctIps: distinctIps }),
+  settings: ({ failures, distinctIps }) => ({ minFailures: failures, minDistinctIps: distinctIps }),
   query: ({ rule, inWindow }) => sql`
     select ${EMAIL} as "subject", count(*)::int as "count",
       count(distinct e.ip)::int as "distinctIps", ${SAMPLE_IPS} as "sampleIps"
@@ -141,7 +144,7 @@ const loginGuessingPair = eventRule({
   key: "login_guessing_pair",
   subject: ipSubject,
   countAs: "failures",
-  thresholds: ({ failures }) => ({ minFailures: failures }),
+  settings: ({ failures }) => ({ minFailures: failures }),
   // One match per IP, however many emails it hammers: the count is the worst of them.
   query: ({ rule, inWindow }) => sql`
     select p.source as "subject", max(p.failures) as "count",
@@ -179,29 +182,32 @@ const fromNewIp = (projectId: string): SQL => {
     and not exists (${earlier} and h.ip = e.ip)`;
 };
 
+/** The password change is the event inside the window. The sign-in may precede it by up to the same
+ *  number of minutes again, so a change long after the sign-in is still seen by several runs. */
+const signInsSince = (rule: SecurityRuleConfig<"takeover_hint">, windowStart: string): string =>
+  minutesBefore(windowStart, rule.windowMinutes);
+
 const takeoverHint = eventRule({
   key: "takeover_hint",
   subject: profileSubject,
   countAs: "signIns",
-  // The password change is the event inside the window. The sign-in may precede it by up to the same
-  // number of minutes again, so a change long after the sign-in is still seen by several runs.
-  query: ({ projectId, rule, windowStart, windowEnd }) => {
-    const gap = sql`make_interval(mins => ${rule.windowMinutes}::int)`;
-    return sql`
-      select e.profile_id::text as "subject", count(*)::int as "count", ${SAMPLE_IPS} as "sampleIps"
-      from security_events e
-      where e.project_id = ${projectId}::uuid
-        and e.occurred_at > ${windowStart}::timestamptz - ${gap} and e.occurred_at <= ${windowEnd}::timestamptz
-        and e.event_type in ('login', 'oauth_login', 'external_login') and e.outcome = 'success'
-        and exists (
-          select 1 from security_events c
-          where c.project_id = ${projectId}::uuid and c.profile_id = e.profile_id
-            and c.event_type = 'password_change' and c.outcome = 'success'
-            and c.occurred_at > ${windowStart}::timestamptz and c.occurred_at <= ${windowEnd}::timestamptz
-            and c.occurred_at > e.occurred_at and c.occurred_at <= e.occurred_at + ${gap})
-        and ${fromNewIp(projectId)}
-      group by 1`;
-  },
+  settings: (rule, windowStart) => ({ signInsSince: signInsSince(rule, windowStart) }),
+  // Linking a provider to a signed-in account is an `oauth_login` row too, told apart by its flow.
+  query: ({ projectId, rule, windowStart, windowEnd }) => sql`
+    select e.profile_id::text as "subject", count(*)::int as "count", ${SAMPLE_IPS} as "sampleIps"
+    from security_events e
+    where e.project_id = ${projectId}::uuid
+      and e.occurred_at > ${signInsSince(rule, windowStart)}::timestamptz and e.occurred_at <= ${windowEnd}::timestamptz
+      and e.event_type in ('login', 'oauth_login', 'external_login') and e.outcome = 'success'
+      and e.detail->>'flow' is distinct from 'link'
+      and exists (
+        select 1 from security_events c
+        where c.project_id = ${projectId}::uuid and c.profile_id = e.profile_id
+          and c.event_type = 'password_change' and c.outcome = 'success'
+          and c.occurred_at > ${windowStart}::timestamptz and c.occurred_at <= ${windowEnd}::timestamptz
+          and c.occurred_at > e.occurred_at and c.occurred_at <= e.occurred_at + make_interval(mins => ${rule.windowMinutes}::int))
+      and ${fromNewIp(projectId)}
+    group by 1`,
 });
 
 const resetNewNetwork = eventRule({
