@@ -7,6 +7,57 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrading: security detection
+- **Run migration `0078`** with the others before starting the new API. It adds `security_flags`, `security_detector_runs`,
+  `security_alert_deliveries` and `projects.security_config`. The API's role must own the new tables: if you migrate as
+  another role, change their owner afterwards.
+- **Schedule the check.** The bundled `cron` service calls `POST /internal/cron/security-detect` every 2 minutes and needs
+  `CRON_SECRET`. Without that service, schedule the endpoint yourself (header `X-Cron-Secret`), or
+  `scripts/security-detect.mjs` from a source checkout, or nothing is detected.
+- **Set an alert address in the admin app's Settings → Security, or nobody is told.** All ten rules are on from the
+  start, but flags then appear only in the Security tab.
+- **Update your privacy notice**: flags hold IP addresses and emails for `SECURITY_EVENT_RETENTION_DAYS` after they were
+  last seen, and alerts send them to the address you set.
+
+### Changed
+- **The security ledger purge also deletes flags and alert records** older than `SECURITY_EVENT_RETENTION_DAYS`, flags
+  of every status by when they were last seen. `POST /internal/cron/purge-security-ledger` answers `flags` and
+  `deliveries` counts as well.
+- **The signal ledger reads reject unknown query parameters** with `400 security/invalid-filter`; they were
+  ignored before, so a misspelt filter returned unfiltered rows.
+
+### Added
+- **Security detection.** Ten rules read the signal ledger every 2 minutes and raise a flag for sign-up floods, password
+  guessing, replayed session tokens, possible scraping, dormant accounts that suddenly get busy, sign-ins from a new
+  network followed by a password change, and password resets from a new network. A flag is updated while its rule
+  keeps matching and expires after 24 hours without a match. **It only informs**: nothing is blocked or suspended.
+  What each rule catches and misses: `docs/SECURITY.md`, *Security detection and alerts*.
+- **Admin app: a Security tab** for project admins and operators (hidden from settings-read-only logins): the
+  flags with their evidence in plain words, dismiss (silences that rule for that subject for 24 hours) and note, a
+  search over the sign-in events and hourly activity, and a banner saying whether detection is running. The
+  admin app now asks Umami to leave query strings out of pageviews, as they can hold an IP address or email here.
+- **Admin app: Settings → Security**: each rule's switch, severity and thresholds with a reset, the sign-up settings,
+  the alert address and a test alert. Project owners change them; other project admins read only.
+- **Security alerts**: new medium and high flags go to the project's alert address as signed JSON, a Slack message or
+  an ntfy notification, at most one per rule per cooldown (30 minutes by default). A failed alert is tried again on
+  later runs, 5 times in all. **Alerts carry IP addresses and emails to that address**, which may be a third party.
+- **The API behind them** (project admins, not settings-read-only logins): `GET /admin/security/flags` and `/flags/:id`,
+  `POST /flags/:id/dismiss`, `PATCH /flags/:id` (note), `GET /admin/security/status`, `GET` / `PATCH /settings/security`,
+  and `POST /admin/security/alerts/test`. Saving the settings and sending a test need a project owner. The alert address,
+  secret and token are never returned, and pointing the address at another origin drops the stored secret and token.
+  Details: `docs/MANIFEST.md`, *admin/security*.
+- **`POST /internal/cron/security-detect`** and `scripts/security-detect.mjs`, either of which runs the rules, and two
+  counters, `agora_security_flags_raised_total` and `agora_security_rule_failures_total`.
+- `SECURITY_ALERT_ALLOW_PRIVATE_TARGETS` (default `false`): lets security alerts reach private addresses, for every
+  project on the deployment. Anything other than `true`, `false` or empty stops the server at boot.
+- **Signal ledger reads take `ipRange`** (CIDR, IPv4 or IPv6) on `GET /admin/security/events` and `/activity`.
+- **`token_reuse_detected` records why:** `detail.reason` is `rotated` or `revoked`.
+- **The auth user carries `settingsReadonly`** (sign-in, sign-up and token refresh responses).
+
+### Security
+- **Link previews and alert targets refuse IPv6 addresses that embed a private IPv4 one** (NAT64 `64:ff9b::/96`, 6to4
+  `2002::/16`, IPv4-compatible `::/96`), which could reach an internal host through a translator or tunnel.
+
 ## [0.25.0] - 2026-12-30
 
 ### Upgrading: standard chat
@@ -71,24 +122,7 @@ For client authors:
   can answer `404 secure-chat/recipient-not-found`; and a token of another project is `401 auth/unauthorized`, at the
   `/secure` handshake `unauthorized`.
 
-### Upgrading: security detection
-- **Run migration `0078`** with the others before starting the new API. It adds `security_flags`, `security_detector_runs`,
-  `security_alert_deliveries` and `projects.security_config`. The API's role must own the new tables: if you migrate as
-  another role, change their owner afterwards.
-- **Schedule the check.** The bundled `cron` service calls `POST /internal/cron/security-detect` every 2 minutes and needs
-  `CRON_SECRET`. Without that service, schedule the endpoint yourself (header `X-Cron-Secret`), or
-  `scripts/security-detect.mjs` from a source checkout, or nothing is detected.
-- **Set an alert address in the admin app's Settings → Security, or nobody is told.** All ten rules are on from the
-  start, but flags then appear only in the Security tab.
-- **Update your privacy notice**: flags hold IP addresses and emails for `SECURITY_EVENT_RETENTION_DAYS` after they were
-  last seen, and alerts send them to the address you set.
-
 ### Changed
-- **The security ledger purge also deletes flags and alert records** older than `SECURITY_EVENT_RETENTION_DAYS`, flags
-  of every status by when they were last seen. `POST /internal/cron/purge-security-ledger` answers `flags` and
-  `deliveries` counts as well.
-- **The signal ledger reads reject unknown query parameters** with `400 security/invalid-filter`; they were
-  ignored before, so a misspelt filter returned unfiltered rows.
 - **A space member's `joinedAt` is when they became a member**: approving a join request and lifting a ban now
   set it. It was when they asked to join, or first joined, so member lists order them by the new date.
 - **Deleting a chat message hides it and keeps it**, whatever `CONTENT_DELETE_MODE` says, so a moderator can
@@ -161,32 +195,6 @@ For client authors:
   the same `404` instead of a `500`.
 
 ### Added
-- **Security detection.** Ten rules read the signal ledger every 2 minutes and raise a flag for sign-up floods, password
-  guessing, replayed session tokens, possible scraping, dormant accounts that suddenly get busy, sign-ins from a new
-  network followed by a password change, and password resets from a new network. A flag is updated while its rule
-  keeps matching and expires after 24 hours without a match. **It only informs**: nothing is blocked or suspended.
-  What each rule catches and misses: `docs/SECURITY.md`, *Security detection and alerts*.
-- **Admin app: a Security tab** for project admins and operators (hidden from settings-read-only logins): the
-  flags with their evidence in plain words, dismiss (silences that rule for that subject for 24 hours) and note, a
-  search over the sign-in events and hourly activity, and a banner saying whether detection is running. The
-  admin app now asks Umami to leave query strings out of pageviews, as they can hold an IP address or email here.
-- **Admin app: Settings → Security**: each rule's switch, severity and thresholds with a reset, the sign-up settings,
-  the alert address and a test alert. Project owners change them; other project admins read only.
-- **Security alerts**: new medium and high flags go to the project's alert address as signed JSON, a Slack message or
-  an ntfy notification, at most one per rule per cooldown (30 minutes by default). A failed alert is tried again on
-  later runs, 5 times in all. **Alerts carry IP addresses and emails to that address**, which may be a third party.
-- **The API behind them** (project admins, not settings-read-only logins): `GET /admin/security/flags` and `/flags/:id`,
-  `POST /flags/:id/dismiss`, `PATCH /flags/:id` (note), `GET /admin/security/status`, `GET` / `PATCH /settings/security`,
-  and `POST /admin/security/alerts/test`. Saving the settings and sending a test need a project owner. The alert address,
-  secret and token are never returned, and pointing the address at another origin drops the stored secret and token.
-  Details: `docs/MANIFEST.md`, *admin/security*.
-- **`POST /internal/cron/security-detect`** and `scripts/security-detect.mjs`, either of which runs the rules, and two
-  counters, `agora_security_flags_raised_total` and `agora_security_rule_failures_total`.
-- `SECURITY_ALERT_ALLOW_PRIVATE_TARGETS` (default `false`): lets security alerts reach private addresses, for every
-  project on the deployment. Anything other than `true`, `false` or empty stops the server at boot.
-- **Signal ledger reads take `ipRange`** (CIDR, IPv4 or IPv6) on `GET /admin/security/events` and `/activity`.
-- **`token_reuse_detected` records why:** `detail.reason` is `rotated` or `revoked`.
-- **The auth user carries `settingsReadonly`** (sign-in, sign-up and token refresh responses).
 - **`POST /chat/conversations` answers the creator's inbox row**: `currentMember`, `unreadCount`, `lastMessage` and
   `otherMembers` besides what it answered before. The SDK's `createGroup` puts the reply straight into its inbox,
   where a new group had no members to name it by and its creator no admin role.
@@ -231,8 +239,6 @@ For client authors:
   run the same handler (`lib/space-conversation.ts`).
 
 ### Security
-- **Link previews and alert targets refuse IPv6 addresses that embed a private IPv4 one** (NAT64 `64:ff9b::/96`, 6to4
-  `2002::/16`, IPv4-compatible `::/96`), which could reach an internal host through a translator or tunnel.
 - **Secure chat refuses a token minted for another project**, on every REST route and at the `/secure` handshake
   (`401 auth/unauthorized`, `unauthorized`), as the API does. On a deployment with several projects, someone signed in to one
   who knew a user's id in another could list their devices, use up their one-time keys and start a conversation
