@@ -25,8 +25,9 @@ describe.each([
     expect((await loadEnv(name, "30"))[name]).toBe(30);
   });
 
+  // Narrowed to the one value: a failed assertion would otherwise print the whole env, secrets included.
   it.each(["0", "-1", "forever"])("rejects %s", async (value) => {
-    await expect(loadEnv(name, value)).rejects.toThrow(name);
+    await expect(loadEnv(name, value).then((env) => env[name])).rejects.toThrow(name);
   });
 });
 
@@ -43,7 +44,7 @@ describe("SECURITY_ALERT_ALLOW_PRIVATE_TARGETS", () => {
   });
 
   // It opens the server to its own network, so anything but the exact words is refused at boot.
-  // Narrowed to the one value: a failed assertion would otherwise print the whole env, secrets included.
+  // Narrowed to the one value, as above.
   it.each(["TRUE", "1", "0", "yes", "no", " true"])("rejects %j", async (value) => {
     await expect(loadEnv(name, value).then((env) => env[name])).rejects.toThrow(name);
   });

@@ -382,14 +382,16 @@ describe("security alerts", () => {
       await seed(1);
       await seed(1, { rule: "scraper_reads" });
       await seed(1, { rule: "token_replay" });
-      const slowRun = (ms: number) => sendAlertsForProject(projectId, after(ms), { budgetMs: 60 });
-      answer = { status: 500, delayMs: 120 };
+      // The budget must outlast the queries before the first send, even on a remote database, and the delay
+      // must outlast the budget but not the 5 s send timeout.
+      const slowRun = (ms: number) => sendAlertsForProject(projectId, after(ms), { budgetMs: 2000 });
+      answer = { status: 500, delayMs: 2500 };
       await slowRun(0);
       expect(payloads().map((p) => p.rule)).toEqual(["login_guessing_source"]);
       expect((await flags()).filter((f) => f.alertSeverity === null)).toHaveLength(2);
       expect(await deliveries()).toHaveLength(1);
 
-      answer = { status: 200, delayMs: 120 };
+      answer = { status: 200, delayMs: 2500 };
       await slowRun(2 * MINUTE); // the retry uses it up
       expect(captured).toHaveLength(2);
       answer = { status: 200 };
