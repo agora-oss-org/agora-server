@@ -171,9 +171,12 @@ How Agora is *designed* to be secure — useful context for both operators and r
   client and the data.
 - **Chat reports reach only those who handle them.** Reporting needs access to the message; a report on a
   space's chat goes to that space's owner, active admins and moderators, and project admins, and one on a
-  direct or group message to project admins. The person reported never sees the report, whatever their role,
-  because it names the reporter. `GET /reports/moderated` is the only route that serves a chat message's
-  content after its author deleted it (`apps/api/src/lib/reports.ts`).
+  direct or group message to project admins. The person reported never sees the report, or a steward case
+  opened from it, whatever their role, because both name the reporter; the report stores the author, so
+  deleting the message changes nothing. (A steward who opens a case by hand and names a complainant is
+  outside this.) A report keeps the reported words as they were at filing. `GET /reports/moderated` is the
+  only route that serves them, or a chat message's content after its author deleted it
+  (`apps/api/src/lib/reports.ts`), and the RLS self-read of `reports` leaves those columns out (`0070`).
 - **Private by default (auth wall).** Every `/v7/:projectId/*` request requires an authenticated
   account. The gate is `authWall` (`packages/core/src/middleware/auth.ts`), mounted group-wide; its
   `AUTH_WALL_ALLOWLIST` constant is the API's entire anonymous surface (the pre-sign-in flows:

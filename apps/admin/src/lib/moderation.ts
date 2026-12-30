@@ -1,6 +1,6 @@
 // Moderation data access. Listing the queues uses the role-scoped /reports endpoints; taking action
 // uses the space-scoped moderation + report-resolution endpoints (so a report must carry a spaceId).
-import type { PaginatedResponse, Report, Entity, Comment, ReportTargetType, UserSummary } from "@agora-server/contract";
+import type { ModeratedReport, PaginatedResponse, Report, Entity, Comment, ReportTargetType, User, UserSummary } from "@agora-server/contract";
 import { api } from "./api";
 import { PUBLIC_APP_URL } from "../config";
 
@@ -31,9 +31,42 @@ export function getTargetContent(targetType: ReportTargetType, targetId: string)
   return Promise.resolve(null); // message (and anything else) isn't loadable here
 }
 
-/** Fetch the reported target (for the report ReviewDialog). */
-export function getReportTarget(report: Report): Promise<Entity | Comment | null> {
-  return getTargetContent(report.targetType, report.targetId);
+/** A reported chat message as the ReviewDialog shows it: the words that were reported. */
+export interface ReportedMessage {
+  content: string | null;
+  gif?: unknown;
+  files?: unknown[];
+  user?: User | null;
+  moderationStatus?: string | null;
+  notes: string[]; // what became of it since
+}
+export type ReviewTarget = Entity | Comment | ReportedMessage;
+
+/** What one report on a message shows: that reporter's snapshot, then what changed since. */
+export function reportedMessage(item: ModeratedReport, reportId: string): ReportedMessage | null {
+  const snapshot = item.userReports.find((r) => r.id === reportId)?.snapshot ?? item.snapshot;
+  const target = item.target as Partial<ReportedMessage> | null;
+  const state = item.targetState;
+  if (!snapshot && !target) return null;
+  const content = snapshot ? snapshot.content : (target?.content ?? null);
+  const notes: string[] = [];
+  if (state?.gone) notes.push("The message no longer exists. This is what was reported.");
+  if (state && !state.gone && state.content !== content) notes.push(`Edited. It now reads: ${state.content || "(no text)"}`);
+  if (state?.deleted) notes.push("Deleted by its author since.");
+  if (state?.removed) notes.push("Already removed by a moderator.");
+  return { ...target, content, gif: snapshot ? snapshot.gif : target?.gif, notes };
+}
+
+/** Fetch the reported target (for the report ReviewDialog). A chat message's words come from the
+ *  moderated-reports list, the only read that has them; it holds no direct or group messages. */
+export async function getReportTarget(report: Report): Promise<ReviewTarget | null> {
+  if (report.targetType !== "message") return getTargetContent(report.targetType, report.targetId);
+  if (!report.spaceId) return null;
+  const { data } = await api<PaginatedResponse<ModeratedReport>>("/reports/moderated", {
+    query: { spaceId: report.spaceId, targetType: "message", targetId: report.targetId, limit: 100 },
+  });
+  const item = data.find((d) => d.userReports.some((r) => r.id === report.id));
+  return item ? reportedMessage(item, report.id) : null;
 }
 
 /**
@@ -44,7 +77,7 @@ export function getReportTarget(report: Report): Promise<Entity | Comment | null
 export function contentDeepLink(
   targetType: ReportTargetType,
   targetId: string,
-  target: Entity | Comment | null,
+  target: ReviewTarget | null,
 ): string | null {
   let entityId: string | undefined;
   let commentId: string | undefined;
@@ -66,7 +99,7 @@ export function contentDeepLink(
 }
 
 /** Deep link from a report to the reported content in the consumer/demo app. */
-export function reportDeepLink(report: Report, target: Entity | Comment | null): string | null {
+export function reportDeepLink(report: Report, target: ReviewTarget | null): string | null {
   return contentDeepLink(report.targetType, report.targetId, target);
 }
 

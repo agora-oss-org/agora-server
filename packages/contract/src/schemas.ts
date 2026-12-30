@@ -285,6 +285,7 @@ const absent = (v: unknown) => (v === "" || v === "null" || v === "undefined" ? 
 export const moderatedReportsQuerySchema = z.object({
   spaceId: z.preprocess(absent, z.string().uuid().optional()),
   targetType: z.preprocess(absent, z.enum(["entity", "comment", "message"]).optional()),
+  targetId: z.preprocess(absent, z.string().uuid().optional()), // Agora extension: one target's reports
   status: z.preprocess(absent, z.enum(REPORT_STATUSES).optional()),
   sortBy: z.preprocess(absent, z.enum(["new", "old"]).default("new")),
 });

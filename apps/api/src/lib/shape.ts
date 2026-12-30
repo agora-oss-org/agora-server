@@ -381,15 +381,14 @@ export function shapeReport(row: ReportRow, extra?: { author?: User | null; repo
 }
 
 // Resolve poster (content author) + flagger (reporter) summaries for a page of reports, batched.
-// Authors are resolved through the target row (entity/comment/message → userId). Returns per-report-id maps the caller spreads into shapeReport.
+// An entity's or comment's author comes from its row, a message's from the report (it may be gone). Returns per-report-id maps the caller spreads into shapeReport.
 export async function loadReportParticipants(
   projectId: string,
   rows: ReportRow[],
 ): Promise<{ authorByReport: Map<string, User | null>; reporterByReport: Map<string, User | null> }> {
   const entityIds = rows.filter((r) => r.targetType === "entity").map((r) => r.targetId);
   const commentIds = rows.filter((r) => r.targetType === "comment").map((r) => r.targetId);
-  const messageIds = rows.filter((r) => r.targetType === "message").map((r) => r.targetId);
-  const [entityRows, commentRows, messageRows] = await Promise.all([
+  const [entityRows, commentRows] = await Promise.all([
     entityIds.length
       ? getDb().select({ id: entities.id, userId: entities.userId }).from(entities)
           .where(and(eq(entities.projectId, projectId), inArray(entities.id, entityIds)))
@@ -398,15 +397,11 @@ export async function loadReportParticipants(
       ? getDb().select({ id: comments.id, userId: comments.userId }).from(comments)
           .where(and(eq(comments.projectId, projectId), inArray(comments.id, commentIds)))
       : Promise.resolve([] as { id: string; userId: string | null }[]),
-    messageIds.length
-      ? getDb().select({ id: chatMessages.id, userId: chatMessages.userId }).from(chatMessages)
-          .where(and(eq(chatMessages.projectId, projectId), inArray(chatMessages.id, messageIds)))
-      : Promise.resolve([] as { id: string; userId: string | null }[]),
   ]);
   const targetAuthor = new Map<string, string | null>();
   for (const e of entityRows) targetAuthor.set(e.id, e.userId);
   for (const cm of commentRows) targetAuthor.set(cm.id, cm.userId);
-  for (const m of messageRows) targetAuthor.set(m.id, m.userId);
+  for (const r of rows) if (r.targetType === "message") targetAuthor.set(r.targetId, r.targetUserId);
 
   const users = await loadUsers(projectId, [
     ...rows.map((r) => r.reporterId),

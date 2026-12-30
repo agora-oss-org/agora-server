@@ -102,6 +102,13 @@ export const reports = pgTable("reports", {
   // 0069 or by a route that isn't told (read as actioned).
   resolution: text("resolution").$type<"dismissed" | "actioned">(),
   actionTaken: text("action_taken"), // the moderator's summary; only for those handling reports
+  // Chat messages only, set at filing: the message's author, and its words as they were reported. They
+  // outlive an edit, a delete and the message row. Only for those handling reports: 0070 keeps these and
+  // action_taken out of the reporter's own RLS read, so a new private column must stay out of it too.
+  targetUserId: uuid("target_user_id").references(() => profiles.id, { onDelete: "set null" }),
+  snapshotContent: text("snapshot_content"),
+  snapshotGif: jsonb("snapshot_gif"),
+  snapshotAt: timestamp("snapshot_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 }, (t) => [
   index("reports_queue_idx").on(t.projectId, t.spaceId, t.resolvedAt),

@@ -113,11 +113,13 @@ null for everyone but project admins, and a deleted one has the same blanked sha
 
 ## Report
 `id, projectId, spaceId?, targetId, targetType(entity|comment|message), reporterCount,
-userReports[{ id, userId?, reason, details?, createdAt }], status(pending|on-hold|escalated|dismissed|actioned),
-actionTaken?, target?, space?, createdAt, updatedAt, deletedAt?`, from `GET /reports/moderated`. One item is
-one target's reports that are open together, or were handled together. `target` is the reported ChatMessage
-in full, also when its author deleted it or a moderator removed it; null for entities and comments, and when
-the message is gone. `on-hold` and `escalated` are never set. An item also carries the fields of the
+userReports[{ id, userId?, reason, details?, createdAt, snapshot? }], status(pending|on-hold|escalated|dismissed|actioned),
+actionTaken?, target?, targetState?, snapshot?, space?, createdAt, updatedAt, deletedAt?`, from `GET /reports/moderated`. One item is
+one target's reports that are open together, or were handled together. `target` is the reported ChatMessage,
+also when its author deleted it or a moderator removed it, with `content` and `gif` **as first reported**;
+null for entities and comments, and when the message is gone. `snapshot` is `{ content?, gif?, takenAt }`, the
+words at filing: the first report's on the item, each person's own in `userReports`. `targetState` is
+`{ edited, deleted, removed, gone, content?, gif? }`, what became of the message and its words now. `on-hold` and `escalated` are never set. An item also carries the fields of the
 single report below, taken from its first report.
 `POST /reports`, `/reports/pending` and `/reports/resolved` use the single report: `id, projectId, reporterId?,
 targetType, targetId, spaceId?, reason, details?, resolvedAt?, resolvedById?, createdAt, author?, reporter?`.

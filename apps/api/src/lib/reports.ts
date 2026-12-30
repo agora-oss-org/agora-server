@@ -5,10 +5,16 @@
 //  - A report on a message in a space's chat belongs to that space's moderators. One on a direct or group
 //    message has no space and belongs to project admins.
 //  - The person whose message was reported never sees the report, even when they moderate the space (or the
-//    project): it names the reporter. To them it does not exist, in lists and by id.
-import { and, asc, count, desc, eq, inArray, isNotNull, isNull, sql, type SQL } from "drizzle-orm";
+//    project): it names the reporter. To them it does not exist, in lists and by id. The report itself says
+//    who wrote the message, so deleting the message does not change that.
+//
+// A report keeps the message's words as they were when it was filed. They are served by
+// listModeratedReports alone, like a deleted message's content.
+import { and, asc, count, desc, eq, inArray, isNotNull, isNull, or, sql, type SQL } from "drizzle-orm";
 import type { z } from "zod";
-import type { handleChatReportSchema, ModeratedReport, moderatedReportsQuerySchema } from "@agora-server/contract";
+import {
+  safeGif, type handleChatReportSchema, type ModeratedReport, type moderatedReportsQuerySchema, type ReportSnapshot, type ReportTargetState,
+} from "@agora-server/contract";
 import { Errors } from "../http/errors.js";
 import { getDb } from "../db/index.js";
 import { chatMessages, conversations, reports, spaceMembers, spaces } from "../db/schema/index.js";
@@ -43,9 +49,10 @@ export async function moderatedSpaceIds(projectId: string, userId: string): Prom
   return [...new Set([...owned.map((r) => r.id), ...member.map((r) => r.id)])];
 }
 
-/** WHERE condition on `reports`: leave out those about the viewer's own chat messages. */
-export const notAboutOwnMessage = (viewerId: string): SQL => sql`not (${reports.targetType} = 'message' and exists (
-  select 1 from chat_messages own where own.id = ${reports.targetId} and own.user_id = ${viewerId}::uuid))`;
+/** WHERE condition on `reports`: leave out those about the viewer's own chat messages. Reads the author
+ *  stored at filing, never the live message, which its author can delete. */
+export const notAboutOwnMessage = (viewerId: string): SQL =>
+  sql`(${reports.targetType} <> 'message' or ${reports.targetUserId} is distinct from ${viewerId}::uuid)`;
 
 // ─── filing ──────────────────────────────────────────────────────────────────
 
@@ -88,14 +95,16 @@ export async function fileMessageReport(o: {
       eq(reports.reporterId, o.reporter.userId), isNull(reports.resolvedAt),
     )).orderBy(asc(reports.createdAt)).limit(1);
     if (open) {
-      if (open.spaceId === spaceId) return { report: open, created: false };
+      // The first report's words stay: the message may have been edited since.
+      if (open.spaceId === spaceId && open.targetUserId === msg.userId) return { report: open, created: false };
       // Filed before reports on a space's chat carried the space: now its moderators get it.
-      const [moved] = await tx.update(reports).set({ spaceId }).where(eq(reports.id, open.id)).returning();
+      const [moved] = await tx.update(reports).set({ spaceId, targetUserId: msg.userId }).where(eq(reports.id, open.id)).returning();
       return { report: moved!, created: false };
     }
     const [row] = await tx.insert(reports).values({
       projectId: o.projectId, reporterId: o.reporter.userId, targetType: "message", targetId: msg.id,
       reason: o.reason, details: o.details, spaceId,
+      targetUserId: msg.userId, snapshotContent: msg.content, snapshotGif: msg.gif, snapshotAt: new Date(),
     }).returning();
     return { report: row!, created: true };
   });
@@ -111,22 +120,38 @@ function statusSql(status: NonNullable<z.infer<typeof moderatedReportsQuerySchem
   return sql`false`;
 }
 
-/** The reported messages by report id, in full even when deleted by their author. This is the ONLY read
- *  that serves a deleted message's content. The message must be in the chat of the report's own space. */
-async function loadReportedMessages(projectId: string, rows: ReportRow[], viewer: MessageViewer): Promise<Map<string, ShapedMessage>> {
-  const ids = [...new Set(rows.filter((r) => r.targetType === "message" && r.spaceId).map((r) => r.targetId))];
-  if (ids.length === 0) return new Map();
+const snapshotOf = (r: ReportRow): ReportSnapshot | null =>
+  r.snapshotAt ? { content: r.snapshotContent, gif: safeGif(r.snapshotGif), takenAt: r.snapshotAt.toISOString() } : null;
+
+interface ReportedMessage { target: ShapedMessage | null; state: ReportTargetState }
+
+/** By report id, the reported messages: as first reported, and what became of them. With the snapshots, the
+ *  ONLY read that serves a deleted message's content. The message must be in the chat of the report's own
+ *  space; one that isn't, or no longer exists, is `gone`. */
+async function loadReportedMessages(projectId: string, rows: ReportRow[], viewer: MessageViewer): Promise<Map<string, ReportedMessage>> {
+  const ofMessages = rows.filter((r) => r.targetType === "message" && r.spaceId);
+  if (ofMessages.length === 0) return new Map();
   const found = await getDb().select({ m: chatMessages, spaceId: conversations.spaceId }).from(chatMessages)
     .innerJoin(conversations, eq(conversations.id, chatMessages.conversationId))
-    .where(and(eq(chatMessages.projectId, projectId), eq(conversations.type, "space"), inArray(chatMessages.id, ids)));
+    .where(and(eq(chatMessages.projectId, projectId), eq(conversations.type, "space"), inArray(chatMessages.id, ofMessages.map((r) => r.targetId))));
   const shaped = await hydrateMessages(projectId, found.map((f) => f.m), viewer, { review: true });
-  const byId = new Map(found.map((f, i) => [f.m.id, { spaceId: f.spaceId, message: shaped[i]! }]));
-  const out = new Map<string, ShapedMessage>();
-  for (const r of rows) {
-    const hit = r.targetType === "message" ? byId.get(r.targetId) : undefined;
-    if (hit && hit.spaceId === r.spaceId) out.set(r.id, hit.message);
-  }
-  return out;
+  const byId = new Map(found.map((f, i) => [f.m.id, { spaceId: f.spaceId, row: f.m, message: shaped[i]! }]));
+  return new Map(ofMessages.map((r): [string, ReportedMessage] => {
+    const hit = byId.get(r.targetId);
+    if (!hit || hit.spaceId !== r.spaceId) {
+      return [r.id, { target: null, state: { edited: false, deleted: false, removed: false, gone: true, content: null, gif: null } }];
+    }
+    const { row, message } = hit;
+    const snapshot = snapshotOf(r);
+    return [r.id, {
+      target: snapshot ? { ...message, content: snapshot.content, gif: snapshot.gif } : message,
+      state: {
+        edited: !!snapshot && !!row.editedAt && (row.editedAt.toISOString() > snapshot.takenAt || row.content !== snapshot.content),
+        deleted: !!row.userDeletedAt, removed: row.moderationStatus === "removed", gone: false,
+        content: message.content as string | null, gif: message.gif,
+      },
+    }];
+  }));
 }
 
 /**
@@ -146,6 +171,7 @@ export async function listModeratedReports(o: {
     o.spaceIds ? inArray(reports.spaceId, o.spaceIds) : undefined,
     query.spaceId ? eq(reports.spaceId, query.spaceId) : undefined,
     query.targetType ? eq(reports.targetType, query.targetType) : undefined,
+    query.targetId ? eq(reports.targetId, query.targetId) : undefined,
     query.status ? statusSql(query.status) : undefined,
     sql`not (${reports.targetType} = 'message' and ${reports.spaceId} is null)`,
     notAboutOwnMessage(o.viewer.userId),
@@ -181,11 +207,13 @@ export async function listModeratedReports(o: {
       ...base,
       reporterCount: new Set(group.map((r) => r.reporterId ?? r.id)).size,
       userReports: group.map((r) => ({
-        id: r.id, userId: r.reporterId, reason: r.reason, details: r.details, createdAt: r.createdAt.toISOString(),
+        id: r.id, userId: r.reporterId, reason: r.reason, details: r.details, createdAt: r.createdAt.toISOString(), snapshot: snapshotOf(r),
       })),
       status: !first.resolvedAt ? "pending" : first.resolution === "dismissed" ? "dismissed" : "actioned",
       actionTaken: first.actionTaken,
-      target: messages.get(first.id) ?? null,
+      target: messages.get(first.id)?.target ?? null,
+      targetState: messages.get(first.id)?.state ?? null,
+      snapshot: snapshotOf(first),
       space: space ? shapeSpace(space) : null,
       updatedAt: (first.resolvedAt ?? group[group.length - 1]!.createdAt).toISOString(),
       deletedAt: null,
@@ -198,7 +226,7 @@ export async function listModeratedReports(o: {
 
 /** Mark a message removed. False when it already was: the first removal's record is kept. The caller
  *  sends `message:removed` after its commit. */
-export async function removeMessage(tx: Tx, projectId: string, messageId: string, actorId: string, reason: string | null): Promise<boolean> {
+async function removeMessage(tx: Tx, projectId: string, messageId: string, actorId: string, reason: string | null): Promise<boolean> {
   const rows = await tx.update(chatMessages).set({
     moderationStatus: "removed", moderationReason: reason, moderatedAt: new Date(), moderatedById: actorId, moderatedByType: "user",
   }).where(and(
@@ -207,7 +235,7 @@ export async function removeMessage(tx: Tx, projectId: string, messageId: string
   return rows.length > 0;
 }
 
-export const announceMessageRemoved = (msg: Pick<MessageRow, "id" | "conversationId">): void =>
+const announceMessageRemoved = (msg: Pick<MessageRow, "id" | "conversationId">): void =>
   emitToConversation(msg.conversationId, "message:removed", { messageId: msg.id, conversationId: msg.conversationId });
 
 /**
@@ -215,7 +243,8 @@ export const announceMessageRemoved = (msg: Pick<MessageRow, "id" | "conversatio
  * moderate the space. The message and the person to ban come from the report, never from the request.
  *
  * All or nothing: a refused ban leaves the message and the report as they were. Everything reported about
- * the message and still open is resolved with it; a report already resolved can be handled again.
+ * the message and still open is resolved with it. A report already resolved can be handled again, except
+ * that an actioned one can't be dismissed: a stale screen would replace the record of who acted and why.
  */
 export async function handleChatReport(o: {
   projectId: string; space: { id: string; userId: string | null }; actor: { userId: string; role: BanActor };
@@ -236,6 +265,9 @@ export async function handleChatReport(o: {
     throw Errors.badRequest("reports/target-mismatch", "messageId is not the message this report is about", "messageId");
   }
 
+  const alreadyHandled = () => Errors.conflict("reports/already-handled", "Someone else has already handled this report");
+  if (body.actions.includes("dismiss") && report.resolvedAt && report.resolution !== "dismissed") throw alreadyHandled();
+
   const remove = body.actions.includes("remove-message");
   const ban = body.actions.includes("ban-user");
   const [found] = await getDb().select({ m: chatMessages }).from(chatMessages)
@@ -245,9 +277,9 @@ export async function handleChatReport(o: {
       eq(conversations.type, "space"), eq(conversations.spaceId, space.id),
     )).limit(1);
   const msg = found?.m;
-  if (!msg && (remove || ban)) throw Errors.notFound("chat/message-not-found", "Message not found");
-  const authorId = msg?.userId ?? null;
-  if (body.userId && msg && body.userId.toLowerCase() !== authorId) {
+  if (!msg && remove) throw Errors.notFound("chat/message-not-found", "Message not found");
+  const authorId = report.targetUserId; // still known when the message is gone, so they can still be banned
+  if (body.userId && authorId && body.userId.toLowerCase() !== authorId) {
     throw Errors.badRequest("reports/user-not-author", "userId is not the author of the reported message", "userId");
   }
   if (ban && !authorId) throw Errors.badRequest("reports/no-author", "The reported message has no author to ban");
@@ -266,13 +298,35 @@ export async function handleChatReport(o: {
     }).where(and(
       eq(reports.projectId, projectId), eq(reports.spaceId, space.id),
       eq(reports.targetType, "message"), eq(reports.targetId, report.targetId), together,
+      // Dismissing never replaces an action, not even one taken since the check above.
+      remove || ban ? undefined : or(isNull(reports.resolvedAt), eq(reports.resolution, "dismissed")),
     )).returning({ id: reports.id });
     // Another moderator handled it since it was read: undo rather than report success for nothing.
-    if (resolved.length === 0) throw Errors.conflict("reports/already-handled", "Someone else has just handled this report");
+    if (resolved.length === 0) throw alreadyHandled();
     return removed;
   };
   const removed = ban
     ? await endSpaceMembership(projectId, space.id, authorId!, write)
     : await getDb().transaction(write);
+  if (removed) announceMessageRemoved(msg!);
+}
+
+/**
+ * A project admin resolves a report of a chat message, in any conversation. `remove` false leaves the
+ * message alone and dismisses. Every open report of the message closes with it.
+ */
+export async function resolveMessageReport(projectId: string, report: ReportRow, actorId: string, remove: boolean, reason: string | null): Promise<void> {
+  const [msg] = await getDb().select({ id: chatMessages.id, conversationId: chatMessages.conversationId }).from(chatMessages)
+    .where(and(eq(chatMessages.projectId, projectId), eq(chatMessages.id, report.targetId))).limit(1);
+  const removed = await getDb().transaction(async (tx) => {
+    const done = remove && !!msg && (await removeMessage(tx, projectId, msg.id, actorId, reason));
+    const resolved = await tx.update(reports).set({ resolvedAt: new Date(), resolvedById: actorId, resolution: remove ? "actioned" : "dismissed" }).where(and(
+      eq(reports.projectId, projectId), eq(reports.targetType, "message"), eq(reports.targetId, report.targetId),
+      or(isNull(reports.resolvedAt), eq(reports.id, report.id)),
+      remove ? undefined : or(isNull(reports.resolvedAt), eq(reports.resolution, "dismissed")),
+    )).returning({ id: reports.id });
+    if (resolved.length === 0) throw Errors.conflict("reports/already-handled", "Someone else has already handled this report");
+    return done;
+  });
   if (removed) announceMessageRemoved(msg!);
 }

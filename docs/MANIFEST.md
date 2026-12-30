@@ -432,7 +432,7 @@ is unconditionally `[]`. The real engine is a separate future spec.
 | Method | Path | Status |
 |---|---|---|
 | POST | `/reports` (`{ targetType: "entity"\|"comment"\|"message", targetId, reason, details? }`) | ✅ |
-| GET | `/reports/moderated?spaceId=&targetType=&status=&sortBy=new\|old&page=&limit=` | ✅ |
+| GET | `/reports/moderated?spaceId=&targetType=&targetId=&status=&sortBy=new\|old&page=&limit=` | ✅ |
 | GET | `/reports/pending`, `/reports/resolved` | 🔶 (admin app) |
 | PATCH | `/reports/:id/resolve` | 🔶 (admin app) |
 
@@ -444,10 +444,17 @@ is unconditionally `[]`. The real engine is a separate future spec.
 >
 > **`GET /reports/moderated`** answers the SDK's `Report` (`docs/MODELS.md`): one item per target with
 > everyone who reported it, open and handled alike unless `status` is given. A `spaceId` the caller
-> doesn't moderate is `403 reports/forbidden`. Direct and group messages' reports are not in it. It is the
-> **only** read that serves a chat message's content after its author deleted it.
+> doesn't moderate is `403 reports/forbidden`. Direct and group messages' reports are not in it. `targetId` is
+> an Agora extension. A report keeps the message's `content` and `gif` as they were when it was filed, so an
+> edit, a delete or a deleted chat doesn't lose them. This list is the **only** read that serves them, or a
+> chat message's content after its author deleted it.
 >
-> **Nobody sees a report about their own chat message**, whatever their role: it names the reporter.
+> **Nobody sees a report about their own chat message**, or a steward case opened from one, whatever their
+> role: it names the reporter.
+>
+> **`PATCH /reports/:id/resolve`** on a chat message: `removed` removes it, `approved` and `dismiss` both keep
+> it and dismiss the report (neither restores a removed message). All its open reports close together.
+> Dismissing a report already actioned is `409 reports/already-handled`, here and on the space route.
 
 > All three lists are **role-scoped** (`/pending` and `/resolved` are Agora admin extensions, one row per
 > report): a deployment **operator** (env `OPERATOR_USER_IDS`/`OPERATOR_EMAILS`, surfaced as

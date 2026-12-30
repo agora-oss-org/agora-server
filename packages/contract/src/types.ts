@@ -152,6 +152,25 @@ export interface ReportUserReport {
   reason: string;
   details: string | null;
   createdAt: string;
+  // The message as it was when this person reported it. Null for entities and comments.
+  snapshot: ReportSnapshot | null;
+}
+
+export interface ReportSnapshot {
+  content: string | null;
+  gif: unknown;
+  takenAt: string;
+}
+
+// What became of a reported message since the item's first report. `content` / `gif` are its words now
+// (an author's delete keeps them), null when it is gone.
+export interface ReportTargetState {
+  edited: boolean;
+  deleted: boolean; // by its author
+  removed: boolean; // by a moderator
+  gone: boolean; // the message no longer exists; only the snapshot is left
+  content: string | null;
+  gif: unknown;
 }
 
 // An item of GET /reports/moderated: everything people reported about one target that was still open
@@ -162,9 +181,11 @@ export interface ModeratedReport extends Report {
   userReports: ReportUserReport[];
   status: ReportStatus;
   actionTaken: string | null;
-  // A reported message in full, even when its author has deleted it. Null for entities and comments,
-  // which have their own reads, and when the message is gone.
+  // The reported message, even when its author has deleted it, with `content` and `gif` as they were when
+  // first reported. Null for entities and comments, which have their own reads, and when it is gone.
   target: Record<string, unknown> | null;
+  targetState: ReportTargetState | null; // null for entities and comments
+  snapshot: ReportSnapshot | null; // the first report's; later reporters' are in `userReports`
   space: Record<string, unknown> | null;
   updatedAt: string;
   deletedAt: string | null;

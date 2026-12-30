@@ -2,8 +2,8 @@ import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, Ban, Bot, Check, Flag, Scale, Sparkles } from "lucide-react";
-import type { Comment, Entity, ModerationVerdict, Report } from "@agora-server/contract";
-import { actOnReport, displayName, getReportTarget, reportDeepLink, type ModerationDecision } from "../../lib/moderation";
+import type { Entity, ModerationVerdict, Report } from "@agora-server/contract";
+import { actOnReport, displayName, getReportTarget, reportDeepLink, type ModerationDecision, type ReviewTarget } from "../../lib/moderation";
 import { openCase } from "../../lib/steward";
 import { aiAnalysisKey, analyzeTarget, getAnalysis, targetText } from "../../lib/moderation-ai";
 import { ApiError } from "../../lib/api";
@@ -21,10 +21,10 @@ import { Poster } from "./Poster";
 
 type Action = ModerationDecision | "dismiss";
 
-function targetTitle(target: Entity | Comment | null, report: Report): string {
+function targetTitle(target: ReviewTarget | null, report: Report): string {
   if (!target) return `${report.targetType} ${shortId(report.targetId)}`;
   if (report.targetType === "entity") return (target as Entity).title || "(untitled entity)";
-  return "Comment";
+  return report.targetType === "message" ? "Chat message" : "Comment";
 }
 
 export function ReviewDialog({ report, onClose }: { report: Report | null; onClose: () => void }) {
@@ -39,7 +39,7 @@ export function ReviewDialog({ report, onClose }: { report: Report | null; onClo
   }, [report?.id]);
 
   const targetQuery = useQuery({
-    queryKey: ["report-target", report?.targetType, report?.targetId],
+    queryKey: ["report-target", report?.id],
     queryFn: () => getReportTarget(report!),
     enabled: open,
   });
@@ -178,7 +178,7 @@ const VERDICT_BADGE: Record<ModerationVerdict, "success" | "danger" | "warning">
 // AI assessment panel: shows the moderator service's stored verdict for the reported content and
 // offers an on-demand re-analysis. Only entity/comment are analyzable from here (matches what the
 // ReviewDialog loads). Degrades gracefully when the moderator service is unreachable.
-function AiAssessment({ report, target }: { report: Report; target: Entity | Comment | null }) {
+function AiAssessment({ report, target }: { report: Report; target: ReviewTarget | null }) {
   const qc = useQueryClient();
   const toast = useToast();
   const analyzable = report.targetType === "entity" || report.targetType === "comment";

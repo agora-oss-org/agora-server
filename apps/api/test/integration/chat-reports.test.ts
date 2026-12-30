@@ -1,7 +1,8 @@
 // Integration: reporting a chat message and acting on the report. Who may report, who gets to see it,
 // and that nobody else ever does. Real HTTP + socket.io server for the live event.
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
-import { and, eq } from "drizzle-orm";
+import { readFileSync } from "node:fs";
+import { and, eq, sql } from "drizzle-orm";
 import { serve } from "@hono/node-server";
 import { io as connectClient } from "socket.io-client";
 import { createApp } from "../../src/app.js";
@@ -233,7 +234,167 @@ describe("who sees the report", () => {
   });
 });
 
+describe("a report outlives what is done to the message", () => {
+  const del = (u: TestUser, convo: string, id: string) => api("DELETE", `${B}/chat/conversations/${convo}/messages/${id}`, { token: u.token });
+
+  it.each(["the author deletes the message", "the owner deletes the whole chat", "the message row is gone"])(
+    "a reported moderator still can't see or dismiss it when %s", async (how) => {
+      const s = await scene();
+      const byMod = await send(s.mod, s.convo, "mod's words");
+      const id = (await report(s.member, byMod)).body.id;
+      if (how.startsWith("the author")) expect((await del(s.mod, s.convo, byMod)).status).toBe(200);
+      else if (how.startsWith("the owner")) expect((await api("DELETE", `${B}/chat/conversations/${s.convo}`, { token: s.owner.token })).status).toBe(200);
+      else await getDb().delete(chatMessages).where(eq(chatMessages.id, byMod));
+      for (const list of ["moderated", "pending", "resolved"]) {
+        expect((await api("GET", `${B}/reports/${list}`, { token: s.mod.token })).body.data).toEqual([]);
+      }
+      expect(outcome(await handle(s.mod, s.spaceId, id, { actions: ["dismiss"] }))).toEqual([404, "reports/not-found"]);
+      expect((await rowsFor(byMod))[0]!.resolvedAt).toBeNull();
+      // Those who handle it still have the words, and can still act on the author.
+      const item = (await moderated(s.owner)).body.data[0];
+      expect(item).toMatchObject({ id, snapshot: { content: "mod's words" }, author: { id: s.mod.id } });
+      expect((await handle(s.owner, s.spaceId, id, { actions: ["ban-user"] })).status).toBe(200);
+      expect(await memberStatus(s.spaceId, s.mod.id)).toBe("banned");
+    });
+
+  it("a gone message can't be removed, and its item says so", async () => {
+    const s = await scene();
+    const id = (await report(s.member, s.messageId)).body.id;
+    await getDb().delete(chatMessages).where(eq(chatMessages.id, s.messageId));
+    expect((await moderated(s.mod)).body.data[0]).toMatchObject({ target: null, targetState: { gone: true, content: null }, snapshot: { content: "words" } });
+    expect(outcome(await handle(s.mod, s.spaceId, id, { actions: ["remove-message"] }))).toEqual([404, "chat/message-not-found"]);
+    expect((await handle(s.mod, s.spaceId, id, { actions: ["dismiss"] })).status).toBe(200);
+  });
+
+  it("keeps the words as reported through an edit and a delete, for the moderator alone", async () => {
+    const s = await scene();
+    const edit = (content: string) => api("PATCH", `${B}/chat/conversations/${s.convo}/messages/${s.messageId}`, { token: s.author.token, body: { content } });
+    await edit("cruel words");
+    const filed = await report(s.member, s.messageId);
+    expect((await moderated(s.mod)).body.data[0].targetState).toMatchObject({ edited: false, deleted: false, content: "cruel words" });
+    await edit("sorry, typo");
+    const again = await report(s.member, s.messageId); // the same person: their first words stay
+    await report(s.owner, s.messageId); // someone else: what they saw
+    await getDb().update(chatMessages).set({ userDeletedAt: new Date() }).where(eq(chatMessages.id, s.messageId));
+
+    const item = (await moderated(s.mod)).body.data[0];
+    expect(item.target).toMatchObject({ id: s.messageId, content: "cruel words" });
+    expect(item.targetState).toEqual({ edited: true, deleted: true, removed: false, gone: false, content: "sorry, typo", gif: null });
+    expect(item.userReports.map((r: any) => [r.userId, r.snapshot.content])).toEqual([[s.member.id, "cruel words"], [s.owner.id, "sorry, typo"]]);
+
+    const seen = [filed.body, again.body, (await moderated(s.mod, "?targetType=comment")).body];
+    for (const u of [s.member, s.author]) {
+      for (const path of ["reports/moderated", "reports/pending", "reports/resolved", `chat/conversations/${s.convo}/messages`, "chat/conversations"]) {
+        seen.push((await api("GET", `${B}/${path}`, { token: u.token })).body);
+      }
+    }
+    for (const list of ["pending", "resolved"]) seen.push((await api("GET", `${B}/reports/${list}`, { token: s.mod.token })).body);
+    expect(JSON.stringify(seen)).not.toMatch(/cruel words|napshot/);
+  });
+
+  it("migration 0070 fills in reports filed before it, and leaves newer ones alone", async () => {
+    const s = await scene();
+    const old = (await report(s.member, s.messageId)).body.id;
+    await getDb().update(reports).set({ targetUserId: null, snapshotContent: null, snapshotAt: null }).where(eq(reports.id, old));
+    const recent = (await report(s.owner, s.messageId)).body.id;
+    await getDb().update(chatMessages).set({ content: "edited" }).where(eq(chatMessages.id, s.messageId));
+    const file = readFileSync(new URL("../../drizzle/0070_report_snapshot.sql", import.meta.url), "utf8");
+    const backfill = file.split("--> statement-breakpoint").find((q) => q.includes('UPDATE "reports"'))!;
+    await getDb().execute(sql.raw(backfill));
+    const byId = new Map((await rowsFor(s.messageId)).map((r) => [r.id, r]));
+    expect(byId.get(old)).toMatchObject({ targetUserId: s.author.id, snapshotContent: "edited" });
+    expect(byId.get(recent)).toMatchObject({ targetUserId: s.author.id, snapshotContent: "words" });
+  });
+
+  it("`targetId` narrows the list to one message", async () => {
+    const s = await scene();
+    const other = await send(s.author, s.convo, "other");
+    await report(s.member, s.messageId);
+    await report(s.member, other);
+    expect((await moderated(s.mod, `?targetId=${other}`)).body.data.map((d: any) => d.targetId)).toEqual([other]);
+  });
+
+  it("the reporter's own RLS read of the report leaves out what is for moderators", async () => {
+    const can = async (role: string, column: string) => ((await getDb().execute(
+      sql`select has_column_privilege(${role}::text, 'public.reports', ${column}::text, 'select') as ok`)) as any)[0].ok;
+    for (const role of ["anon", "authenticated"]) {
+      for (const c of ["snapshot_content", "snapshot_gif", "snapshot_at", "target_user_id", "action_taken", "resolution"]) expect([role, c, await can(role, c)]).toEqual([role, c, false]);
+    }
+    expect(await can("authenticated", "reason")).toBe(true);
+  });
+});
+
+describe("other places a report surfaces", () => {
+  it("the dashboard counts it for the moderator, not for the person reported", async () => {
+    const s = await scene();
+    const open = async (u: TestUser) => (await api("GET", `${B}/admin/dashboard/metrics`, { token: u.token })).body.projectMetrics.openReports as number;
+    await report(s.member, await send(s.mod, s.convo));
+    expect(await open(s.mod)).toBe(0);
+    expect(await open(s.owner)).toBe(1);
+    await report(s.member, s.messageId);
+    expect(await open(s.mod)).toBe(1);
+  });
+
+  it("a steward can't open or read a case from a report about their own message; another steward can", async () => {
+    const s = await scene();
+    const steward = async (u: TestUser) => ({ id: u.id, token: await signToken(u.id, "visitor", false, true, false, false, projectId) });
+    const [reported, other] = [await steward(s.author), await steward(await createUser(projectId))];
+    const id = (await report(s.member, s.messageId)).body.id;
+    const openCase = (u: TestUser) => api("POST", `${B}/steward/cases`, { token: u.token, body: { reportId: id } });
+    expect(outcome(await openCase(reported))).toEqual([404, "steward/report-not-found"]);
+    const opened = await openCase(other);
+    expect(opened.body.complainant.id).toBe(s.member.id);
+    const listed = async (u: TestUser) => (await api("GET", `${B}/steward/cases?limit=100`, { token: u.token })).body.data.map((c: any) => c.id);
+    expect(await listed(other)).toContain(opened.body.id);
+    expect(await listed(reported)).not.toContain(opened.body.id);
+    expect(outcome(await api("GET", `${B}/steward/cases/${opened.body.id}`, { token: reported.token }))).toEqual([404, "steward/case-not-found"]);
+    expect(outcome(await api("POST", `${B}/steward/cases/${opened.body.id}/notes`, { token: reported.token, body: { body: "x" } }))).toEqual([404, "steward/case-not-found"]);
+  });
+});
+
 describe("acting on a chat report", () => {
+  it("a moderator can't ban a fellow moderator through a report; the owner can", async () => {
+    const s = await scene();
+    await api("PATCH", `${B}/spaces/${s.spaceId}/members/${s.author.id}/role`, { token: s.owner.token, body: { role: "moderator" } });
+    const id = (await report(s.member, s.messageId)).body.id;
+    expect(outcome(await handle(s.mod, s.spaceId, id, { actions: ["remove-message", "ban-user"] }))).toEqual([403, "spaces/insufficient-role"]);
+    expect(await memberStatus(s.spaceId, s.author.id)).toBe("active");
+    expect((await message(s.messageId)).moderationStatus).toBeNull();
+    expect((await rowsFor(s.messageId))[0]!.resolvedAt).toBeNull();
+    expect((await handle(s.owner, s.spaceId, id, { actions: ["ban-user"] })).status).toBe(200);
+    expect(await memberStatus(s.spaceId, s.author.id)).toBe("banned");
+  });
+
+  it("a stale dismiss doesn't replace the record of an action", async () => {
+    const s = await scene();
+    const id = (await report(s.member, s.messageId)).body.id;
+    await handle(s.owner, s.spaceId, id, { actions: ["remove-message"], summary: "abusive" });
+    expect(outcome(await handle(s.mod, s.spaceId, id, { actions: ["dismiss"], summary: "fine" }))).toEqual([409, "reports/already-handled"]);
+    expect((await rowsFor(s.messageId))[0]).toMatchObject({ resolution: "actioned", actionTaken: "abusive", resolvedById: s.owner.id });
+    expect(outcome(await api("PATCH", `${B}/reports/${id}/resolve`, { token: admin.token, body: { action: "dismiss" } }))).toEqual([409, "reports/already-handled"]);
+  });
+
+  it("a project admin's resolve closes every open report of the message; `approved` keeps it and restores nothing", async () => {
+    const s = await scene();
+    const id = (await report(s.member, s.messageId)).body.id;
+    await report(s.owner, s.messageId);
+    const resolve = (rid: string, action: string) => api("PATCH", `${B}/reports/${rid}/resolve`, { token: admin.token, body: { action } });
+    expect((await resolve(id, "removed")).status).toBe(200);
+    expect((await rowsFor(s.messageId)).map((r) => [!!r.resolvedAt, r.resolution])).toEqual([[true, "actioned"], [true, "actioned"]]);
+
+    const kept = await send(s.author, s.convo);
+    const keptId = (await report(s.member, kept)).body.id;
+    expect((await resolve(keptId, "approved")).status).toBe(200);
+    expect((await message(kept)).moderationStatus).toBeNull();
+    expect((await rowsFor(kept))[0]!.resolution).toBe("dismissed");
+
+    const removed = await send(s.author, s.convo);
+    const removedId = (await report(s.member, removed)).body.id;
+    await getDb().update(chatMessages).set({ moderationStatus: "removed" }).where(eq(chatMessages.id, removed));
+    await resolve(removedId, "approved");
+    expect((await message(removed)).moderationStatus).toBe("removed");
+  });
+
   it("refuses a member, the reporter, the author, an outsider, another space's moderator and no sign-in", async () => {
     const s = await scene();
     const elsewhere = await scene();

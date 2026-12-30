@@ -5,7 +5,7 @@ import type { Variables } from "../http/context.js";
 import { requireAuth } from "../middleware/auth.js";
 import { getDb } from "../db/index.js";
 import { logger } from "../lib/logger.js";
-import { reports, entities, comments, chatMessages } from "../db/schema/index.js";
+import { reports, entities, comments } from "../db/schema/index.js";
 import { readPagination, paginate } from "../http/envelope.js";
 import { shapeReport, loadReportParticipants } from "../lib/shape.js";
 import { parseBody, createReportSchema, moderatedReportsQuerySchema } from "../lib/validation.js";
@@ -14,7 +14,7 @@ import { isProjectAdmin, requireProjectAdmin } from "../lib/project-roles.js";
 import { spaceRepGate } from "../middleware/space-rep.js";
 import { enrichSpaceReputation } from "../lib/space-reputation-enrich.js";
 import { removedPolicy } from "../lib/moderation-visibility.js";
-import { announceMessageRemoved, fileMessageReport, listModeratedReports, moderatedSpaceIds, notAboutOwnMessage, removeMessage } from "../lib/reports.js";
+import { fileMessageReport, listModeratedReports, moderatedSpaceIds, notAboutOwnMessage, resolveMessageReport } from "../lib/reports.js";
 
 // Narrow a base report condition to what the caller may see: project admins (operator ‖ owner ‖ admin)
 // see everything; everyone else is limited to reports in spaces they moderate. `empty: true` means "no
@@ -120,15 +120,13 @@ export const reportRoutes = new Hono<{ Variables: Variables }>()
         await getDb().update(entities).set(mod).where(and(eq(entities.projectId, c.var.projectId), eq(entities.id, report.targetId)));
       } else if (report.targetType === "comment") {
         await getDb().update(comments).set(mod).where(and(eq(comments.projectId, c.var.projectId), eq(comments.id, report.targetId)));
-      } else if (action === "removed") {
-        const [msg] = await getDb().select({ id: chatMessages.id, conversationId: chatMessages.conversationId }).from(chatMessages)
-          .where(and(eq(chatMessages.projectId, c.var.projectId), eq(chatMessages.id, report.targetId))).limit(1);
-        if (msg && await getDb().transaction((tx) => removeMessage(tx, c.var.projectId, msg.id, c.var.auth!.userId, reason ?? null))) announceMessageRemoved(msg);
-      } else {
-        await getDb().update(chatMessages).set(mod).where(and(eq(chatMessages.projectId, c.var.projectId), eq(chatMessages.id, report.targetId)));
       }
     }
-    await getDb().update(reports).set({ resolvedAt: new Date(), resolvedById: c.var.auth!.userId, resolution: action === "dismiss" ? "dismissed" : "actioned" })
+    if (report.targetType === "message") {
+      // `approved` keeps the message, which is a dismissal: it never restores a removed one, because the SDK
+      // has no event for that and open chats would not show it again.
+      await resolveMessageReport(c.var.projectId, report, c.var.auth!.userId, action === "removed", reason ?? null);
+    } else await getDb().update(reports).set({ resolvedAt: new Date(), resolvedById: c.var.auth!.userId, resolution: action === "dismiss" ? "dismissed" : "actioned" })
       .where(and(eq(reports.projectId, c.var.projectId), eq(reports.id, report.id)));
     logger.info({ projectId: c.var.projectId, reportId: report.id, actorId: c.var.auth!.userId, action, targetType: report.targetType, targetId: report.targetId }, "report: resolved by project admin");
     return c.json({ success: true });

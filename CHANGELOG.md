@@ -39,6 +39,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`PATCH /spaces/:id/chat/reports/:reportId`**, the route the SDK's `useHandleSpaceChatReport` calls:
   a space's moderators remove the message, ban its author from the space, or dismiss. A moderator sees the
   reported message in full even after its author deleted it.
+- **A chat report keeps the words that were reported** (migration `0070`), so editing or deleting the message
+  no longer hides them from the moderator, who also sees what became of it (`snapshot`, `targetState`). The
+  admin app's review dialog shows them. Existing reports get the message as it is at the upgrade.
 - **Chat messages carry `user`, `quotedMessage` and `parentMessage`** in the list, send and edit responses, the
   `message:created` event and the inbox's `lastMessage`, as the SDK's `ChatMessage` requires. Until now no
   message had an author's name or avatar, and your own lost its name once the server confirmed it.
@@ -64,14 +67,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A chat message can be reported only by someone who can see it.** The conversation route stored whatever
   message id it was given, so a member of any conversation could report another's messages.
 - **Nobody sees a report about their own chat message.** A space moderator or project admin whose message was
-  reported would have been shown who reported it, and could have closed the report.
+  reported would have been shown who reported it, and could have closed the report. The same holds for a
+  steward and a case opened from the report, and after the message or its whole chat is deleted.
 - **A chat message id works only inside its own conversation.** The reaction toggle, `parentMessageId` and
   `quotedMessageId` took any message's id, so from a group of their own someone banned from a space could
   react to its messages, read their reaction counts back and raise their reply counts. A reaction is now
   `404 chat/message-not-found`, a parent or quote `400 chat/invalid-parent` / `chat/invalid-quote`; a
   moderator-removed message is refused the same way, and links stored earlier are not followed.
-- **`PATCH /reports/:id/resolve` with `removed` removes a reported chat message.** It closed the report and left
-  the message up.
+- **`PATCH /reports/:id/resolve` with `removed` removes a reported chat message**, and closes every open report
+  of it. It closed the one report and left the message up.
 - **A moderator-removed message no longer shows as the inbox's `lastMessage`.**
 - **A deleted or removed chat message can't be edited** (`400 chat/message-deleted` / `chat/message-removed`).
   The edit was broadcast, which put words back on it for everyone in the room.
