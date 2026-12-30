@@ -11,6 +11,8 @@ import {
   _activityBucketCount,
   _resetSecurityActivity,
   flushSecurityActivity,
+  isKnownProject,
+  noteKnownProject,
   projectIdFromPath,
   recordActivity,
   routeClass,
@@ -135,6 +137,32 @@ describe("recordActivity", () => {
     recordActivity(sample({ status }));
     await flushSecurityActivity();
     expect(counters()).toEqual(expected);
+  });
+});
+
+describe("known projects", () => {
+  const P = "abcdefab-1111-1111-1111-111111111111";
+
+  it("remembers an id whatever its letter case, until reset", () => {
+    expect(isKnownProject(P)).toBe(false);
+    noteKnownProject(P.toUpperCase());
+    expect(isKnownProject(P)).toBe(true);
+    _resetSecurityActivity();
+    expect(isKnownProject(P)).toBe(false);
+  });
+
+  it("stops adding at the cap and keeps what it has", () => {
+    noteKnownProject(P);
+    for (let i = 1; i < MAX_ACTIVITY_BUCKETS; i++) noteKnownProject(`id-${i}`);
+    noteKnownProject(P2);
+    expect(isKnownProject(P2)).toBe(false);
+    expect(isKnownProject(P)).toBe(true);
+  });
+
+  it("puts every letter-case spelling of a project id in one bucket", () => {
+    recordActivity(sample({ projectId: P }));
+    recordActivity(sample({ projectId: P.toUpperCase() }));
+    expect(_activityBucketCount()).toBe(1);
   });
 });
 

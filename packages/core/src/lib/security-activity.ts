@@ -3,8 +3,7 @@
 // `security_activity_hourly` with an additive upsert. No I/O on the request path, and replicas can
 // flush the same key independently. Separate from the api's product metering (`api_usage`) on purpose.
 //
-// The key contains attacker-chosen values (the IP, and an unverified project id from the path), so
-// the map has a hard cap: at the cap new keys are dropped, counted and logged. A crash loses at most
+// The key contains a value the client can influence (the IP), so the map has a hard cap: at the cap new keys are dropped, counted and logged. A crash loses at most
 // the unflushed window.
 import { sql } from "drizzle-orm";
 import { resolveDbFor } from "../db/index.js";
@@ -34,6 +33,21 @@ export function projectIdFromPath(path: string): string | null {
 export function routeClass(path: string): RouteClass {
   const segment = path.split("/", 4)[projectIdFromPath(path) ? 3 : 2];
   return segment && routeClasses.has(segment) ? (segment as RouteClass) : "other";
+}
+
+/** UUIDs are case-insensitive, so respelling one must not mint a new key. */
+const canonicalId = (projectId: string) => projectId.toLowerCase();
+
+const knownProjects = new Set<string>();
+
+/** Remember a project id that passed project resolution. The cap is a safety net, not an expected path. */
+export function noteKnownProject(projectId: string): void {
+  if (knownProjects.size < MAX_ACTIVITY_BUCKETS) knownProjects.add(canonicalId(projectId));
+}
+
+/** Has this process resolved the project? An id read from the path alone is only counted if so. */
+export function isKnownProject(projectId: string): boolean {
+  return knownProjects.has(canonicalId(projectId));
 }
 
 export interface ActivitySample {
@@ -96,7 +110,8 @@ function scheduleFlush(): void {
 /** Record one request. Cheap + synchronous (no I/O). */
 export function recordActivity(s: ActivitySample): void {
   const hourMs = Math.floor((s.at ?? new Date()).getTime() / HOUR_MS) * HOUR_MS;
-  const key = [s.projectId, hourMs, s.profileId ?? "", s.ip ?? "", s.routeClass, s.isWrite].join("|");
+  const projectId = canonicalId(s.projectId);
+  const key = [projectId, hourMs, s.profileId ?? "", s.ip ?? "", s.routeClass, s.isWrite].join("|");
   let b = buckets.get(key);
   if (!b) {
     if (buckets.size >= MAX_ACTIVITY_BUCKETS) {
@@ -105,7 +120,7 @@ export function recordActivity(s: ActivitySample): void {
       return;
     }
     b = {
-      projectId: s.projectId, hour: new Date(hourMs).toISOString(), profileId: s.profileId, ip: s.ip,
+      projectId, hour: new Date(hourMs).toISOString(), profileId: s.profileId, ip: s.ip,
       routeClass: s.routeClass, isWrite: s.isWrite,
       requests: 0, denied: 0, notFound: 0, rateLimited: 0, errors: 0,
     };
@@ -179,7 +194,7 @@ export async function flushSecurityActivity(): Promise<void> {
             errors       = security_activity_hourly.errors + excluded.errors
         `);
       } catch (err) {
-        // No such project (deleted, or a made-up id in the path): the row can never land.
+        // The project was deleted since these requests were counted: the row can never land.
         if (isForeignKeyViolation(err)) {
           logger.debug({ projectId: b.projectId }, "dropping security activity for unknown project");
           continue;
@@ -210,8 +225,9 @@ export function _activityBucketCount(): number {
   return buckets.size;
 }
 
-/** Discard unflushed buckets (test helper). Leaves the drop hook in place. */
+/** Discard unflushed buckets and forget known projects (test helper). Leaves the drop hook in place. */
 export function _resetSecurityActivity(): void {
   buckets.clear();
+  knownProjects.clear();
   lastDropLogAt = -Infinity;
 }

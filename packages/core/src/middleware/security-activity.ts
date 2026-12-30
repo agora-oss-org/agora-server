@@ -5,9 +5,21 @@ import type { Variables } from "../http/context.js";
 import { ledgerIp } from "../lib/client-ip.js";
 import { env } from "../lib/env.js";
 import { logger } from "../lib/logger.js";
-import { projectIdFromPath, recordActivity, routeClass } from "../lib/security-activity.js";
+import {
+  isKnownProject,
+  noteKnownProject,
+  projectIdFromPath,
+  recordActivity,
+  routeClass,
+} from "../lib/security-activity.js";
 
 const READ_METHODS = new Set(["GET", "HEAD"]);
+
+/** The path's project id, unless this process never resolved it — made-up ids must not mint buckets. */
+function knownProjectInPath(path: string): string | null {
+  const projectId = projectIdFromPath(path);
+  return projectId && isKnownProject(projectId) ? projectId : null;
+}
 
 export function countActivity(): MiddlewareHandler<{ Variables: Variables }> {
   return async (c, next) => {
@@ -16,8 +28,9 @@ export function countActivity(): MiddlewareHandler<{ Variables: Variables }> {
       await next();
     } finally {
       try {
+        if (c.var.projectId) noteKnownProject(c.var.projectId);
         // Rejected before resolution (e.g. a 429) → the path's id; root-mounted routes → the token's.
-        const projectId = c.var.projectId ?? c.var.auth?.projectId ?? projectIdFromPath(c.req.path);
+        const projectId = c.var.projectId ?? c.var.auth?.projectId ?? knownProjectInPath(c.req.path);
         if (projectId) {
           recordActivity({
             projectId,
