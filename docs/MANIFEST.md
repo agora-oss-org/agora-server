@@ -282,6 +282,7 @@ content is reachable anonymously.
 | PATCH | `/spaces/:id/members/:id/ban` | ✅ — row → `banned` (created if absent), role reset to `member`. Caller must outrank the target (owner/project admin > admin > moderator > member): `403 spaces/insufficient-role`; owner unbannable `403 spaces/cannot-ban-owner`; self `400 spaces/cannot-ban-self`. `{ message, membership: { id, status } }` |
 | PATCH | `/spaces/:id/members/:id/unban` | ✅ — only a `banned` row; otherwise `409 spaces/member-not-banned` |
 | GET | `/spaces/:id/membership/me` | ✅ |
+| GET | `/spaces/:id/conversation` (get-or-create the space's one conversation, joining the caller → `Conversation` with `currentMember` + `memberCount`; `201` for the request that created it, else `200`. Owner or **active** space member only: `403 chat/space-not-member`; a missing, deleted or hidden private space is `404 spaces/not-found`) | ✅ |
 | GET | `/spaces/:id/team` | ✅ |
 | GET/PATCH | `/spaces/:id/digest-config` | ✅ |
 | GET | `/spaces/:id/rules` | ✅ |
@@ -331,7 +332,7 @@ lock). Removing the last host is rejected (`400 events/last-host`); a hidden gue
 | Method | Path | Status |
 |---|---|---|
 | GET | `/chat/conversations` | ✅ |
-| POST | `/chat/conversations` | ✅ |
+| POST | `/chat/conversations` (`type`: `group` only; `"space"` is a `400`, a space's conversation comes from `GET /spaces/:id/conversation`) | ✅ |
 | POST | `/chat/conversations/direct` | ✅ |
 | GET | `/chat/conversations/:id` | ✅ |
 | GET | `/chat/conversations/:id/preview` | ✅ |
@@ -351,7 +352,7 @@ lock). Removing the last host is rejected (`400 events/last-host`); a hidden gue
 | DELETE | `/chat/conversations/:id/messages/:id` | ✅ |
 | POST | `/chat/conversations/:id/messages/:id/reactions` | ✅ |
 | POST | `/chat/conversations/:id/messages/:id/report` | ✅ |
-| GET | `/chat/spaces/:id/conversation` | ✅ |
+| GET | `/chat/spaces/:id/conversation` (older clients; the same handler as `GET /spaces/:id/conversation`, which the SDK calls) | 🔶 |
 
 `/mute` persists `mutedUntil`/`mutedForever` on the caller's own `ConversationMember` row. On a
 successful `POST /chat/conversations/:id/messages`, `dispatchChatMessagePush` (`lib/push/index.ts`)

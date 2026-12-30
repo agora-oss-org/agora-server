@@ -142,9 +142,13 @@ describe("stewardConfigSchema — partial enum config", () => {
 });
 
 describe("createConversationSchema", () => {
-  it("accepts group/space types and uuid member ids", () => {
+  it("accepts the group type and uuid member ids", () => {
     expect(createConversationSchema.safeParse({ type: "group", memberIds: [UUID] }).success).toBe(true);
     expect(createConversationSchema.safeParse({}).success).toBe(true);
+  });
+  it("rejects the space type: a space's conversation is made only by opening it", () => {
+    expect(createConversationSchema.safeParse({ type: "space", spaceId: UUID }).success).toBe(false);
+    expect(createConversationSchema.safeParse({ type: "direct" }).success).toBe(false); // has its own route
   });
   it("rejects a non-uuid member id and a bad posting permission", () => {
     expect(createConversationSchema.safeParse({ memberIds: ["x"] }).success).toBe(false);

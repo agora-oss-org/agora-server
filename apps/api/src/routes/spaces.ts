@@ -23,6 +23,7 @@ import { enrichSpaceReputation } from "../lib/space-reputation-enrich.js";
 import { resolveMemberListStatuses } from "../lib/space-member-list.js";
 import { MEMBER_TRANSITIONS, memberTransitionError, banRefusal, type MemberAction } from "../lib/space-member-transitions.js";
 import { discoverableSpacesSql, assertSpaceVisible, assertSpaceVisibleById, spaceVisibleToViewer } from "../lib/space-visibility.js";
+import { respondWithSpaceConversation } from "../lib/space-conversation.js";
 
 type SpaceRow = typeof spaces.$inferSelect;
 type Membership = typeof spaceMembers.$inferSelect;
@@ -350,6 +351,9 @@ export const spaceRoutes = new Hono<{ Variables: Variables }>()
     const rows = await getDb().select().from(spaces).where(where).orderBy(desc(spaces.createdAt)).limit(limit).offset(offset);
     return c.json(paginate(rows.map((r) => shapeSpace(r)), n, page, limit));
   })
+  // The space's group chat (SDK useFetchSpaceConversation). Same handler as the older
+  // /chat/spaces/:spaceId/conversation; every gate lives in lib/space-conversation.ts.
+  .get("/:id/conversation", requireAuth, (c) => respondWithSpaceConversation(c, c.req.param("id")))
   // ── membership ──────────────────────────────────────────────────────────
   .post("/:id/join", requireAuth, async (c) => {
     const space = await getSpace(c);

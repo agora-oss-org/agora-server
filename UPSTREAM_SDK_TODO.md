@@ -22,7 +22,7 @@ Earlier syncs: [docs/SDK-V7.6.2-SERVER-SPEC.md](docs/SDK-V7.6.2-SERVER-SPEC.md),
       `DELETE /spaces/:id/members/:memberId`, but no `ban`. This is the only item that breaks
       something apps already use by changing its name: an app that follows the rename gets a 404. The hook sends no
       body.
-- [ ] **`GET /spaces/:spaceId/conversation`** — upstream moved the space-chat lookup
+- [x] **`GET /spaces/:spaceId/conversation`** (built 2026-12-29, both paths served) — upstream moved the space-chat lookup
       (`useFetchSpaceConversation`) here from `/chat/spaces/:spaceId/conversation`. The server
       only has the old path (`routes/chat.ts`), so opening a space's chat now 404s. Serve both
       paths, at least until every app is on the new SDK.

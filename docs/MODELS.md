@@ -77,6 +77,9 @@ joinedAt, createdAt`
 `id, projectId, type(direct|group|space), name?, description?, spaceId?, createdById?, avatarFileId?,
 lastMessageAt?, postingPermission(members|admins|null), metadata(jsonb), createdAt, updatedAt,
 memberCount?, currentMember?, avatarFile?`
+A space has at most **one** `type: "space"` conversation (unique index, migration `0067`). A duplicate
+from before that index has `spaceId: null` and `metadata.duplicateSpaceConversation`
+(`{ spaceId, keptConversationId }`).
 ConversationPreview adds: `unreadCount, lastMessage?` (its `content` truncated to ≤100 codepoints),
 `otherMembers[]` (≤5 active non-self members as `{id, name, username, avatar}`; **empty for `space`
 conversations**). Returned by `GET /chat/conversations` (list), `GET /chat/conversations/:id/preview`,

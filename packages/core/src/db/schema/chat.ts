@@ -1,7 +1,7 @@
 // conversations, conversation_members, chat_messages, chat_message_reactions (ex-0004)
 import { sql } from "drizzle-orm";
 import {
-  pgTable, uuid, text, integer, boolean, jsonb, timestamp, index, unique, check,
+  pgTable, uuid, text, integer, boolean, jsonb, timestamp, index, unique, uniqueIndex, check,
   type AnyPgColumn,
 } from "drizzle-orm/pg-core";
 import { conversationType, convMemberRole, moderationStatus, moderatedByType } from "./_shared.js";
@@ -29,6 +29,8 @@ export const conversations = pgTable("conversations", {
 }, (t) => [
   index("conversations_recent_idx").on(t.projectId, t.lastMessageAt.desc()),
   index("conversations_space_idx").on(t.spaceId),
+  // One chat per space (migration 0067). A group may still carry a spaceId, hence the partial index.
+  uniqueIndex("conversations_space_unique").on(t.projectId, t.spaceId).where(sql`${t.type} = 'space'`),
   index("conversations_steward_case_idx").on(t.stewardCaseId),
   check("conversations_posting_perm", sql`${t.postingPermission} in ('members','admins')`),
 ]);

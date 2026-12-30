@@ -8,6 +8,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **One conversation per space** (migration `0067`, a unique index). Two people opening a space's chat
+  first at the same moment could each create one and split it; now one is created and both get it.
+  **On upgrade**, a space that already has several keeps the one with the most messages. The others are
+  detached, not deleted: `space_id` becomes null and `metadata.duplicateSpaceConversation` records the
+  space and the conversation kept. Find them with
+  `select id, metadata from conversations where metadata ? 'duplicateSpaceConversation'`.
+- **A deleted space's chat is no longer opened**, and a private space answers a non-member
+  `404 spaces/not-found` instead of `403`, as `GET /spaces/:id` does. A malformed space id is
+  the same `404` instead of a `500`.
 - **Space member routes accept the membership id as well as the user id.** `:memberId` on
   `DELETE /spaces/:id/members/:memberId` and `PATCH …/role|approve|decline|ban|unban` was always
   read as the member's **user** id, while the SDK's upstream docs (and `membershipId` in the member
@@ -17,6 +26,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   never resolves, and a non-UUID is `404 spaces/member-not-found` instead of a `500`.
 
 ### Added
+- **`GET /spaces/:id/conversation`** — the path the SDK's `useFetchSpaceConversation` calls; without it a
+  space's chat never opened. `GET /chat/spaces/:id/conversation` stays for older clients, and both
+  run the same handler (`lib/space-conversation.ts`).
 - **`PATCH /spaces/:id/members/:memberId/ban`** — the route the SDK's `useBanMember` (v7.13.5) calls.
   Sets the member's row to `banned`, creating it if they had none (a pre-emptive ban), and resets
   their role to `member` so an unban never restores moderator powers. A banned row is not a
@@ -29,6 +41,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `404 spaces/member-not-found`. Idempotent. Returns `{ message, membership: { id, status } }`.
 
 ### Security
+- **Nobody can plant a space's chat any more.** `POST /chat/conversations` accepted `type: "space"` with
+  any `spaceId` and no membership check, so any account could create a space's conversation first and
+  be its admin. The type is now refused (`400`); a space's conversation comes only from opening it,
+  which requires an active membership. A conversation planted before this is not detected.
 - **A ban can no longer be shed by leaving and rejoining.** `DELETE /spaces/:id/leave` deleted the
   caller's membership row whatever its status, so a banned member could leave and `POST …/join`
   again with a clean row. Leave now keeps a `banned` row (same `200` reply); a rejoin returns the

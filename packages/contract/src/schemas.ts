@@ -448,7 +448,9 @@ export const oauthAuthorizeSchema = z.object({
 
 // ─── chat ──────────────────────────────────────────────────────────────────
 export const createConversationSchema = z.object({
-  type: z.enum(["group", "space"]).optional(),
+  // Not "space": a space's one conversation is made only by opening it (GET /spaces/:id/conversation),
+  // which checks the space's membership. Here it would let anyone plant a space's chat and be its admin.
+  type: z.enum(["group"]).optional(),
   name: z.string().max(120).optional(),
   description: z.string().max(2000).optional(),
   spaceId: z.string().uuid().optional(),

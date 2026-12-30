@@ -470,6 +470,13 @@
 			"when": 1784332800000,
 			"tag": "0066_event_search",
 			"breakpoints": true
+		},
+		{
+			"idx": 67,
+			"version": "7",
+			"when": 1798502400000,
+			"tag": "0067_one_conversation_per_space",
+			"breakpoints": true
 		}
 	]
 }
