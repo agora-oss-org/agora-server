@@ -27,10 +27,10 @@ function ambientDb(rows: unknown[]) {
   };
 }
 
-// Tenant stub: insert().values().onConflictDoUpdate() -> ok; select().from().where().for() -> live messages.
+// Tenant stub: insert().values().onConflictDoUpdate() -> ok; select().from().where(), with or without .for() -> live messages.
 function tenantDb(live: unknown[] = []) {
   const insert = vi.fn(() => ({ values: () => ({ onConflictDoUpdate: async () => [] }) }));
-  const select = () => ({ from: () => ({ where: () => ({ for: async () => live }) }) });
+  const select = () => ({ from: () => ({ where: () => Object.assign(Promise.resolve(live), { for: async () => live }) }) });
   return { db: { insert, select } as unknown as Db, insert };
 }
 
