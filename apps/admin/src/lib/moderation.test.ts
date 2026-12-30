@@ -1,6 +1,9 @@
-import { describe, it, expect } from "vitest";
-import type { ModeratedReport } from "@agora-server/contract";
-import { reportedMessage } from "./moderation.js";
+import { beforeEach, describe, it, expect, vi } from "vitest";
+import type { ModeratedReport, Report } from "@agora-server/contract";
+import { ApiError, api } from "./api.js";
+import { actOnReport, reportedMessage } from "./moderation.js";
+
+vi.mock("./api.js", async (original) => ({ ...(await original<typeof import("./api.js")>()), api: vi.fn() }));
 
 const snap = (content: string) => ({ content, gif: null, takenAt: "2026-01-01T00:00:00.000Z" });
 const state = { edited: false, deleted: false, removed: false, gone: false, content: "first", gif: null };
@@ -23,5 +26,27 @@ describe("reportedMessage", () => {
     const m = reportedMessage(item({ target: null, targetState: { ...state, gone: true, content: null } }), "r1")!;
     expect(m.content).toBe("first");
     expect(m.notes).toHaveLength(1);
+  });
+});
+
+describe("actOnReport on a space's chat report", () => {
+  const report = { id: "r1", spaceId: "s1", targetType: "message", targetId: "m1" } as Report;
+  const calls = () => vi.mocked(api).mock.calls.map(([path, o]) => [path, o?.body]);
+  beforeEach(() => { vi.mocked(api).mockReset(); });
+
+  it("goes through the space, once", async () => {
+    vi.mocked(api).mockResolvedValue({});
+    await actOnReport(report, "removed", "rude");
+    expect(calls()).toEqual([["/spaces/s1/chat/reports/r1", { actions: ["remove-message"], reason: "rude" }]]);
+  });
+  it.each(["removed", "dismiss"] as const)("falls back to the report itself when the space is deleted (%s)", async (action) => {
+    vi.mocked(api).mockRejectedValueOnce(new ApiError(404, "spaces/not-found", "Space not found")).mockResolvedValue({});
+    await actOnReport(report, action, "rude");
+    expect(calls()[1]).toEqual(["/reports/r1/resolve", { action, reason: "rude" }]);
+  });
+  it.each([[404, "chat/message-not-found"], [404, "reports/not-found"], [403, "spaces/insufficient-role"]])("passes on any other refusal (%s %s)", async (status, code) => {
+    vi.mocked(api).mockRejectedValue(new ApiError(status, code, "no"));
+    await expect(actOnReport(report, "removed")).rejects.toMatchObject({ code });
+    expect(calls()).toHaveLength(1);
   });
 });

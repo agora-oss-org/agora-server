@@ -10,6 +10,7 @@ import { resetDbResolver, setDbResolver, type Db } from "../../src/db/index.js";
 import { Errors } from "../../src/http/errors.js";
 import { env } from "../../src/lib/env.js";
 import { logger } from "../../src/lib/logger.js";
+import { socketEventsTotal } from "../../src/lib/telemetry.js";
 import { attachRealtime } from "../../src/realtime/socket.js";
 import { createProject, createUser, deleteProject, signToken } from "./helpers.js";
 
@@ -19,7 +20,9 @@ let server: ReturnType<typeof serve>;
 let io: ReturnType<typeof attachRealtime>;
 let port: number;
 let client: Socket | undefined;
+const CONVERSATION = "11111111-1111-4111-8111-111111111111";
 
+const errorLines: unknown[][] = []; // what the failures below logged
 const DETAIL = "connection to db-7.internal refused";
 
 function open(token: unknown, project = projectId) {
@@ -104,13 +107,49 @@ describe("socket handshake", () => {
       await vi.waitFor(() => expect(seen.closed).toBe(1), 10_000);
       expect(seen).toMatchObject({ connected: 0, errors: [] });
       expect(io.sockets.sockets.size).toBe(0);
-      // Message only (the logger adds an empty second argument).
-      expect(errorLog.mock.calls.map((args) => args.filter((a) => a !== undefined))).toEqual([["socket: handshake failed"]]);
+      errorLines.push(...errorLog.mock.calls.map((args) => args.filter((a) => a !== undefined)));
       resetDbResolver();
       await vi.waitFor(() => expect(seen.connected).toBe(1), 10_000);
       expect(seen.errors).toEqual([]);
     });
   }
+
+  it("those failures were logged, in fewer lines than there were, as a message only", () => {
+    expect(errorLines[0]).toEqual(["socket: handshake failed"]);
+    expect(errorLines.length).toBeLessThan(Object.keys(failures).length);
+    for (const line of errorLines) expect(line).toEqual([expect.stringMatching(/^socket: handshake failed( \(\d+ more in the last 30 s\))?$/)]);
+  });
+
+  // Speaks the protocol itself: socket.io-client keeps events back until it is connected.
+  async function sendEarly() {
+    const handled = vi.spyOn(socketEventsTotal, "add");
+    const got: string[] = [];
+    const ws = new WebSocket(`ws://localhost:${port}/socket.io/?EIO=4&transport=websocket&projectId=${projectId}`);
+    const closed = new Promise<void>((resolve) => { ws.onclose = () => resolve(); });
+    ws.onmessage = (e) => { got.push(String(e.data)); };
+    await vi.waitFor(() => expect(got[0]).toMatch(/^0/), 5000);
+    ws.send(`40${JSON.stringify({ token: user.token })}`);
+    await new Promise((r) => setTimeout(r, 300)); // the handshake has failed or succeeded by now
+    ws.send(`42${JSON.stringify(["join:conversation", { conversationId: CONVERSATION }])}`);
+    return { ws, got, closed, handled };
+  }
+
+  it("an event sent while the server waits to close is not acted on", async () => {
+    setDbResolver(async () => { throw new Error(DETAIL); });
+    const { got, closed, handled } = await sendEarly();
+    await closed;
+    expect(handled).not.toHaveBeenCalled();
+    expect(got.filter((m) => m.startsWith("4"))).toEqual([]); // no answer of any kind
+    expect(io.sockets.adapter.rooms.size).toBe(0);
+  });
+
+  it("(the same event from a connected socket is handled)", async () => {
+    const { ws, got, closed, handled } = await sendEarly();
+    await vi.waitFor(() => expect(handled).toHaveBeenCalledWith(1, { event: "join:conversation" }), 5000);
+    expect(got.some((m) => m.startsWith("40"))).toBe(true);
+    ws.close();
+    await closed;
+  });
 
   it("a bad token is refused while the database is down, too", async () => {
     setDbResolver(async () => { throw new Error(DETAIL); });

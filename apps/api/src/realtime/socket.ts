@@ -7,6 +7,7 @@ import { resolveDbFor, runWithDb, type Db } from "../db/index.js";
 import type { Server as HttpServer } from "node:http";
 import { errors as joseErrors, jwtVerify } from "jose";
 import { ApiError } from "../http/errors.js";
+import { burstLog } from "../lib/burst-log.js";
 import { env } from "../lib/env.js";
 import { findConversationAccess } from "../lib/conversation-access.js";
 import { hasActiveSuspension } from "../lib/suspensions.js";
@@ -99,6 +100,8 @@ const isRefusal = (err: unknown) => err instanceof joseErrors.JOSEError || (err 
 // that clients don't all return together.
 const HANDSHAKE_RETRY_MIN_MS = 2_000;
 const HANDSHAKE_RETRY_SPREAD_MS = 3_000;
+// In an outage every waiting client fails again every few seconds.
+const logHandshakeFailure = burstLog("socket: handshake failed", 30_000);
 function closeForRetry(socket: AgoraSocket, next: (err: Error) => void) {
   setTimeout(() => {
     socket.conn.close();
@@ -162,7 +165,7 @@ export function attachRealtime(httpServer: HttpServer) {
       next();
     } catch (err) {
       if (isRefusal(err)) return next(new Error("unauthorized"));
-      logger.error("socket: handshake failed");
+      logHandshakeFailure();
       logger.debug({ err }, "socket: handshake failed");
       closeForRetry(socket, next);
     }
