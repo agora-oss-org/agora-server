@@ -75,8 +75,8 @@ _Last updated: 2026-12-30_
     - *Tests:* some older cases in `packages/core/src/lib/env.test.ts` print the whole environment when they fail, secrets
       included · the alert budget test (60 ms) may be flaky on a slow database.
   - **Found on the way, not ledger or detection work** (pre-existing; each needs its own decision): the rate limiter
-    trusts `X-Real-IP` when the forwarded chain is short · secure-chat never checks a token's project
-    against the URL's · `/oauth/authorize` stores an unvalidated provider name · `readPagination` accepts
+    trusts `X-Real-IP` when the forwarded chain is short · secure-chat checks a token's project
+    on REST and at the `/secure` handshake, but a token without a `pid` claim still passes · `/oauth/authorize` stores an unvalidated provider name · `readPagination` accepts
     fractional/huge values (`limit=1.5`, `page=1e30`), which probably `500` · `purge-tokens` is not in `apps/api/crontab` · `/auth/verify-external-user`
     500s for a returning user with nothing to update · `/auth/sign-out` skips the token-project check ·
     the `--profile demo` template pre-fills the full-operator `agora-admin` login · a

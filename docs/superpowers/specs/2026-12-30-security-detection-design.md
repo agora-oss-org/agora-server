@@ -20,6 +20,8 @@ What was built differently, or decided while building. As-built behaviour is in
   change by up to the same number of minutes.
 - **`token_replay` sees the first replay of a session's tokens.** Reuse ends them all, and `revoked` is checked
   before `rotated`, so repeats are recorded as `revoked`. One is enough to raise the flag; its count can be low.
+- **`scraper_reads` counts reads that weren't refused** (401, 403 or 429), not only successful ones as the rule table
+  says. Not-found and failed reads count.
 - **Never-a-subject addresses also include** `100.64.0.0/10`, `0.0.0.0/8` and the whole of `::/64` (no public
   address is in it).
 
@@ -27,6 +29,9 @@ What was built differently, or decided while building. As-built behaviour is in
 - **Each project is judged at the time the sweep reaches it**, not at the sweep's start, and `last_finished_at` is
   the real finish. With one shared time, a slow sweep took leases that had already expired and could overwrite newer
   results.
+- **A missed run is caught by the next only if the gap is short.** The design says it without that limit. Rules look
+  back over their own window (60 minutes by default) or the current and previous clock hour, so an attack that ended
+  before that is never flagged.
 - **`GET /status` gets rule availability from the rules themselves** (`ruleAvailability`). Only `dormant_burst` can
   be unavailable.
 

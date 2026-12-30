@@ -74,8 +74,8 @@ For client authors:
   `security_alert_deliveries` and `projects.security_config`. The API's role must own the new tables: if you migrate as
   another role, change their owner afterwards.
 - **Schedule the check.** The bundled `cron` service calls `POST /internal/cron/security-detect` every 2 minutes and needs
-  `CRON_SECRET`. Without that service, schedule the endpoint yourself, or `scripts/security-detect.mjs` from a source
-  checkout, or nothing is detected.
+  `CRON_SECRET`. Without that service, schedule the endpoint yourself (header `X-Cron-Secret`), or
+  `scripts/security-detect.mjs` from a source checkout, or nothing is detected.
 - **Set an alert address in the admin app's Settings → Security, or nobody is told.** All ten rules are on from the
   start, but flags then appear only in the Security tab.
 - **Update your privacy notice**: flags hold IP addresses and emails for `SECURITY_EVENT_RETENTION_DAYS` after they were

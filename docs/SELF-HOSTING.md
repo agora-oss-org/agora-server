@@ -650,7 +650,8 @@ a wrong or empty IP is recorded; with a proxy in front of the bundled Caddy, set
 
 **Your instance looks for abuse in those records, and tells nobody until you give it an address.** The bundled
 `cron` service runs the detection rules every 2 minutes (with `CRON_SECRET` set); without that service, schedule
-`POST /internal/cron/security-detect`, or `apps/api/scripts/security-detect.mjs` from a source checkout. Flags
+`POST /internal/cron/security-detect` with the header `X-Cron-Secret: <your CRON_SECRET>`, or
+`apps/api/scripts/security-detect.mjs` from a source checkout. An outage is not caught up. Flags
 appear in the admin app's **Security** tab, which also says when detection is not running. To be alerted, set an
 address (your own signed webhook, Slack or ntfy) in **Settings → Security** and send a test alert. Alerts contain IP
 addresses and emails, so with Slack or a public ntfy server they go to a third party.

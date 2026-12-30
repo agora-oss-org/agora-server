@@ -327,7 +327,8 @@ How Agora is *designed* to be secure — useful context for both operators and r
   including the raw RPC/search/rollup queries; no user input is concatenated into SQL. Email-enumeration is
   avoided on auth flows (uniform 200s), and the link-preview fetch is **SSRF-guarded** (scheme allowlist,
   private-IP/loopback/metadata blocking, timeout, response-size cap), as are
-  [security alerts](#-security-detection-and-alerts).
+  [security alerts](#-security-detection-and-alerts); both have
+  [known gaps](#-known-limitations--hardening-roadmap).
 - **Secrets don't leak.** The operator config endpoint reports secrets as booleans and strips credentials
   from `DATABASE_URL`; request logging records method/path/status/duration only — no bodies, tokens, or
   headers. IP addresses and user agents are not in those log lines, but they are stored in the database and,
@@ -487,19 +488,22 @@ Security**.
 
 | Rule | Raises a flag when | About | Severity |
 |---|---|---|---|
-| `signup_flood_ip` | one address makes 5 or more sign-up attempts in 60 minutes. New accounts from OAuth and external sign-ins count too; a setting leaves out the external ones | address | high |
+| `signup_flood_ip` | one address makes 5 or more sign-up attempts in 60 minutes. New accounts from OAuth and external sign-ins count too, unless a setting leaves out the external ones (see below) | address | high |
 | `signup_flood_domain` | 20 or more email sign-up attempts in 60 minutes use the same email domain. Large public mail providers are ignored, and a project can add more | email domain | high |
 | `login_guessing_source` | one address fails to sign in to 10 or more different emails in 60 minutes | address | high |
 | `login_guessing_target` | one email has 10 or more failed sign-ins from 3 or more networks in 60 minutes | email | medium |
 | `login_guessing_pair` | one address fails 20 or more times on the same email in 60 minutes | address | medium |
-| `token_replay` | a refresh token that was already exchanged is used again, more than 30 seconds later | account | high |
-| `scraper_reads` | an account, or an address that isn't signed in, makes 2,000 or more successful reads in one clock hour and writes are under 1% of its successful requests. Searches count as reads | account or address | medium |
+| `token_replay` | a refresh token that was already exchanged is used again after the grace period (`REFRESH_TOKEN_GRACE_SECONDS`, 30 by default) | account | high |
+| `scraper_reads` | an account, or an address that isn't signed in, makes 2,000 or more reads in one clock hour and writes are under 1% of the total. Requests refused with 401, 403 or 429 are left out; not-found and failed ones count. Searches count as reads | account or address | medium |
 | `dormant_burst` | an account older than 30 days that was silent for 30 days makes 200 or more requests in one clock hour. The day before the burst is not looked at, so a slow start doesn't hide it | account | low |
-| `takeover_hint` | an account is signed in to from a network it never used, and its password is changed within 60 minutes | account | high |
-| `reset_new_network` | a password reset is completed from a network the account never used | account | medium |
+| `takeover_hint` | an account is signed in to from a network the ledger has no earlier record of for it, and its password is changed within 60 minutes | account | high |
+| `reset_new_network` | a password reset is completed from a network the ledger has no earlier record of for the account | account | medium |
 
 - **IPv6 addresses are treated as their /64 network**, both in what a flag names and in deciding whether a network
   is new. An IPv4 address is judged by itself.
+- **Turn off counting external sign-ins if your own backend signs everyone in** through
+  `/auth/verify-external-user`. All its requests come from one address, so its new members look like a sign-up flood
+  and raise a false high alert.
 - **Private, loopback, link-local and carrier-shared (`100.64.0.0/10`) addresses are never what a flag is about.**
   They mean the proxy settings are wrong; the Security tab warns about that instead.
 - **Staff are left out of `scraper_reads` and `dormant_burst` only**: accounts holding a project role, and
@@ -519,6 +523,10 @@ above](#how-long-it-is-kept).
 
 A flag stays open while its rule keeps matching and expires after 24 hours without a match. **Dismissing one
 silences that rule for that subject for 24 hours**; after that a match raises a new flag.
+
+**Changing a rule also affects its open flags.** Raising its severity raises an open flag the next time it matches,
+which can send another alert. Lowering it changes new flags only. Switching a rule off does not close its flags:
+they stay open until they expire, up to 24 hours after their last match.
 
 ### Alerts send personal data out
 
@@ -541,6 +549,12 @@ the address is saved and again before every send. Redirects are not followed, a 
 and the answer is discarded. The request is left out of traces, because a Slack address is itself a credential. The
 host name alone can still appear there, from the DNS lookup.
 
+**That check has gaps.** The name is looked up once for the check and again by the request itself, so a host whose
+DNS answer changes in between can still lead to a private address. Two kinds of IPv6 address that carry an IPv4 one
+are not recognised as private: local-use NAT64 (`64:ff9b:1::/48`) and SIIT (`::ffff:0:a.b.c.d`). They matter only on
+a network that translates them. **On a shared deployment a project owner chooses the host name**, not you: if you
+don't trust them all, also block the API's outgoing connections to your internal network.
+
 `SECURITY_ALERT_ALLOW_PRIVATE_TARGETS=true` also allows private addresses, for example an ntfy server on your own
 network. It applies to **every project on the deployment**: any project owner can then make the server send requests
 into your internal network and learn from a test alert whether something answers there. Leave it off if you don't
@@ -550,26 +564,38 @@ trust every project owner that far.
 
 - **It only informs.** Blocking, throttling and suspending are up to you.
 - **It needs the schedule.** The bundled `cron` service calls `POST /internal/cron/security-detect` and needs
-  `CRON_SECRET`; otherwise schedule that endpoint yourself, or `apps/api/scripts/security-detect.mjs` (it needs a
-  source checkout, as the published image has no `tsx`). While it isn't running there are no new flags and no
-  alerts. The Security tab says so once the last run is more than 10 minutes old, but **nobody is alerted about
-  it**.
+  `CRON_SECRET`; otherwise schedule that endpoint yourself (send the header `X-Cron-Secret: <your CRON_SECRET>`), or
+  `apps/api/scripts/security-detect.mjs` (it needs a source checkout, as the published image has no `tsx`). While it
+  isn't running there are no new flags and no alerts. The Security tab says so once the last run is more than 10
+  minutes old, but **nobody is alerted about it**.
+- **An outage is not caught up.** Rules look at the last 60 minutes (a setting per rule), and `scraper_reads` and
+  `dormant_burst` at the current and previous clock hour. An attack that ended more than about an hour or two before
+  detection resumes is never flagged, though its ledger rows exist. After an outage, search the ledger for the gap.
+- **A slow or failing rule raises nothing in that run.** A query that takes over 10 seconds is stopped. The Security
+  tab names the rules that failed in the last run, but nobody is alerted.
 - **Nobody is told until an alert address is set.** Flags appear in the admin app only. There are no push or email
   alerts.
 - **An alert is lost if its target is down for about 10 minutes.** It is tried 5 times, once per run, then given up.
-  Its flags count as alerted and are not sent again unless their severity rises. They stay in the Security tab,
-  which also shows that the last alert failed.
+  Its flags count as alerted and are not sent again unless their severity rises. They stay in the Security tab. It
+  shows only the project's newest alert, so a later one that gets through, for any rule, hides the lost one.
 - **Alerts are grouped.** Each rule sends at most one per run and then waits 30 minutes (a setting) before the next,
   which counts the flags raised in between. A flag that merely grows is not reported again. Low severity never
   alerts. The same alert can arrive twice if the server stops right after sending it.
 - **`takeover_hint` and `reset_new_network` stay silent if the account has any earlier record from the attacker's
   network**, a session renewal included, and if the account has no earlier record with an address at all. They also
   match a real member who changes or resets a password while travelling.
+- **A new network means one that is not in the ledger.** While the ledger is young, or once older records have
+  expired, a member's usual second network looks new. If they change their password after signing in there,
+  `takeover_hint` raises a high alert.
 - **`dormant_burst` needs history.** Until the ledger covers its 30 days plus one, the Security tab lists it as "not
   enough history recorded yet". It can never run if `SECURITY_ACTIVITY_RETENTION_DAYS` is shorter than that. At
   exactly that length it can switch off for an hour or two after each purge.
-- **Rules that go by address can't see requests recorded without a real one.** If the proxy settings are wrong, that
-  can be all of them. The Security tab warns when any events of the last 24 hours have no address or a private one.
+- **Wrong proxy settings blind most rules, the account-takeover ones included.** If requests are recorded without an
+  address, or all with your proxy's private one, these stop working: `signup_flood_ip`, `login_guessing_source`,
+  `login_guessing_target`, `login_guessing_pair`, `takeover_hint`, `reset_new_network`, and `scraper_reads` for
+  visitors who aren't signed in. These keep working: `signup_flood_domain`, `token_replay`, `dormant_burst`, and
+  `scraper_reads` for signed-in accounts. The Security tab warns when any events of the last 24 hours have no address
+  or a private one.
 - **Rules see only what the ledger records**, with [its gaps](#known-limits): nothing about sockets, most refused
   sign-ups or lost counts. Events recorded before `token_reuse_detected` had a reason are ignored by `token_replay`.
 - **A repeated token replay may count once.** The first one ends that session's tokens, and later uses are recorded
@@ -595,7 +621,7 @@ the areas we're actively looking into; contributions welcome.
 | Area | Status / risk | Direction |
 |---|---|---|
 | **Secure Chat crypto is unaudited** | ⚠️ **Known gap — the most consequential one here.** Secure Chat implements MLS (RFC 9420) via [`ts-mls`](https://github.com/LukaJCB/ts-mls) (pinned `1.6.2`). **Neither `ts-mls` nor Agora's integration around it has had an independent security audit.** `ts-mls`'s own README states it "has not undergone a formal security audit"; it is single-maintainer. Agora's layer on top (session management, persistence, key-package handling, history restore) is likewise unreviewed. The blind-relay architecture is sound *by design* — the server stores only ciphertext and holds no keys — but **design intent is not the same as verified implementation**, and a client-side protocol flaw would not be visible from the server side at all. **Do not rely on Secure Chat where compromise would put someone at risk.** | Independent cryptographic review is explicitly welcome and is a reason this code is public. All MLS sits behind the small `SecureChatCrypto` interface, so the concrete core is a **deferred, reversible choice** — [OpenMLS](https://github.com/openmls/openmls) (Rust/WASM, independently audited by SRLabs, March 2026) is the intended upgrade path if/when the binding work is justified; the server contract does not change either way. |
-| **Link-preview SSRF (redirects + encodings)** | ✅ **Fixed.** `/utils/get-metadata` now validates the host on the initial URL **and every redirect hop** (manual redirect following via `lib/ssrf.ts`), resolves the host and rejects any private resolved IP, and covers IPv6 (incl. IPv4-mapped) + numeric-IP encodings (decimal/octal/hex). | **Residual:** a narrow DNS-rebinding TOCTOU between our resolve and `fetch`'s own resolution. Close it later by pinning the connection to the validated IP (a custom dispatcher/`lookup`). |
+| **Link-preview and alert SSRF (redirects + encodings)** | ✅ **Fixed.** `/utils/get-metadata` now validates the host on the initial URL **and every redirect hop** (manual redirect following via `lib/ssrf.ts`), resolves the host and rejects any private resolved IP, and covers IPv6 (incl. IPv4-mapped) + numeric-IP encodings (decimal/octal/hex). Security alerts use the same host checks and follow no redirects. | **Residual, for both:** a narrow DNS-rebinding TOCTOU between our resolve and `fetch`'s own resolution; and IPv6 local-use NAT64 (`64:ff9b:1::/48`) and SIIT (`::ffff:0:a.b.c.d`) addresses are not recognised as private. For alerts, a project owner chooses the host name. Close the rebinding gap later by pinning the connection to the validated IP (a custom dispatcher/`lookup`). |
 | **User-suspension enforcement** | ✅ **Fixed.** `requireAuth` now rejects an actively-suspended user (`403 auth/suspended`) on every authed request (and every secure-chat socket handshake), and suspending revokes the user's refresh families so the session can't be renewed. Operators bypass (they lift). Operator suspend/lift endpoints added (`/users/:id/suspend`). **Now backed by a fail-closed Redis index** — see the row below. | **Follow-up:** an admin-app UI to view/manage suspensions. |
 | **Suspension index — fail-closed** | ✅ **Hardened.** When `REDIS_URL` is set, the per-request/per-handshake suspension check (`hasActiveSuspension`) reads a Redis SET `suspended:profiles` (O(1), no DB hit), kept correct by **hydrate-on-boot** (atomic rebuild) + **write-through** `SADD`/`SREM` on suspend/lift + a **reconcile cron** (`POST /internal/cron/sync-suspensions`, every 5 min). It **fails closed**: a *configured-but-unreachable* Redis returns **`403`/`503`** (the request is denied — there is **no DB fallback** for a down-but-configured Redis, which would fail open). The DB-read path is used **only when Redis is not configured** (single-replica API + the hermetic test suite). The standalone **`@agora/secure-chat`** service treats Redis as a hard dependency and gates readiness on a **`/health`** check that returns `503` until the index hydrates — so an *empty* set can't fail open before boot. | — |
 | **Rate-limit durability + IP spoofing** | ✅ **Fixed.** The client IP is now read `RATE_LIMIT_TRUSTED_HOPS` hops from the **right** of `X-Forwarded-For` (was the spoofable left-most), and an **optional Redis store** (`REDIS_URL`, least-privilege ACL) holds the cap across replicas — fail-open to in-memory. Still off unless `RATE_LIMIT_MAX` is set. | Pair with proxy/WAF limits at very high scale; `cf-connecting-ip` support if Cloudflare-fronted. |
