@@ -94,7 +94,7 @@ export const reportRoutes = new Hono<{ Variables: Variables }>()
   // It is a stranger's upload, so the browser is told to save it and to run nothing in it.
   .get("/:id/files/:fileId", requireAuth, async (c) => {
     const { body, size, mimeType } = await openReportedFile({
-      ...(await reportHandler(c)), projectId: c.var.projectId, reportId: c.req.param("id"), fileId: c.req.param("fileId"),
+      ...(await reportHandler(c)), projectId: c.var.projectId, reportId: c.req.param("id"), fileId: c.req.param("fileId"), gone: c.req.raw.signal,
     }).catch((err: unknown) => {
       if (err instanceof ApiError && (err.status === 429 || err.status === 503)) c.header("Retry-After", "10");
       throw err;

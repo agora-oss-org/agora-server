@@ -135,6 +135,24 @@ async function relocateFileWithin(id: string, ms: number): Promise<"moved" | "mi
   try { return await relocateFile(id, abort.signal, expired); } finally { clearTimeout(timer); }
 }
 
+/** The files in `scope` that belong to a hidden message and are still to be moved, longest waiting first. */
+async function dueFiles(scope: HiddenFilesScope, limit: number): Promise<{ id: string }[]> {
+  const due = (reason: SQL) => getDb().select({ id: files.id, updatedAt: files.updatedAt }).from(files)
+    .innerJoin(chatMessages, eq(chatMessages.id, files.chatMessageId))
+    .innerJoin(conversations, eq(conversations.id, chatMessages.conversationId))
+    .where(and(
+      isNotNull(files.chatMessageId), isNull(files.relocatedAt), isNull(files.relocationMissingAt), reason,
+      scope ? eq(files.projectId, scope.projectId) : undefined,
+      scope && "messageId" in scope ? eq(chatMessages.id, scope.messageId) : undefined,
+      scope && "conversationId" in scope ? eq(chatMessages.conversationId, scope.conversationId) : undefined,
+    ));
+  const [own, chats, spaces] = hiddenMessageReasons();
+  return union(due(own), due(chats), due(spaces)).orderBy(asc(files.updatedAt)).limit(limit);
+}
+
+/** Whether a run has left files for the next one: its limit or its time was up, or a move failed. */
+export const hiddenFilesLeft = async (): Promise<boolean> => (await dueFiles(null, 1)).length > 0;
+
 export type RelocateResult = { moved: number; failed: number; missing: number };
 
 /**
@@ -149,17 +167,7 @@ export async function relocateHiddenFiles(
   scope: HiddenFilesScope = null, limit = BATCH, { fileMs = 30_000, runMs = 240_000 } = {},
 ): Promise<RelocateResult> {
   const until = Date.now() + runMs;
-  const due = (reason: SQL) => getDb().select({ id: files.id, updatedAt: files.updatedAt }).from(files)
-    .innerJoin(chatMessages, eq(chatMessages.id, files.chatMessageId))
-    .innerJoin(conversations, eq(conversations.id, chatMessages.conversationId))
-    .where(and(
-      isNotNull(files.chatMessageId), isNull(files.relocatedAt), isNull(files.relocationMissingAt), reason,
-      scope ? eq(files.projectId, scope.projectId) : undefined,
-      scope && "messageId" in scope ? eq(chatMessages.id, scope.messageId) : undefined,
-      scope && "conversationId" in scope ? eq(chatMessages.conversationId, scope.conversationId) : undefined,
-    ));
-  const [own, chats, spaces] = hiddenMessageReasons();
-  const rows = await union(due(own), due(chats), due(spaces)).orderBy(asc(files.updatedAt)).limit(limit);
+  const rows = await dueFiles(scope, limit);
   const result: RelocateResult = { moved: 0, failed: 0, missing: 0 };
   for (let i = 0; i < rows.length && Date.now() < until; i += AT_ONCE) {
     const outcomes = await Promise.allSettled(rows.slice(i, i + AT_ONCE).map((r) => relocateFileWithin(r.id, fileMs)));
@@ -202,25 +210,32 @@ function currentKeys(row: typeof files.$inferSelect, store: StorageProvider): st
 
 /** The bytes of a stored original, wherever the move has got to; null when the store doesn't have it. The caller has
  *  decided who may read it, and must bound the reading of `body`. Throws when the store fails or doesn't start answering
- *  within `ms`. */
-export async function openMessageFile(id: string, ms = 30_000): Promise<StoredObject | null> {
+ *  within `ms`, or when `gone` aborts first. */
+export async function openMessageFile(id: string, gone?: AbortSignal, ms = 30_000): Promise<StoredObject | null> {
   const store = getStorage();
   const abort = new AbortController();
   let timer: NodeJS.Timeout | undefined;
+  let leave = () => {};
   const expired = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => { reject(new Error("storage did not answer in time")); abort.abort(); }, ms);
+    const giveUp = (why: string) => { reject(new Error(why)); abort.abort(); };
+    timer = setTimeout(() => giveUp("storage did not answer in time"), ms);
+    leave = () => giveUp("whoever asked for the file has gone");
   });
   expired.catch(() => {});
+  if (gone?.aborted) leave(); else gone?.addEventListener("abort", leave);
   try {
     // Twice, because the file may move between reading its row and reading the object.
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const [row] = await getDb().select().from(files).where(eq(files.id, id));
       if (!row) return null;
       for (const key of currentKeys(row, store)) {
-        const found = await Promise.race([untraced(() => store.get(key, abort.signal)), expired]);
+        const asked = untraced(() => store.get(key, abort.signal));
+        // An answer that comes after giving up has nobody to read it, and would keep its connection.
+        asked.then((late) => { if (abort.signal.aborted) late?.body.cancel().catch(() => {}); }, () => {});
+        const found = await Promise.race([asked, expired]);
         if (found) return found;
       }
     }
     return null;
-  } finally { clearTimeout(timer); }
+  } finally { clearTimeout(timer); gone?.removeEventListener("abort", leave); }
 }

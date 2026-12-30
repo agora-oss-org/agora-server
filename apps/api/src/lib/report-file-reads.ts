@@ -30,27 +30,30 @@ export function takeRead(userId: string): (() => void) | "person" | "process" {
 
 /**
  * `source`, given up when it has not been read to its end within `ms`: the store's connection is closed even if nobody
- * is reading. `onEnd` runs once, however it ends. An error of the store is replaced, because the web server prints
+ * is reading, or as soon as `signal` says that whoever asked has gone. `onEnd` runs once, however it ends. An error of the store is replaced, because the web server prints
  * what a body fails with, and a storage error can name the address.
  */
-export function boundedBody(source: ReadableStream<Uint8Array<ArrayBuffer>>, ms: number, onEnd: () => void): ReadableStream<Uint8Array<ArrayBuffer>> {
+export function boundedBody(source: ReadableStream<Uint8Array<ArrayBuffer>>, ms: number, onEnd: () => void, signal?: AbortSignal): ReadableStream<Uint8Array<ArrayBuffer>> {
   const reader = source.getReader();
   let ended = false;
   const end = (): boolean => {
     if (ended) return false;
     ended = true;
     clearTimeout(timer);
+    signal?.removeEventListener("abort", gone);
     onEnd();
     return true;
   };
   let out!: ReadableStreamDefaultController<Uint8Array<ArrayBuffer>>;
-  const timer = setTimeout(() => {
+  const giveUp = (why: string) => {
     if (!end()) return;
-    out.error(new Error("the file was not read in time"));
+    out.error(new Error(why));
     reader.cancel().catch(() => {});
-  }, ms);
+  };
+  const gone = () => giveUp("whoever asked for the file has gone");
+  const timer = setTimeout(() => giveUp("the file was not read in time"), ms);
   timer.unref();
-  return new ReadableStream<Uint8Array<ArrayBuffer>>({
+  const body = new ReadableStream<Uint8Array<ArrayBuffer>>({
     start(controller) { out = controller; },
     async pull(controller) {
       try {
@@ -65,4 +68,6 @@ export function boundedBody(source: ReadableStream<Uint8Array<ArrayBuffer>>, ms:
     },
     async cancel() { if (end()) await reader.cancel().catch(() => {}); },
   }, { highWaterMark: 0 });
+  if (signal?.aborted) gone(); else signal?.addEventListener("abort", gone);
+  return body;
 }

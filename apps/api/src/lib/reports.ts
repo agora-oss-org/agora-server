@@ -237,9 +237,9 @@ async function loadReportedFiles(projectId: string, messageIds: string[]): Promi
  * One file of a reported message, for someone who may read the report: its bytes, moved or not. The file must belong
  * to the message of this very report, in the chat of the report's own space (a deleted chat or space included). One
  * answer for every refusal, so it says nothing about which ids exist. Only a few are read at once, and none for ever
- * (lib/report-file-reads.ts); the caller must read or cancel `body`.
+ * (lib/report-file-reads.ts); the caller must read or cancel `body`. `gone` aborts when whoever asked has left.
  */
-export async function openReportedFile(o: ReportHandler & { projectId: string; reportId: string; fileId: string }): Promise<StoredObject & { mimeType: string | null }> {
+export async function openReportedFile(o: ReportHandler & { projectId: string; reportId: string; fileId: string; gone?: AbortSignal }): Promise<StoredObject & { mimeType: string | null }> {
   const notFound = () => Errors.notFound("reports/file-not-found", "File not found");
   if (!UUID_RE.test(o.reportId) || !UUID_RE.test(o.fileId) || !o.mayOpenFiles || o.spaceIds?.length === 0) throw notFound();
   const [row] = await getDb().select({ id: files.id, mimeType: files.originalMimeType }).from(reports)
@@ -253,8 +253,10 @@ export async function openReportedFile(o: ReportHandler & { projectId: string; r
   if (release === "process") throw Errors.unavailable("reports/file-unavailable", "The file can't be read right now");
   let found: StoredObject | null = null;
   try {
-    found = await openMessageFile(row.id);
+    found = await openMessageFile(row.id, o.gone);
   } catch (err) {
+    // Nobody gets this answer. It isn't a 5xx, so that people closing a dialog don't look like a failing server.
+    if (o.gone?.aborted) throw Errors.badRequest("reports/file-request-aborted", "The request was given up");
     // Not the error itself: a storage error can name the address.
     logger.error("reading a reported message's file from storage failed");
     logger.debug({ name: (err as Error | undefined)?.name }, "reading a reported message's file from storage failed");
@@ -263,7 +265,7 @@ export async function openReportedFile(o: ReportHandler & { projectId: string; r
     if (!found) release();
   }
   if (!found) throw notFound();
-  return { body: boundedBody(found.body, READ_MS, release), size: found.size, mimeType: row.mimeType };
+  return { body: boundedBody(found.body, READ_MS, release, o.gone), size: found.size, mimeType: row.mimeType };
 }
 
 /** The Content-Type to serve a stranger's upload under: the one it was stored with, unless a browser could run it. Pure. */

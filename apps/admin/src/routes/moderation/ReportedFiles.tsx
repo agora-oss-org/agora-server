@@ -5,7 +5,7 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { Paperclip } from "lucide-react";
 import type { ReportedFile } from "@agora-server/contract";
 import { Button } from "../../components/ui/Button";
-import { isDrawable, openReportedFile } from "../../lib/moderation";
+import { isDrawable, openReportedFile, openReportedPicture } from "../../lib/moderation";
 
 const sizeLabel = (bytes: number) => (bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`);
 const label = (f: ReportedFile) =>
@@ -21,7 +21,7 @@ export function ReportedFiles({ reportId, files }: { reportId: string; files: Re
 
 function Picture({ reportId, file }: { reportId: string; file: ReportedFile }) {
   // Kept no longer than the dialog is open.
-  const query = useQuery({ queryKey: ["reported-file", reportId, file.id], queryFn: ({ signal }) => openReportedFile(reportId, file, signal), retry: false, gcTime: 0, staleTime: Infinity });
+  const query = useQuery({ queryKey: ["reported-file", reportId, file.id], queryFn: ({ signal }) => openReportedPicture(reportId, file, signal), retry: false, gcTime: 0, staleTime: Infinity });
   const [src, setSrc] = useState<string | null>(null);
   useEffect(() => {
     if (!query.data) return;

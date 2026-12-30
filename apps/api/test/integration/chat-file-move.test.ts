@@ -11,7 +11,7 @@ import { createApp } from "../../src/app.js";
 import { attachRealtime } from "../../src/realtime/socket.js";
 import { getDb } from "../../src/db/index.js";
 import { chatMessages, conversations, files } from "../../src/db/schema/index.js";
-import { relocateHiddenFiles } from "../../src/lib/chat-files.js";
+import { hiddenFilesLeft, relocateHiddenFiles } from "../../src/lib/chat-files.js";
 import { env } from "../../src/lib/env.js";
 import { logger } from "../../src/lib/logger.js";
 import { setStorageForTest } from "../../src/lib/storage/index.js";
@@ -53,7 +53,7 @@ function fakeStore() {
       store.objects.delete(from);
       return true;
     },
-    remove: async (keys) => { for (const k of keys) store.objects.delete(k); },
+    get: async () => null, remove: async (keys) => { for (const k of keys) store.objects.delete(k); },
   });
   return store;
 }
@@ -329,12 +329,17 @@ describe("moving the files of a hidden message", () => {
     const id = (await sendFiles(s.author, s.convo, Array.from({ length: 6 }, () => text()))).body.id as string;
     await getDb().update(chatMessages).set({ userDeletedAt: new Date() }).where(eq(chatMessages.id, id));
     const signals: (AbortSignal | undefined)[] = [];
-    setStorageForTest({ put: async () => "", publicUrl: (k) => `https://media.test/${k}`, remove: async () => {}, move: (_f, _t, signal) => { signals.push(signal); return new Promise(() => {}); } });
+    setStorageForTest({ put: async () => "", publicUrl: (k) => `https://media.test/${k}`, get: async () => null, remove: async () => {}, move: (_f, _t, signal) => { signals.push(signal); return new Promise(() => {}); } });
     const scope = { projectId, messageId: id };
     expect(await relocateHiddenFiles(scope, 100, { fileMs: 50 })).toEqual({ moved: 0, failed: 6, missing: 0 });
     expect(signals.map((x) => x?.aborted)).toEqual(Array(6).fill(true));
     expect(await relocateHiddenFiles(scope, 100, { fileMs: 50, runMs: 20 })).toEqual({ moved: 0, failed: 4, missing: 0 });
     expect((await filesOf(id)).every((r) => !r.relocatedAt && !r.relocationMissingAt)).toBe(true); // all still to do
+    // What scripts/relocate-chat-files.mjs says at its end. A run without a scope takes every project's.
+    expect(await hiddenFilesLeft()).toBe(true);
+    setStorageForTest({ put: async () => "", publicUrl: (k) => `https://media.test/${k}`, get: async () => null, remove: async () => {}, move: async () => true });
+    while ((await relocateHiddenFiles(null, 500)).moved > 0);
+    expect(await hiddenFilesLeft()).toBe(false);
   });
 
   it("looks from what is hidden, not through every file in a chat", async () => {
@@ -389,7 +394,7 @@ describe("moving the files of a hidden message", () => {
     const id = (await sendFiles(s.author, s.convo, [text()])).body.id as string;
     let release = () => {};
     const hang = new Promise<void>((r) => { release = r; });
-    setStorageForTest({ put: async () => "", publicUrl: (k) => `https://media.test/${k}`, remove: async () => {}, move: async () => { await hang; return true; } });
+    setStorageForTest({ put: async () => "", publicUrl: (k) => `https://media.test/${k}`, get: async () => null, remove: async () => {}, move: async () => { await hang; return true; } });
     expect((await api("DELETE", `${C(s.convo)}/messages/${id}`, { token: s.author.token })).status).toBe(200);
     await settle();
     expect((await filesOf(id))[0]!.relocatedAt).toBeNull();

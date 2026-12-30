@@ -1,7 +1,9 @@
 // Integration: whoever handles a report sees the reported message's files, deleted or removed too, through the API and
 // without ever learning an address. Nobody else does.
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import type { AddressInfo } from "node:net";
 import { eq } from "drizzle-orm";
+import { serve } from "@hono/node-server";
 import sharp from "sharp";
 import { createApp } from "../../src/app.js";
 import { getDb } from "../../src/db/index.js";
@@ -267,6 +269,32 @@ describe("a reported message's files", () => {
     for (let i = 0; i <= MAX_READS_PER_PERSON; i += 1) await refused(s.mod, s.reportId, fileId);
     store.onGet = async () => { throw new Error("down"); };
     for (let i = 0; i <= MAX_READS_PER_PERSON; i += 1) expect(await answer(s.mod)).toEqual([503, "10", "reports/file-unavailable"]);
+  });
+
+  it("free their place at once when whoever asked leaves before storage has answered", async () => {
+    const store = fakeStore();
+    const s = await scene([page()]);
+    const fileId = (await filesOf(s.messageId))[0]!.id;
+    const errors = vi.spyOn(logger, "error");
+    let answer = () => {};
+    let asked = 0;
+    const slow = new Promise<void>((r) => { answer = r; });
+    store.onGet = async () => { asked += 1; await slow; };
+    const server = await new Promise<ReturnType<typeof serve>>((ok) => { const x = serve({ fetch: app.fetch, port: 0 }, () => ok(x)); });
+    try {
+      const { port } = server.address() as AddressInfo;
+      const leaving = new AbortController();
+      const gone = Array.from({ length: MAX_READS_PER_PERSON }, () =>
+        fetch(`http://localhost:${port}${B}/reports/${s.reportId}/files/${fileId}`, { headers: { authorization: `Bearer ${s.mod.token}` }, signal: leaving.signal }));
+      const outcomes = Promise.allSettled(gone);
+      await vi.waitFor(() => expect(asked).toBe(MAX_READS_PER_PERSON));
+      expect((await open(s.mod, s.reportId, fileId)).status).toBe(429);
+      leaving.abort();
+      expect((await outcomes).every((o) => o.status === "rejected")).toBe(true);
+      store.onGet = async () => {};
+      await vi.waitFor(() => opens(s.mod, s.reportId, fileId)); // long before storage answers the others
+      expect(errors).not.toHaveBeenCalled(); // someone leaving is no storage failure
+    } finally { answer(); await new Promise<void>((r) => server.close(() => r())); }
   });
 
   it("can be read at any point of the move", async () => {

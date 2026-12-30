@@ -61,6 +61,17 @@ describe("boundedBody", () => {
     expect([cancel, onEnd].map((f) => f.mock.calls.length)).toEqual([1, 1]);
   });
 
+  it("gives the connection up when whoever asked has gone, before or after the body is handed on", async () => {
+    for (const before of [true, false]) {
+      const [onEnd, { stream, cancel }, left] = [vi.fn(), endless(), new AbortController()];
+      if (before) left.abort();
+      const body = boundedBody(stream, 60_000, onEnd, left.signal);
+      if (!before) { expect(cancel).not.toHaveBeenCalled(); left.abort(); }
+      expect([cancel, onEnd].map((f) => f.mock.calls.length)).toEqual([1, 1]);
+      await expect(body.getReader().read()).rejects.toThrow("has gone");
+    }
+  });
+
   it("does not pass on what a storage error says", async () => {
     const onEnd = vi.fn();
     const failing = new ReadableStream<Uint8Array<ArrayBuffer>>({ pull() { throw new Error("denied: https://media.test/withheld/abc"); } });

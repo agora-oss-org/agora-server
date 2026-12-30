@@ -1,7 +1,7 @@
 import { beforeEach, describe, it, expect, vi } from "vitest";
 import type { ModeratedReport, Report } from "@agora-server/contract";
 import { ApiError, api, apiBlob } from "./api.js";
-import { actOnReport, openReportedFile, reportedMessage } from "./moderation.js";
+import { actOnReport, openReportedFile, openReportedPicture, reportedMessage } from "./moderation.js";
 
 vi.mock("./api.js", async (original) => ({ ...(await original<typeof import("./api.js")>()), api: vi.fn(), apiBlob: vi.fn() }));
 
@@ -47,22 +47,25 @@ describe("a reported message's files", () => {
       expect((await openReportedFile("r1", { ...file, mimeType: listed })).type).toBe("application/octet-stream");
     }
   });
-  it("are read one after the other, past one that failed or is no longer wanted", async () => {
+  it("that are pictures are read one after the other, past one that failed or is no longer wanted", async () => {
     vi.mocked(apiBlob).mockReset();
     let fail = (_: Error) => {};
     vi.mocked(apiBlob).mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }));
-    const first = openReportedFile("r1", file);
+    const first = openReportedPicture("r1", file);
     const closed = new AbortController();
-    const second = openReportedFile("r1", { ...file, id: "f2" }, closed.signal);
-    const third = openReportedFile("r1", { ...file, id: "f3" });
+    const second = openReportedPicture("r1", { ...file, id: "f2" }, closed.signal);
+    const third = openReportedPicture("r1", { ...file, id: "f3" });
     const outcomes = Promise.allSettled([first, second, third]);
     await new Promise((r) => setTimeout(r));
     expect(vi.mocked(apiBlob)).toHaveBeenCalledTimes(1);
+    // A file being saved waits for no picture, and no picture for it.
+    blobOf("text/plain");
+    await openReportedFile("r1", { ...file, id: "saved" });
     closed.abort();
     blobOf("image/webp");
     fail(new Error("429"));
     expect((await outcomes).map((o) => o.status)).toEqual(["rejected", "rejected", "fulfilled"]);
-    expect(vi.mocked(apiBlob).mock.calls.map(([path]) => path)).toEqual(["/reports/r1/files/f1", "/reports/r1/files/f3"]);
+    expect(vi.mocked(apiBlob).mock.calls.map(([path]) => path)).toEqual(["/reports/r1/files/f1", "/reports/r1/files/saved", "/reports/r1/files/f3"]);
   });
 });
 

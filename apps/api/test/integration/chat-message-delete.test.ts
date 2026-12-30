@@ -86,7 +86,7 @@ describe.each(["hard", "soft"])("deleting a message with CONTENT_DELETE_MODE=%s"
   it("keeps the row, words and files, erases no stored object, and serves none of it to anyone in the chat", async () => {
     setMode(mode);
     const removedObjects: string[] = [];
-    setStorageForTest({ put: async () => "", publicUrl: () => "", move: async () => true, remove: async (keys) => { removedObjects.push(...keys); } });
+    setStorageForTest({ put: async () => "", publicUrl: () => "", move: async () => true, get: async () => null, remove: async (keys) => { removedObjects.push(...keys); } });
     const s = await scene();
     const id = await fullMessage(s);
     const quote = (await send(s.member, s.convo, { content: "re", quotedMessageId: id })).body.id;
@@ -163,7 +163,7 @@ describe("a deleted message", () => {
     expect((await react(s.member, s.convo, id)).status).toBe(404);
     expect(await getDb().select().from(chatMessageReactions).where(eq(chatMessageReactions.messageId, id))).toHaveLength(0);
 
-    setStorageForTest({ put: async () => "https://api.test/late", publicUrl: () => "", move: async () => true, remove: async () => {} });
+    setStorageForTest({ put: async () => "https://api.test/late", publicUrl: () => "", move: async () => true, get: async () => null, remove: async () => {} });
     const form = new FormData();
     form.append("file", new File(["x"], "late.txt", { type: "text/plain" }));
     form.append("chatMessageId", id);
@@ -184,7 +184,7 @@ describe("a deleted message", () => {
         expect((await del(s.author, s.convo, m!.id)).status).toBe(200);
         return "https://api.test/cruelfile";
       },
-      publicUrl: () => "", move: async () => true, remove: async () => {},
+      publicUrl: () => "", move: async () => true, get: async () => null, remove: async () => {},
     });
     const form = new FormData();
     form.append("content", "cruelwords");

@@ -20,6 +20,7 @@ function captureStorage() {
   const provider: StorageProvider = {
     put: async () => "",
     publicUrl: () => "", move: async () => true,
+    get: async () => null,
     remove: async (keys) => {
       removed.push(...keys);
     },
