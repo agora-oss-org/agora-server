@@ -1,16 +1,36 @@
 // A token works only on the project it was minted for, over REST and at the /secure handshake, and typing is
 // relayed only from a member who is in the conversation's room. Two projects on one deployment: `mallory` is
 // signed in to project A and knows the ids of people, devices and conversations of project B.
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { randomUUID } from "node:crypto";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { serve } from "@hono/node-server";
 import { and, count, eq, isNull } from "drizzle-orm";
 import { io as connectClient, type Socket } from "socket.io-client";
 import { getDb } from "@agora/core/db";
-import { secureConversationMembers, secureConversations, secureKeyPackages } from "@agora/core/db/schema";
+import { secureConversationMembers, secureConversations, secureDevices, secureHandshakeMessages, secureKeyPackages } from "@agora/core/db/schema";
 import { createSecureApp } from "../../src/app.js";
 import { attachSecureRealtime } from "../../src/realtime/secure-socket.js";
 import { api, base, createProject, createUser, deleteProject, signToken } from "./helpers.js";
 import { b64d, b64e, claimKeyPackage, provisionDevice } from "./secure-helpers.js";
+
+// Lets a test hold back the next membership lookup, so that a later one would finish before it.
+const slow = vi.hoisted(() => ({ next: false }));
+vi.mock("@agora/core/db", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@agora/core/db")>();
+  return {
+    ...actual,
+    getDb: () => {
+      const db = actual.getDb();
+      if (!slow.next) return db;
+      slow.next = false;
+      const select = (cols: any) => ({ from: (t: any) => ({ where: (w: any) => ({ limit: async (n: number) => {
+        await new Promise((r) => setTimeout(r, 200));
+        return db.select(cols).from(t).where(w).limit(n);
+      } }) }) });
+      return { select } as unknown as typeof db;
+    },
+  };
+});
 
 type User = Awaited<ReturnType<typeof createUser>>;
 let projectA: string;
@@ -20,6 +40,8 @@ let alice: User;   // project B, in the conversation
 let bob: User;     // project B, in the conversation
 let carol: User;   // project B, not in it
 let bobDev: Awaited<ReturnType<typeof provisionDevice>>;
+let malloryDev: Awaited<ReturnType<typeof provisionDevice>>;
+let carolDev: Awaited<ReturnType<typeof provisionDevice>>;
 let conversationId: string;
 let server: ReturnType<typeof serve>;
 let io: ReturnType<typeof attachSecureRealtime>;
@@ -80,6 +102,8 @@ beforeAll(async () => {
 
   const aliceDev = await provisionDevice(projectB, alice, "alice-web");
   bobDev = await provisionDevice(projectB, bob, "bob-web");
+  carolDev = await provisionDevice(projectB, carol, "carol-web");
+  malloryDev = await provisionDevice(projectA, mallory, "mallory-web");
   const claim = await claimKeyPackage(projectB, alice, bobDev.rowId);
   const cg = await aliceDev.crypto.createGroup({ initialMembers: [{ deviceId: bobDev.deviceId, keyPackage: b64d(claim.keyPackage!) }] });
   const created = await api("POST", `${base(projectB)}/secure-chat/conversations`, {
@@ -142,6 +166,97 @@ describe("REST: a valid token of another project", () => {
   });
 });
 
+// The wall can't see this one: a token of project A, used on A, that names people and devices of B.
+describe("who a conversation and its Welcomes may name", () => {
+  const payload = b64e(new TextEncoder().encode("x"));
+  const welcome = (targetDeviceId: string) => ({ targetDeviceId, payload, epoch: "1" });
+  const create = (body: Record<string, unknown>) =>
+    api("POST", `${base(projectA)}/secure-chat/conversations`, {
+      token: mallory.token, body: { type: "group", mlsGroupId: b64e(new TextEncoder().encode(randomUUID())), ...body },
+    });
+  let peer: User; // project A
+  let peerDev: Awaited<ReturnType<typeof provisionDevice>>;
+  let other: User; // project A, never added
+  let otherDev: Awaited<ReturnType<typeof provisionDevice>>;
+
+  beforeAll(async () => {
+    peer = await createUser(projectA);
+    peerDev = await provisionDevice(projectA, peer, "peer-web");
+    other = await createUser(projectA);
+    otherDev = await provisionDevice(projectA, other, "other-web");
+  });
+
+  const cases: [string, () => { user: string; device: string }][] = [
+    ["a user of another project", () => ({ user: bob.id, device: malloryDev.rowId })],
+    ["a user of another project, with their device", () => ({ user: bob.id, device: bobDev.rowId })],
+    ["a made-up user", () => ({ user: randomUUID(), device: malloryDev.rowId })],
+    ["a device of another project", () => ({ user: peer.id, device: bobDev.rowId })],
+    ["a made-up device", () => ({ user: peer.id, device: randomUUID() })],
+    ["a device of someone not being added", () => ({ user: peer.id, device: otherDev.rowId })],
+  ];
+
+  /** Runs `send` with Bob (B) and `other` (A) connected; answers what their sockets were sent. */
+  async function watched(send: () => Promise<{ status: number; body: any }>) {
+    const got: string[] = [];
+    for (const [token, project, device] of [[bob.token, projectB, bobDev.rowId], [other.token, projectA, otherDev.rowId]] as const) {
+      const s = await connect(token, project);
+      s.onAny((event) => got.push(event));
+      await vi.waitFor(() => expect(io.of("/secure").adapter.rooms.has(`secure:device:${device}`)).toBe(true), 5000);
+    }
+    const res = await send();
+    await settle(200);
+    return { res, got };
+  }
+  const rowsInA = async () => Promise.all([secureConversations, secureConversationMembers, secureHandshakeMessages].map(async (t) => {
+    const [row] = await getDb().select({ n: count() }).from(t).where(eq(t.projectId, projectA));
+    return row!.n;
+  }));
+  const refused = { status: 404, body: { error: "User or device not found", code: "secure-chat/recipient-not-found" } };
+
+  it.each(cases)("POST /conversations refuses %s", async (_name, pick) => {
+    const { user, device } = pick();
+    const before = await rowsInA();
+    const { res, got } = await watched(() => create({ memberUserIds: [user], welcomes: [welcome(device)] }));
+    expect(res).toMatchObject(refused);
+    expect(got).toEqual([]);
+    expect(await rowsInA()).toEqual(before);
+  });
+
+  it.each(cases)("POST /conversations/:id/members refuses %s", async (_name, pick) => {
+    const { user, device } = pick();
+    const convo = await create({});
+    expect(convo.status).toBe(201);
+    const before = await rowsInA();
+    const path = `${base(projectA)}/secure-chat/conversations/${convo.body.id}`;
+    const { res, got } = await watched(() => api("POST", `${path}/members`, {
+      token: mallory.token, body: { userId: user, commit: { payload, epoch: "1" }, welcomes: [welcome(device)] },
+    }));
+    expect(res).toMatchObject(refused);
+    expect(got).toEqual([]);
+    expect(await rowsInA()).toEqual(before);
+    expect((await api("GET", path, { token: mallory.token })).body.currentEpoch).toBe("0");
+  });
+
+  it("one bad id among good ones refuses the whole request", async () => {
+    const before = await rowsInA();
+    expect(await create({ memberUserIds: [peer.id, bob.id] })).toMatchObject(refused);
+    expect(await create({ memberUserIds: [peer.id], welcomes: [welcome(peerDev.rowId), welcome(bobDev.rowId)] })).toMatchObject(refused);
+    expect(await rowsInA()).toEqual(before);
+  });
+
+  it("accepts the added people's devices, the creator's own, repeated and upper-case ids, and a device revoked meanwhile", async () => {
+    const ids = [peer.id, peer.id.toUpperCase()];
+    const ok = await create({ memberUserIds: ids, welcomes: [welcome(peerDev.rowId), welcome(peerDev.rowId.toUpperCase()), welcome(malloryDev.rowId)] });
+    expect(ok.status).toBe(201);
+    await getDb().update(secureDevices).set({ revokedAt: new Date() }).where(eq(secureDevices.id, peerDev.rowId));
+    try {
+      expect((await create({ memberUserIds: [peer.id], welcomes: [welcome(peerDev.rowId)] })).status).toBe(201);
+    } finally {
+      await getDb().update(secureDevices).set({ revokedAt: null }).where(eq(secureDevices.id, peerDev.rowId));
+    }
+  });
+});
+
 describe("/secure handshake", () => {
   it("refuses a valid token of another project", async () => {
     await expect(connect(mallory.token, projectB)).rejects.toMatchObject({ message: "unauthorized" });
@@ -161,10 +276,21 @@ describe("secure:typing", () => {
     const got = recordTyping(b);
     type(a);
     await settle();
-    expect(got).toHaveLength(2);
-    expect(got).toEqual(expect.arrayContaining([
+    expect(got).toEqual([
       { event: "secure:typing:start", userId: alice.id }, { event: "secure:typing:stop", userId: alice.id },
-    ]));
+    ]);
+  });
+
+  it("keeps the order they were sent in, though the check for the first takes longer; leaving at once loses neither", async () => {
+    const [a, b] = [await connect(alice.token, projectB), await connect(bob.token, projectB)];
+    expect([await join(a), await join(b)]).toEqual([true, true]);
+    const got = recordTyping(b);
+    slow.next = true;
+    type(a);
+    a.emit("leave:secure-conversation", { conversationId });
+    await settle(700);
+    expect(slow.next).toBe(false);
+    expect(got.map((g) => g.event)).toEqual(["secure:typing:start", "secure:typing:stop"]);
   });
 
   it("reaches nobody from someone who is not in the conversation, who tried to join or didn't", async () => {

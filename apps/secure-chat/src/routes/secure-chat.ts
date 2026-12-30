@@ -15,6 +15,7 @@ import { getDb } from "@agora/core/db";
 import {
   secureDevices, secureKeyPackages, secureConversations, secureConversationMembers,
   secureMessages, secureHandshakeMessages, secureKeyBackups, secureRestoreBlobs,
+  profiles,
 } from "@agora/core/db/schema";
 import {
   shapeSecureDevice, shapeSecureConversation, shapeSecureConversationMember,
@@ -111,6 +112,24 @@ async function assertTargetDeviceMember(c: any, conversationId: string, targetDe
   if (!ok) throw Errors.notFound("secure-chat/restore-target-not-member", "Target device is not a member of this conversation");
 }
 
+
+// Everyone put into a conversation is an account of this project, and every Welcome goes to a device of one of
+// them. The foreign keys only ask that a row exists in SOME project, and a device's room has no project in its
+// name, so without this a Welcome reaches a device of another project. One 404 for every reason, so it doesn't tell
+// whether an id exists elsewhere. A revoked device passes: it may have been revoked while the client was building
+// the group.
+async function assertRecipients(projectId: string, userIds: string[], deviceIds: string[]): Promise<void> {
+  // Lower-cased to count: Postgres matches a UUID in any case.
+  const users = [...new Set(userIds.map((id) => id.toLowerCase()))];
+  const devices = [...new Set(deviceIds.map((id) => id.toLowerCase()))];
+  const foundUsers = await getDb().select({ id: profiles.id }).from(profiles)
+    .where(and(eq(profiles.projectId, projectId), inArray(profiles.id, users)));
+  const foundDevices = devices.length === 0 ? [] : await getDb().select({ id: secureDevices.id }).from(secureDevices)
+    .where(and(eq(secureDevices.projectId, projectId), inArray(secureDevices.id, devices), inArray(secureDevices.userId, users)));
+  if (foundUsers.length !== users.length || foundDevices.length !== devices.length) {
+    throw Errors.notFound("secure-chat/recipient-not-found", "User or device not found");
+  }
+}
 
 export const secureChatRoutes = new Hono<{ Variables: Variables }>()
   // ── devices ─────────────────────────────────────────────────────────────────
@@ -358,6 +377,7 @@ export const secureChatRoutes = new Hono<{ Variables: Variables }>()
       payload: assertSize(w.payload, env.MAX_SECURE_HANDSHAKE_BYTES, "secure-chat/welcome-too-large"),
       targetDeviceId: w.targetDeviceId, senderDeviceId: null,
     }));
+    await assertRecipients(c.var.projectId, [me, ...body.memberUserIds], welcomeValues.map((w) => w.targetDeviceId));
     // A conversation created with peers already added in one shot (the DM/group case) ships its
     // Welcomes at the POST-add epoch — the creation Commit already advanced the MLS group past 0. Seed
     // currentEpoch from those Welcomes so the DS linearization counter matches the real group epoch;
@@ -452,6 +472,7 @@ export const secureChatRoutes = new Hono<{ Variables: Variables }>()
       payload: assertSize(w.payload, env.MAX_SECURE_HANDSHAKE_BYTES, "secure-chat/welcome-too-large"),
       targetDeviceId: w.targetDeviceId, senderDeviceId: null,
     }));
+    await assertRecipients(c.var.projectId, [body.userId], welcomeValues.map((w) => w.targetDeviceId));
     const out = await getDb().transaction(async (tx) => {
       // Optimistic commit ordering: only advance if we're exactly one epoch behind the commit.
       const bumped = await tx.update(secureConversations).set({ currentEpoch: newEpoch, updatedAt: new Date() })

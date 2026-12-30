@@ -94,25 +94,23 @@ describe("secure-chat realtime (/secure namespace)", () => {
   });
 
   it("delivers a targeted secure:welcome to the recipient's device room", async () => {
-    // Connect Bob first so his device room is auto-joined, then add Carol... actually add a fresh
-    // member to an existing group and assert Bob (the target of a new welcome) would get it. Here we
-    // re-key: add Carol and target Bob's device with a welcome to prove device-room routing.
-    const sock = await connect(bob.token);
+    // Carol registers her device and connects first, so its room is auto-joined; then Alice adds her. A
+    // Welcome may only go to a device of the person being added.
+    const carol = await createUser(projectId);
+    const carolDev = await provisionDevice(projectId, carol, "carol-web");
+    const sock = await connect(carol.token);
     try {
-      await settle(); // allow auto-join of bob's device room
+      await settle(); // allow auto-join of carol's device room
       const welcome = once(sock, "secure:welcome");
-      const carol = await createUser(projectId);
-      const carolDev = await provisionDevice(projectId, carol, "carol-web");
       const claim = await claimKeyPackage(projectId, alice, carolDev.rowId);
       const commit = await aliceDev.crypto.addMember(group, { deviceId: carolDev.deviceId, keyPackage: b64d(claim.keyPackage!) });
-      // Send the (re-key) Welcome to BOB's device row, exercising secure:device room routing.
       await api("POST", `${base(projectId)}/secure-chat/conversations/${conversationId}/members`, {
         token: alice.token,
-        body: { userId: carol.id, commit: { payload: b64e(commit.commit), epoch: commit.epoch.toString() }, welcomes: [{ targetDeviceId: bobDev.rowId, payload: b64e(commit.welcomes[0]!.payload), epoch: commit.epoch.toString() }] },
+        body: { userId: carol.id, commit: { payload: b64e(commit.commit), epoch: commit.epoch.toString() }, welcomes: [{ targetDeviceId: carolDev.rowId, payload: b64e(commit.welcomes[0]!.payload), epoch: commit.epoch.toString() }] },
       });
       const payload = await welcome;
       expect(payload.kind).toBe("welcome");
-      expect(payload.targetDeviceId).toBe(bobDev.rowId);
+      expect(payload.targetDeviceId).toBe(carolDev.rowId);
     } finally {
       sock.close();
     }

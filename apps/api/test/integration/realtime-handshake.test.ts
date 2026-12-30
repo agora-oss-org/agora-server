@@ -76,6 +76,7 @@ describe("socket handshake", () => {
       expired: await sign({}, user.id, past),
       "wrongly signed": await sign({}, user.id, "1h", "another-secret-another-secret-another-secret"),
       "another project": await signToken(user.id, "visitor", false, false, false, false, "00000000-0000-4000-8000-000000000000"),
+      "an empty project claim": await sign({ pid: "" }, user.id, "1h"),
       "a subject that is no account id": await sign({}, "nobody", "1h"),
     };
     for (const [name, token] of Object.entries(bad)) {

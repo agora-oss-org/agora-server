@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Upgrading: standard chat
 Standard chat now follows the SDK (audit: `docs/superpowers/specs/2026-12-29-chat-sdk-contract-audit.md`, which also
 lists what is not fixed). What an operator or a client's author has to know before updating; each point is
-explained below. In secure chat only two access checks change (see Security).
+explained below. In secure chat only access checks change (see Security).
 
 For operators:
 - **Deploy the API first, then the admin app at once.** `GET /reports/moderated` changed meaning, and the list it
@@ -28,6 +28,9 @@ For operators:
   On S3 the credentials need `GetObject`, `PutObject` and `DeleteObject`, and
   `ListBucket`, without which a file that is missing from the bucket is reported as denied and tried for ever. If you cache media in a CDN,
   its copy of an old address lives until it expires there.
+- **Several projects on one deployment: secure conversations planted from another project stay in inboxes.** To find
+  them, look for rows of `secure_conversations` whose `created_by_id` is a profile with a different `project_id` than the
+  conversation's.
 - **If you register a DB resolver** (`setDbResolver`), throw a 4xx `ApiError` for a project you refuse. While a socket
   connects, any other error is now taken for a server failure, and the client retries instead of being refused.
 - **A deleted chat message is always kept, with its files, and so is everything in a deleted chat**, whatever
@@ -161,6 +164,10 @@ For client authors:
   who knew a user's id in another could list their devices, use up their one-time keys and start a conversation
   with them. Clients that use a project's own tokens are not affected; an unknown path under
   `/v7/:projectId` is now `401` instead of `404` without a valid token.
+- **Secure chat checks who a conversation names.** Creating one and adding a member took any user id and any Welcome
+  target, so a signed-in account could push a Welcome to a device in another project if it knew the device's id, and
+  could learn whether an id exists. Each user must be an account of the project, and each target device must belong to someone being
+  added: otherwise `404 secure-chat/recipient-not-found`, and nothing is stored or sent.
 - **Secure chat relays typing only from a member of the conversation who has joined its room.** Anyone signed in
   who knew a conversation's id could show themselves typing in it.
 - **A deleted chat message no longer leaves its words behind elsewhere.** Its mentions and metadata were still

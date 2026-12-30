@@ -193,18 +193,22 @@ export function attachSecureRealtime(httpServer: HttpServer): Server {
       logger.trace({ projectId: socket.data.projectId, userId: socket.data.userId, deviceId, joined: !!own }, "secure-socket: join device room");
     });
     // Typing is relayed only from a member whose socket was let into the room. The room alone is not enough:
-    // removing someone from the conversation does not take their open sockets out of it.
-    const mayType = async (conversationId: unknown): Promise<boolean> =>
-      isId(conversationId) && socket.rooms.has(convRoom(conversationId)) &&
-      isSecureMember(socket.data.projectId, conversationId, socket.data.userId);
-    safeOn(socket, "secure:typing:start", async ({ conversationId }) => {
-      if (!(await mayType(conversationId))) return;
-      socket.to(convRoom(conversationId)).emit("secure:typing:start", { userId: socket.data.userId, conversationId });
-    });
-    safeOn(socket, "secure:typing:stop", async ({ conversationId }) => {
-      if (!(await mayType(conversationId))) return;
-      socket.to(convRoom(conversationId)).emit("secure:typing:stop", { userId: socket.data.userId, conversationId });
-    });
+    // removing someone from the conversation does not take their open sockets out of it. One lookup at a time per
+    // socket, in the order the events came: a "stop" that overtook its "start" would leave the others with someone
+    // who never stops typing. The room is checked on arrival, so leaving right after a "stop" doesn't lose it.
+    let typing: Promise<void> = Promise.resolve();
+    const relayTyping = (event: "secure:typing:start" | "secure:typing:stop") =>
+      safeOn(socket, event, ({ conversationId }) => {
+        if (!isId(conversationId) || !socket.rooms.has(convRoom(conversationId))) return;
+        const relayed = typing.then(async () => {
+          if (!(await isSecureMember(socket.data.projectId, conversationId, socket.data.userId))) return;
+          socket.to(convRoom(conversationId)).emit(event, { userId: socket.data.userId, conversationId });
+        });
+        typing = relayed.catch(() => {}); // safeOn logs the failure; the next event still gets its turn
+        return relayed;
+      });
+    relayTyping("secure:typing:start");
+    relayTyping("secure:typing:stop");
   });
 
   // Return the socket.io Server (not the namespace) so callers/tests can close it; the module-level

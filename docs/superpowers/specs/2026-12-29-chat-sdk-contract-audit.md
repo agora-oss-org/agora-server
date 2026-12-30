@@ -373,8 +373,15 @@ moves too; new uploads can't be attached to both. Neither store's move has run a
   start a conversation with them. Existing chats stayed closed: those routes ask for membership.
 - **Fixed 2026-12-30 (plan task 10): secure chat's typing events had no room check** (`secure:typing:start` /
   `stop`): anyone signed in who knew a conversation's id could show themselves typing in it.
-- **Someone removed from a secure conversation keeps receiving its live events** (ciphertext, commits, typing) until
-  their socket leaves or disconnects: nothing takes it out of the room. They can no longer send any.
+- **Fixed 2026-12-30 (plan task 10): secure chat took any project's user and device ids** when creating a conversation
+  or adding a member, so a Welcome could be pushed to a device in another project, and the answer told whether an id exists.
+- **Soon: someone removed from a secure conversation keeps receiving its live events** (ciphertext, commits, typing)
+  until their socket leaves or disconnects: nothing takes it out of the room. They can no longer send any, and
+  encryption should keep new messages unreadable to them, but they still see who writes and when. Evict the person's sockets
+  on removal and look again after a join, as standard chat does.
+- **Secure chat's socket never resolves the project's own database** (`resolveDbFor`). With a registered DB resolver its
+  suspension, membership and device lookups read the shared database: live delivery is off for such a project, and a
+  suspension recorded only in the project's own database does not stop the socket from connecting (without Redis).
 - **Secure chat's socket handshake still answers `unauthorized` for a server error**, as standard chat did before item 8.
 - **During an outage a waiting client reconnects every few seconds, without growing pauses** (item 8): each opened
   connection resets its backoff.

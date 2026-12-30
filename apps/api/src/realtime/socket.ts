@@ -146,8 +146,9 @@ export function attachRealtime(httpServer: HttpServer) {
       // Not an account id: a refusal here, or the query below would fail on it and read as a server error.
       if (!isId(payload.sub)) return next(new Error("unauthorized"));
       const userId = payload.sub;
-      // A token minted for another project must not open this one's realtime (authWall's rule).
-      if (!tokenIsForProject(payload.pid, projectId)) return next(new Error("unauthorized"));
+      // A token minted for another project must not open this one's realtime (authWall's rule). An
+      // empty claim, which is never minted, is refused here as well.
+      if (payload.pid === "" || !tokenIsForProject(payload.pid, projectId)) return next(new Error("unauthorized"));
       // Seam: resolve the project's handle once per connection. Unregistered resolver → the
       // shared handle. What it throws lands in the catch: a 4xx ApiError (unknown
       // project) → unauthorized, anything else → retry.
