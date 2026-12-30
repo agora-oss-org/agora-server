@@ -342,13 +342,15 @@ export async function handleChatReport(o: {
 
 /**
  * A project admin resolves a report of a chat message, in any conversation. `remove` false leaves the
- * message alone and dismisses. Every open report of the message closes with it.
+ * message alone and dismisses. Every open report of the message closes with it. A message that is gone
+ * can't be removed, so its report stays open until it is dismissed, as on the space route.
  */
 export async function resolveMessageReport(projectId: string, report: ReportRow, actorId: string, remove: boolean, reason: string | null): Promise<void> {
   const [msg] = await getDb().select({ id: chatMessages.id, conversationId: chatMessages.conversationId }).from(chatMessages)
     .where(and(eq(chatMessages.projectId, projectId), eq(chatMessages.id, report.targetId))).limit(1);
+  if (!msg && remove) throw Errors.notFound("chat/message-not-found", "Message not found");
   const removed = await getDb().transaction(async (tx) => {
-    const done = remove && !!msg && (await removeMessage(tx, projectId, msg.id, actorId, reason));
+    const done = remove && (await removeMessage(tx, projectId, msg!.id, actorId, reason));
     const resolved = await tx.update(reports).set({ resolvedAt: new Date(), resolvedById: actorId, resolution: remove ? "actioned" : "dismissed" }).where(and(
       eq(reports.projectId, projectId), eq(reports.targetType, "message"), eq(reports.targetId, report.targetId),
       or(isNull(reports.resolvedAt), eq(reports.id, report.id)),

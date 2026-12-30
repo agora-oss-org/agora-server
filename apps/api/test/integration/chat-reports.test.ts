@@ -262,6 +262,17 @@ describe("a report outlives what is done to the message", () => {
     expect((await handle(s.mod, s.spaceId, id, { actions: ["dismiss"] })).status).toBe(200);
   });
 
+  it("a project admin's `removed` on a gone message is a 404 and leaves the report open; they can dismiss it", async () => {
+    const s = await scene();
+    const id = (await report(s.member, s.messageId)).body.id;
+    await getDb().delete(chatMessages).where(eq(chatMessages.id, s.messageId));
+    const resolve = (action: string) => api("PATCH", `${B}/reports/${id}/resolve`, { token: admin.token, body: { action } });
+    expect(outcome(await resolve("removed"))).toEqual([404, "chat/message-not-found"]);
+    expect((await rowsFor(s.messageId)).map((r) => [r.resolvedAt, r.resolution])).toEqual([[null, null]]);
+    expect((await resolve("dismiss")).status).toBe(200);
+    expect((await rowsFor(s.messageId)).map((r) => r.resolution)).toEqual(["dismissed"]);
+  });
+
   it("keeps the words as reported through an edit and a delete, for the moderator alone", async () => {
     const s = await scene();
     const edit = (content: string) => api("PATCH", `${B}/chat/conversations/${s.convo}/messages/${s.messageId}`, { token: s.author.token, body: { content } });
@@ -329,6 +340,31 @@ describe("other places a report surfaces", () => {
     expect(await open(s.owner)).toBe(1);
     await report(s.member, s.messageId);
     expect(await open(s.mod)).toBe(1);
+  });
+
+  it.each(["opened from a report", "opened by hand"])("escalating a case %s closes everyone's open reports of the message, and no others", async (how) => {
+    const s = await scene();
+    const other = await send(s.author, s.convo, "another");
+    const id = (await report(s.member, s.messageId)).body.id;
+    await report(s.owner, s.messageId);
+    await report(s.member, other);
+    const steward = await signToken((await createUser(projectId)).id, "visitor", false, true);
+    const opened = await api("POST", `${B}/steward/cases`, {
+      token: steward, body: how === "opened by hand" ? { subjectType: "message", subjectId: s.messageId, summary: "x" } : { reportId: id, summary: "x" },
+    });
+    expect((await api("POST", `${B}/steward/cases/${opened.body.id}/escalate`, { token: steward, body: {} })).status).toBe(200);
+    expect((await message(s.messageId)).moderationStatus).toBe("removed");
+    expect((await rowsFor(s.messageId)).map((r) => [!!r.resolvedAt, r.resolution])).toEqual([[true, "actioned"], [true, "actioned"]]);
+    expect((await rowsFor(other)).map((r) => r.resolvedAt)).toEqual([null]);
+  });
+
+  it("a steward who escalates their own message by hand closes no report about it", async () => {
+    const s = await scene();
+    await report(s.member, s.messageId);
+    const token = await signToken(s.author.id, "visitor", false, true);
+    const opened = await api("POST", `${B}/steward/cases`, { token, body: { subjectType: "message", subjectId: s.messageId, summary: "x" } });
+    expect((await api("POST", `${B}/steward/cases/${opened.body.id}/escalate`, { token, body: {} })).status).toBe(200);
+    expect((await rowsFor(s.messageId)).map((r) => r.resolvedAt)).toEqual([null]);
   });
 
   it("a steward can't open or read a case from a report about their own message; another steward can", async () => {

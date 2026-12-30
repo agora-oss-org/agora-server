@@ -13,7 +13,7 @@
 import { Hono } from "hono";
 import type { Context } from "hono";
 import { z } from "zod";
-import { and, eq, ne, asc, desc, count, isNull, sql } from "drizzle-orm";
+import { and, eq, ne, or, asc, desc, count, isNull, sql } from "drizzle-orm";
 import type { Variables } from "../http/context.js";
 import { requireAuth } from "../middleware/auth.js";
 import { getDb } from "../db/index.js";
@@ -288,9 +288,16 @@ export const stewardRoutes = new Hono<{ Variables: Variables }>()
       outcome: "escalated", state: "closed", closedAt: new Date(), resolutionNote: reason, updatedAt: new Date(),
     }).where(and(eq(stewardCases.projectId, c.var.projectId), eq(stewardCases.id, row.id))).returning();
     await addEvent(row.id, c.var.auth!.userId, "escalation", reason, { subjectType: row.subjectType, subjectId: row.subjectId });
-    if (row.reportId) {
-      await getDb().update(reports).set({ resolvedAt: new Date(), resolvedById: c.var.auth!.userId })
-        .where(and(eq(reports.projectId, c.var.projectId), eq(reports.id, row.reportId), isNull(reports.resolvedAt)));
+    // The case's own report, and every other open one on a removed chat message, as when a moderator handles
+    // it (lib/reports.ts). A steward can open a case on their own message by hand: reports about it stay open,
+    // because they may not handle those.
+    const closes = or(
+      row.reportId ? eq(reports.id, row.reportId) : undefined,
+      row.subjectType === "message" ? and(eq(reports.targetType, "message"), eq(reports.targetId, row.subjectId)) : undefined,
+    );
+    if (closes) {
+      await getDb().update(reports).set({ resolvedAt: new Date(), resolvedById: c.var.auth!.userId, resolution: "actioned" })
+        .where(and(eq(reports.projectId, c.var.projectId), closes, isNull(reports.resolvedAt), notAboutOwnMessage(c.var.auth!.userId)));
     }
     // Tell connected chat clients to drop the removed message live (entities/comments hide on next read).
     if (msgConversationId) emitToConversation(msgConversationId, "message:removed", { messageId: row.subjectId, conversationId: msgConversationId });

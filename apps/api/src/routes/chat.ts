@@ -228,12 +228,13 @@ export const chatRoutes = new Hono<{ Variables: Variables }>()
     }).returning();
     // Creator is admin; supplied members join as members.
     const memberIds = [...new Set([uid, ...(body.memberIds ?? [])])];
-    await getDb().insert(conversationMembers).values(memberIds.map((userId) => ({
+    const members = await getDb().insert(conversationMembers).values(memberIds.map((userId) => ({
       projectId, conversationId: convo!.id, userId, role: userId === uid ? "admin" as const : "member" as const,
-    }))).onConflictDoNothing();
+    }))).onConflictDoNothing().returning();
     logger.info({ projectId, conversationId: convo!.id, userId: uid, type: convo!.type, spaceId: convo!.spaceId ?? null, members: memberIds.length }, "chat: conversation created");
     await emitConversationCreated(c, convo!, memberIds);
-    return c.json(shapeConversation(convo!, { memberCount: memberIds.length }), 201);
+    // The SDK's createGroup puts this reply straight into its inbox list, so it is an inbox row.
+    return c.json(await enrichSpaceReputation(c, await buildConversationPreview(convo!, members.find((m) => m.userId === uid)!, null)), 201);
   })
   .post("/conversations/direct", requireAuth, async (c) => {
     const projectId = c.var.projectId;

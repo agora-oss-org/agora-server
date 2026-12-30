@@ -399,6 +399,17 @@ describe("a conversation in a response carries the count and the caller's row", 
       expect(r.body).toMatchObject({ type: "direct", memberCount: 2, currentMember: { userId: u.id, isActive: true } });
     }
   });
+
+  it("when a group is created: the preview the creator would fetch, as the SDK puts it in the inbox", async () => {
+    const [creator, bob] = [await createUser(projectId), await createUser(projectId)];
+    const r = await api("POST", `${B}/chat/conversations`, { token: creator.token, body: { type: "group", name: "Crew", memberIds: [bob.id] } });
+    expect(r.status).toBe(201);
+    expect(r.body).toMatchObject({
+      type: "group", name: "Crew", createdById: creator.id, memberCount: 2, unreadCount: 0, lastMessage: null,
+      currentMember: { userId: creator.id, role: "admin", isActive: true }, otherMembers: [{ id: bob.id }],
+    });
+    expect(r.body).toEqual((await get(creator, `${C(r.body.id)}/preview`)).body);
+  });
 });
 
 describe("someone added to an existing conversation", () => {
