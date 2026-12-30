@@ -153,7 +153,7 @@ const FACTS: Record<SecurityRuleKey, (e: Evidence) => [string, string | null][]>
     const reads = num(e, "minReads");
     const ratio = num(e, "maxWriteRatio");
     return [
-      ["Successful reads in one hour", count(e, "reads")],
+      ["Reads in one hour that weren't refused", count(e, "reads")],
       ["Changes made in that hour", count(e, "writes")],
       ["Flagged at", reads === null || ratio === null
         ? null : `${formatNumber(reads)} reads or more in one hour, with writes under ${+(ratio * 100).toFixed(2)}%`],

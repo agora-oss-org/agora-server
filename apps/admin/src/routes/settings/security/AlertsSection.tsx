@@ -5,7 +5,7 @@ import { ALERT_FORMATS, SECURITY_CONFIG_LIMITS, type AlertFormat, type SecurityC
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../../../components/ui/Card";
 import { Button } from "../../../components/ui/Button";
 import { Input } from "../../../components/ui/Input";
-import { alertNeeds, withFormat, type SecurityDraft } from "../../../lib/security-settings";
+import { alertNeeds, withFormat, withUrlRemoval, type SecurityDraft } from "../../../lib/security-settings";
 import { Field, selectClass } from "./fields";
 
 const FORMAT: Record<AlertFormat, { label: string; expects: string }> = {
@@ -95,7 +95,7 @@ export function AlertsSection({
           removable={alert.host !== null}
           removed={draft.removeUrl}
           removeLabel="Remove address"
-          onRemoved={(removeUrl) => onChange({ ...draft, removeUrl, url: "" })}
+          onRemoved={(removeUrl) => onChange(withUrlRemoval(draft, removeUrl))}
         />
 
         {draft.format === "generic" && (
@@ -103,7 +103,9 @@ export function AlertsSection({
             label="Signing secret"
             status={alert.secretSet ? "Set" : "Not set"}
             required={needs.secret}
-            help={needs.secret
+            help={draft.removeUrl
+              ? "The address is being removed, so a secret typed here is not saved."
+              : needs.secret
               ? "Required: enter the secret for this address."
               : "Leave blank to keep the current one."}
             error={errors["alert.secret"]}
@@ -122,7 +124,9 @@ export function AlertsSection({
           <Credential
             label="Access token (optional)"
             status={alert.tokenSet ? "Set" : "Not set"}
-            help={needs.tokenDropped
+            help={draft.removeUrl
+              ? "The address is being removed, so a token typed here is not saved."
+              : needs.tokenDropped
               ? "The stored token is dropped when the address changes. Enter it again if the topic is protected."
               : "Only for a protected topic. Leave blank to keep the current one."}
             error={errors["alert.token"]}

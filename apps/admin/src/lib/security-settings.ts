@@ -63,7 +63,7 @@ const FIELDS: Readonly<Record<SecurityRuleKey, readonly FieldText[]>> = {
   login_guessing_pair: [failures, WITHIN],
   token_replay: [LOOK_BACK],
   scraper_reads: [
-    ["reads", "Reads in one clock hour", "The rule fires at this many successful reads.", "reads"],
+    ["reads", "Reads in one clock hour", "The rule fires at this many reads that weren't refused.", "reads"],
     ["maxWriteRatio", "Writes below (%)", "Only when writes are less than this share of the requests. Must be above 0.", "%"],
   ],
   dormant_burst: [
@@ -148,6 +148,11 @@ export function withFormat(draft: SecurityDraft, format: AlertFormat): SecurityD
   return { ...draft, format, secret: "", token: "", removeSecret: false, removeToken: false };
 }
 
+/** Marks the stored address for removal, or keeps it after all. Removing forgets everything typed. */
+export function withUrlRemoval(draft: SecurityDraft, removeUrl: boolean): SecurityDraft {
+  return { ...draft, removeUrl, url: "", ...(removeUrl && { secret: "", token: "" }) };
+}
+
 export function addMailDomain(draft: SecurityDraft): SecurityDraft {
   const parsed = securityMailDomainSchema.safeParse(draft.newDomain);
   if (!parsed.success) return draft;
@@ -165,6 +170,9 @@ function numberFrom(key: SecurityNumericSetting, text: string): number | null {
 }
 
 const typedUrl = (draft: SecurityDraft) => (draft.removeUrl ? "" : draft.url.trim());
+// A credential typed for an address that is being removed is never stored.
+const typedSecret = (draft: SecurityDraft) => (draft.removeUrl || !draft.secret.trim() ? "" : draft.secret);
+const typedToken = (draft: SecurityDraft) => (draft.removeUrl ? "" : draft.token.trim());
 
 /** Whether the server's schema takes this credential value. */
 const sendable = (field: "url" | "secret" | "token", value: string) =>
@@ -177,12 +185,13 @@ function alertPatch(loaded: SecurityConfigView, draft: SecurityDraft): NonNullab
   if (draft.removeUrl) alert.url = null;
   else if (url && sendable("url", url)) alert.url = url;
   if (draft.format === "generic") {
-    if (draft.secret.trim()) {
-      if (sendable("secret", draft.secret)) alert.secret = draft.secret;
+    const secret = typedSecret(draft);
+    if (secret) {
+      if (sendable("secret", secret)) alert.secret = secret;
     } else if (draft.removeSecret) alert.secret = null;
   }
   if (draft.format === "ntfy") {
-    const token = draft.token.trim();
+    const token = typedToken(draft);
     if (token) {
       if (sendable("token", token)) alert.token = token;
     } else if (draft.removeToken) alert.token = null;
@@ -307,15 +316,18 @@ export function validateDraft(loaded: SecurityConfigView, draft: SecurityDraft):
     set("alert.url", "Enter a full address starting with https:// or http://.");
   }
   if (draft.format === "generic") {
-    if (draft.secret.trim() && !sendable("secret", draft.secret)) {
+    const secret = typedSecret(draft);
+    if (secret && !sendable("secret", secret)) {
       set("alert.secret", "Use up to 512 characters, without tabs or other control characters.");
-    } else if (alertNeeds(loaded, draft).secret && !draft.secret.trim()) {
-      set("alert.secret", draft.removeSecret
+    } else if (alertNeeds(loaded, draft).secret && !secret) {
+      // The stored secret can't be kept for a new address.
+      set("alert.secret", draft.removeSecret && !url
         ? "A generic webhook needs a secret. Enter a replacement, keep the current one, or remove the address."
         : "Enter the signing secret. The generic format needs one, and a new address needs it again.");
     }
   }
-  if (draft.format === "ntfy" && draft.token.trim() && !sendable("token", draft.token.trim())) {
+  const token = typedToken(draft);
+  if (draft.format === "ntfy" && token && !sendable("token", token)) {
     set("alert.token", "A token has no spaces and only plain keyboard characters.");
   }
   return errors;

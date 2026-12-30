@@ -7,7 +7,7 @@ import {
 import { ApiError } from "./api";
 import {
   RULE_DESCRIPTIONS, addMailDomain, alertNeeds, buildPatch, canEditSecurity, draftFrom, fieldWarning, hasUnsavedChanges,
-  resetRule, ruleFields, saveFailure, testResultMessage, validateDraft, withFormat,
+  resetRule, ruleFields, saveFailure, testResultMessage, validateDraft, withFormat, withUrlRemoval,
   type SecurityDraft,
 } from "./security-settings";
 
@@ -131,6 +131,21 @@ describe("buildPatch", () => {
     expect(patchOf(loaded, edit(loaded, (d) => { d.removeUrl = true; }))).toEqual({ alert: { url: null } });
   });
 
+  it("never sends a typed credential while the address is being removed", () => {
+    const secretDraft = edit(generic(), (d) => { d.removeSecret = true; d.secret = "typed"; d.removeUrl = true; });
+    expect(patchOf(generic(), secretDraft)).toEqual({ alert: { url: null, secret: null } });
+    expect(patchOf(generic(), { ...secretDraft, removeSecret: false })).toEqual({ alert: { url: null } });
+    const tokenDraft = edit(ntfy(), (d) => { d.token = "typed"; d.removeUrl = true; });
+    expect(patchOf(ntfy(), tokenDraft)).toEqual({ alert: { url: null } });
+    expect(validateDraft(ntfy(), { ...tokenDraft, token: "has space" })).toEqual({});
+  });
+
+  it("forgets what was typed when the address is removed, and not when that is undone", () => {
+    const draft = edit(generic(), (d) => { d.url = "https://a.example"; d.secret = "s"; d.token = "t"; d.removeSecret = true; });
+    expect(withUrlRemoval(draft, true)).toMatchObject({ removeUrl: true, url: "", secret: "", token: "", removeSecret: true });
+    expect(withUrlRemoval({ ...draft, removeUrl: true }, false)).toMatchObject({ removeUrl: false, secret: "s", token: "t" });
+  });
+
   it("sends a typed address and secret", () => {
     const loaded = view();
     const draft = edit(loaded, (d) => { d.url = " https://hooks.example.com/x "; d.secret = "s3cret"; });
@@ -223,7 +238,13 @@ describe("a stored write ratio of 0", () => {
 describe("a generic secret marked for removal", () => {
   it("says what to do about it", () => {
     const draft = edit(generic(), (d) => { d.removeSecret = true; });
-    expect(validateDraft(generic(), draft)["alert.secret"]).toMatch(/needs a secret.*remove the address/i);
+    expect(validateDraft(generic(), draft)["alert.secret"]).toMatch(/needs a secret.*keep the current one.*remove the address/i);
+  });
+
+  it("does not offer to keep it once a new address is typed, which needs it entered again", () => {
+    const draft = edit(generic(), (d) => { d.removeSecret = true; d.url = "https://a.example"; });
+    expect(validateDraft(generic(), draft)["alert.secret"]).toMatch(/a new address needs it again/i);
+    expect(validateDraft(generic(), draft)["alert.secret"]).not.toMatch(/keep the current one/i);
   });
 });
 
