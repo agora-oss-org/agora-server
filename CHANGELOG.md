@@ -10,14 +10,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Upgrading: standard chat
 Standard chat now follows the SDK (audit: `docs/superpowers/specs/2026-12-29-chat-sdk-contract-audit.md`, which also
 lists what is not fixed). What an operator or a client's author has to know before updating; each point is
-explained below. In secure chat only access checks change (see Security).
+explained below. In secure chat only access checks change (see Security), but its image must be updated too.
 
 For operators:
-- **Deploy the API first, then the admin app at once.** `GET /reports/moderated` changed meaning, and the list it
+- **Never start an older API again once the new one has run, not even one old replica beside it.** An older API ignores
+  `conversations.deleted_at` and `files.relocated_at`: every chat deleted since is open to its members again, and they are
+  given the new, secret addresses of deleted messages' files, which can't be taken back. It shows no error. If something
+  is wrong, fix forward. **A database backup from before the upgrade no longer matches the bucket** once the first sweep has moved files
+  (minutes after the start): restored, its rows name addresses where nothing is any more.
+- **Deploy the API and the secure-chat image first, then the admin app at once.** The project checks listed under
+  Security are in the secure-chat image; an older one keeps those holes open. `GET /reports/moderated` changed meaning, and the list it
   used to answer is at `GET /reports/resolved`. An older admin app on the new API shows open reports as handled ones
   and can't act on a space's chat reports; the new admin app needs the new API.
 - **Run migrations `0068` to `0077` before starting the new API** (`node scripts/migrate.mjs`, as for every release).
-  **Stop the old API while they run**: migrating while it serves chat can deadlock. That fails safely, nothing is
+  **Stop every replica of the old API while they run**: migrating while it serves chat can deadlock. That fails safely, nothing is
   applied, and you can run them again.
   `0068` detaches duplicate chats of one space (nothing is deleted) and blocks message sends while it runs. `0071`
   stores with each existing chat report the message as it is at the upgrade; what it said before an earlier edit is
@@ -39,7 +45,13 @@ For operators:
 - **Direct database reads (RLS) that change:** `select *` on `reports` and on `conversation_members` now fails with
   permission denied, because only listed columns are readable (`0071`, `0072`); a deleted or moderator-removed message,
   its reactions and its file rows are no longer returned (`0073`, `0074`); a space's chat is returned only to people
-  in the space (`0069`); nothing of a deleted chat is returned (`0075`). A column added to those two tables later is unreadable there until it is granted.
+  in the space (`0069`); nothing of a deleted chat is returned (`0075`), nor the
+  uploader's own file rows in the chat of a deleted space (`0077`). A column added to those two tables later is unreadable there until it is granted.
+
+- **Spaces deleted before the upgrade keep the search embeddings of their chat.** Nothing serves them any more; a space
+  deleted from now on loses them. To remove the old ones: `delete from content_embeddings e using chat_messages m,
+  conversations c, spaces s where e.source_type = 'message' and m.id = e.source_id and c.id = m.conversation_id
+  and c.type = 'space' and s.id = c.space_id and s.deleted_at is not null`.
 
 For client authors:
 - **Refused where it used to work:** a reply to a reply (`chat/invalid-parent`); an edit that leaves nothing
@@ -52,6 +64,10 @@ For client authors:
 - **`PATCH /reports/:id/resolve` with `approved` keeps a chat message and dismisses the report.** It never restores a
   removed one, and no route does.
 - **A space member's `joinedAt` moves** when a join request is approved or a ban is lifted.
+- **The chat of a deleted space answers `404 chat/conversation-not-found`**, as any deleted chat does.
+- **In secure chat**, typing is relayed only after `join:secure-conversation`; creating a conversation or adding someone
+  can answer `404 secure-chat/recipient-not-found`; and a token of another project is `401 auth/unauthorized`, at the
+  `/secure` handshake `unauthorized`.
 
 ### Changed
 - **A space member's `joinedAt` is when they became a member**: approving a join request and lifting a ban now
@@ -68,7 +84,9 @@ For client authors:
   delete one has not changed. A deleted chat is open to nobody and answers what an unknown id answers, on every
   route, in search, over the socket and over RLS; nothing restores it. A report filed before the deletion can still
   be reviewed and handled, and no new one can be filed. Opening the space's chat, or a direct chat with the same
-  person, starts a new, empty one. Chats deleted before the upgrade are not brought back.
+  person, starts a new, empty one. Chats deleted before the upgrade are not brought back. **Deleting a space closes its
+  chat in the same way**: project admins no longer find its messages in search or `/search/ask`, a steward's case shows
+  none, and its search embeddings and queued text are removed.
 - **A deleted chat message's files leave their address** (migrations `0076`, `0077`). The bucket is public, so everyone who had
   seen the file could still open it. When a message is deleted by its author or removed by a moderator, or its chat or
   space is deleted, each file and every image variant now moves to a random address that no route or event gives anyone. So a

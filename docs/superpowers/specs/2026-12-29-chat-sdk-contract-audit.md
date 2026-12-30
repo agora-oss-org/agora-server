@@ -332,14 +332,20 @@ them any more. Decided the same day and done: whoever handles a report on the me
 API and without an address (`GET /reports/:id/files/:fileId`, admin app included). The chat of a deleted space is treated the same, and a file attached to something else as well
 moves too; new uploads can't be attached to both. Neither store's move has run against a real bucket.
 
+Decided by the owner on 2026-12-30, nothing more to build: **an edit keeps no history**, and the original is what the
+report stored when it was filed, so words edited away before anyone reports leave nothing to review; **a report's
+snapshot is kept as long as its report**, and so outlives the message and the author's account.
+
+A deleted space's chat is closed as a deleted chat is, for project admins, stewards and search as well
+(`isLiveConversation`). `match_content` still ranks an embedding left from a space deleted before the upgrade, and the
+API drops it afterwards, so a project admin's search can return fewer results than asked for.
+
 ### Not fixed here
 
 **Needs the owner's decision**
 
-- **An edit keeps no history.** Editing the words away before anyone reports leaves nothing to review.
 - **Reports on direct and group messages have no moderator view.** The report stores the words, no screen or route
   shows them. Who may read a private chat's words is a policy question.
-- **Report snapshots have no retention limit** and outlive the message and the author's account.
 - **Attached files are not in a report's snapshot.** The report view reads the live ones, so they go when the message row does.
 - **Someone who was there may report any deleted message**, and a moderator who does reads its words through their own
   report. It follows from the decision to keep them; it is worth confirming.
@@ -435,4 +441,7 @@ moves too; new uploads can't be attached to both. Neither store's move has run a
 - **A ban's `reason` is not stored.** There is no ban log.
 - **Messages in search results have no `user`.**
 - **A failed insert logs the database error at debug**, which can include the values. Debug is off in production.
+- **The API's integration tests are not typechecked** (`apps/api/tsconfig.json` has `src` only). The storage fakes are
+  complete now, but 32 type errors remain in seven files, mostly values that may be undefined. Fix them, then
+  add a tsconfig for `test/` to the `typecheck` script.
 - **The rollback tests for leaving do not assert that no `member:left` went out.** The code guarantees it.

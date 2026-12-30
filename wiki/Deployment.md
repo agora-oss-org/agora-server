@@ -160,6 +160,17 @@ pre-wired and two Agora dashboards (Overview + Logs) auto-provisioned, or you ca
 endpoints at your own collector. Full guide:
 [`docs/TELEMETRY.md`](https://github.com/agora-oss-org/agora-server/blob/root/docs/TELEMETRY.md).
 
+## Upgrading and going back
+
+Take a database backup, stop every API replica, run the migrations, then start only new ones. The operator notes of each
+release are under "Upgrading" in [`CHANGELOG.md`](https://github.com/agora-oss-org/agora-server/blob/root/CHANGELOG.md).
+
+**After the release that adds migrations `0068` to `0077`, never start an older API again, not even one old replica beside
+the new ones.** It runs without an error, but ignores `conversations.deleted_at` and `files.relocated_at`: deleted chats
+open again to their members, who are also given the new, secret addresses of deleted messages' files. That can't be
+undone. If something is wrong, fix forward. A database backup from before that upgrade stops matching the storage
+bucket at the first file sweep, minutes after the start. Update the `secure-chat` image together with the API.
+
 ## Production images
 
 A `docker-compose.prod.yml` pulls pre-built multi-arch images (GHCR + Docker Hub) instead of building

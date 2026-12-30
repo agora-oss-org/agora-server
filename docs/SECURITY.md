@@ -207,6 +207,9 @@ How Agora is *designed* to be secure — useful context for both operators and r
   marked as moved and not tried again; `files.relocation_missing_at` is set, `original_path` and `relocation` keep the
   addresses. Look whether they are in a store you no longer configure, where the old address may still open. To try
   again: `update files set relocation_missing_at = null where relocation_missing_at is not null`.
+  **Never run an API older than `0075` on this database again**, and don't restore a backup from before the first sweep
+  without the bucket of that time: an older API opens deleted chats and hands out the new addresses, and rows from an
+  old backup name addresses where nothing is.
 - **Those who handle a report see the message's files through the API.** `GET /reports/moderated` lists
   them by id, type and size; `GET /reports/:id/files/:fileId` streams the original. Both ask the one rule in
   `apps/api/src/lib/reports.ts` (`readableBy`) that decides who reads the reported words: moderators of the report's space
@@ -231,7 +234,8 @@ How Agora is *designed* to be secure — useful context for both operators and r
   (`apps/api/src/lib/conversation-access.ts`) and its SQL twin `space_chat_open_to` refuse it, so the routes, the
   inbox, socket joins, live events, push, search and the RLS reads all do, and a send that was under way announces
   nothing. Any new query that reads `conversations` or `chat_messages` without that rule must leave deleted ones out
-  itself (`isNull(conversations.deletedAt)`, `inLiveConversation()`). The one exception is `lib/reports.ts`: those
+  itself (`isLiveConversation()`, `inLiveConversation()`), which also covers **the chat of a deleted space**: its own
+  `deleted_at` stays null, and it is closed all the same. The one exception is `lib/reports.ts`: those
   handling a report filed before the deletion still see and act on the reported message. A new report is refused, no
   route restores the chat, and its files move as above.
 - **Who muted a conversation is known only to them.** The shaper leaves mute state out unless it is told the
