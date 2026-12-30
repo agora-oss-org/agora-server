@@ -86,11 +86,13 @@ The relay learns *envelope* metadata, not content — and it records some of it 
   later with client-side padding — see [§13](#13-open-decisions--risks)).
 - **Device counts** — how many devices a user has registered.
 - **Optional conversation `name`** — a single deliberate plaintext concession (see [§6](#6-data-model)).
-- **Who connects, from where, and how often** — every REST request is counted in the security ledger
-  (`security_activity_hourly`): the account, the IP address, and the number of requests per hour, split
+- **Who connects, from where, and how often** — REST requests are counted (CORS preflights excluded) in the
+  security ledger (`security_activity_hourly`): the account, the IP address, and the number of requests per hour, split
   into reads and writes, with counts of refused and failed requests. The ledger never holds content,
   ciphertext, or any conversation, group or device id; every secure-chat request is filed under the single
-  label `secure-chat`. Realtime connections and events are not counted. There is no product metering.
+  label `secure-chat`. Realtime `/secure-socket/` connections and events are not counted. Counts can be lost
+  at the bucket cap or in a crash. There is no product metering. Retention and who can read it:
+  [`SECURITY.md`](SECURITY.md#-what-agora-records-about-requests).
 
 ### What the server is *trusted* and *not trusted* for
 

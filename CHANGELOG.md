@@ -8,6 +8,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **⚠️ Behaviour change: settings-read-only logins can no longer grant or revoke roles.** Accounts in
+  `OPERATOR_RO_EMAILS` (the shared demo login) now get `403 settings/read-only` from `POST /roles`,
+  `DELETE /roles/:userId/:role`, `POST /steward/stewards` and `DELETE /steward/stewards/:userId`, on top of
+  the settings saves already blocked. They can still list grants. See **Security** below for why, and for
+  the audit to run if you shared such a login.
+- **`clientIp` moved to `@agora/core/lib/client-ip`** so both services share it; `apps/api`'s
+  `lib/rate-limit.ts` re-exports it. Rate limiting behaves as before.
+- **`docker-compose.prod.yml` passes `RATE_LIMIT_TRUSTED_HOPS` to `secure-chat`** (default `1`), which now
+  needs it to record the right client IP.
 - **Space member routes accept the membership id as well as the user id.** `:memberId` on
   `DELETE /spaces/:id/members/:memberId` and `PATCH …/role|approve|decline|ban|unban` was always
   read as the member's **user** id, while the SDK's upstream docs (and `membershipId` in the member
@@ -17,6 +26,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   never resolves, and a non-UUID is `404 spaces/member-not-found` instead of a `500`.
 
 ### Added
+- **Signal ledger: Agora now records who made security-relevant requests.** Migration
+  `0067_security_ledger` (needs Postgres 15+) adds `security_events` — one row per sign-in/account event
+  with IP address, user agent and, where relevant, the attempted email — and `security_activity_hourly`,
+  request totals per hour, account, IP, area and read/write. Always on, with no off switch; rows outlive
+  the account they describe; a ledger failure never fails a request. It never holds passwords, tokens,
+  request bodies or message content. **Deployers: update your privacy notice** from `docs/SECURITY.md` →
+  *What Agora records about requests*, which also lists the known limits.
+- **`@agora/secure-chat` now records activity counts.** Its REST requests are counted by account, IP and
+  hour, under the single label `secure-chat`; CORS preflights are excluded and realtime `/secure-socket/`
+  traffic is not counted. Content, ciphertext and conversation/group/device ids are never recorded.
+- **`GET /v7/:projectId/admin/security/events` and `…/activity`** — filterable, paginated ledger reads for
+  project admins and operators; settings-read-only logins are refused (`403 security/ledger-denied`).
+- **`POST /internal/cron/purge-security-ledger`** (and `scripts/purge-security-ledger.mjs`) deletes rows past
+  retention: `SECURITY_EVENT_RETENTION_DAYS` (default 180) and `SECURITY_ACTIVITY_RETENTION_DAYS` (default
+  90). Scheduled daily in the bundled `agora-cron` image, so deploy the new cron image too and make sure
+  `CRON_SECRET` is set, or nothing expires.
+- **`agora_security_activity_dropped_total`** (API) — requests left out of the hourly counts because the
+  in-memory cap was reached; charted on the Grafana Overview dashboard.
 - **`PATCH /spaces/:id/members/:memberId/ban`** — the route the SDK's `useBanMember` (v7.13.5) calls.
   Sets the member's row to `banned`, creating it if they had none (a pre-emptive ban), and resets
   their role to `member` so an unban never restores moderator powers. A banned row is not a
@@ -29,6 +56,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `404 spaces/member-not-found`. Idempotent. Returns `{ message, membership: { id, status } }`.
 
 ### Security
+- **A shared read-only owner login could hand out admin rights.** The settings-read-only cap follows the
+  account's email and covered only settings saves, so anyone signed in as the public demo owner could grant
+  `admin` to an account of their own and escape it. Role and steward grants/revokes are now refused.
+  **Existing grants are not removed:** if you ran such a login, audit `project_roles` for rows whose
+  `granted_by_id` is that account, and for grants made by those grantees (`docs/SECURITY.md` → *Upgrading*).
 - **A ban can no longer be shed by leaving and rejoining.** `DELETE /spaces/:id/leave` deleted the
   caller's membership row whatever its status, so a banned member could leave and `POST …/join`
   again with a clean row. Leave now keeps a `banned` row (same `200` reply); a rejoin returns the

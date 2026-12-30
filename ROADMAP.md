@@ -10,7 +10,7 @@ this file holds **no content of its own**, only pointers + status, so it can't d
 > per-task commits when authorized). When something ships it moves to `CHANGELOG.md` and drops off
 > this page. Update this file whenever a spec/plan lands or ships.
 
-_Last updated: 2026-07-18_
+_Last updated: 2026-12-29_
 
 ## 🔨 Ready to execute (spec + plan approved)
 
@@ -44,10 +44,11 @@ _Last updated: 2026-07-18_
   have since shipped (see its in-file status banners); the rest remain the contract-facing backlog.
 
 - **[Abuse defense & detection](docs/superpowers/specs/2026-12-29-abuse-defense-brainstorm.md)** —
-  BRAINSTORM only (no design, no plan): threat catalogue, signal ledger → detection → actions/appeals
-  → account linking. Inherits the deferred items from the superseded search-auth/abuse-defaults spec.
-  Project 1 — [signal ledger](docs/superpowers/specs/2026-12-29-signal-ledger-design.md) — design
-  APPROVED + [plan](docs/superpowers/plans/2026-12-29-signal-ledger.md) written; NOT executed.
+  threat catalogue, signal ledger → detection → actions/appeals → account linking. Inherits the deferred
+  items from the superseded search-auth/abuse-defaults spec. Project 1 —
+  [signal ledger](docs/superpowers/specs/2026-12-29-signal-ledger-design.md) — is implemented on branch
+  `worktree-signal-ledger`, merge pending (see `CHANGELOG.md`). Projects 2–4 (detection, actions/appeals,
+  account linking) are still BRAINSTORM only: no design, no plan.
 
 ## 🔬 Research horizon
 

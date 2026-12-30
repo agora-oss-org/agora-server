@@ -101,8 +101,12 @@ It's built as a **blind delivery service** on **MLS (RFC 9420)** — the IETF me
 standard, the same family of guarantees as Signal but designed for large, dynamic groups:
 
 - **The server is blind.** It stores and relays only **opaque ciphertext**. It enforces *who* may post
-  and the *order* of group changes, but never sees *what* — it learns social-graph + timing metadata
-  only (the Signal-server model). All cryptography is client-side; the server depends on no crypto library.
+  and the *order* of group changes, but never sees *what*. It does learn metadata: the social
+  graph, timing, and — recorded in the security ledger — the account, IP address and hourly request counts
+  of REST requests (CORS preflights excluded). Realtime `/secure-socket/` connections and events are not
+  counted, and counts can be lost at the ledger's memory cap or in a crash. See
+  [what Agora records](docs/SECURITY.md#-what-agora-records-about-requests).
+  All cryptography is client-side; the server depends on no crypto library.
 - **No AI in your DMs — on purpose.** Secure chat runs **no** LLM moderation, embeddings, or semantic
   search. Those features require reading content, which is exactly the thing we're refusing to do. That
   trade is the point, not a limitation.
@@ -387,6 +391,11 @@ every read/write rule in the handlers, with RLS underneath as a verified backsto
   god-view; a DB-granted **steward** role (between member and operator) is route-scoped to the
   conflict-resolution caseload.
 - **RLS backstop** — denies `anon`/`authenticated` any private-space, removed, or draft row directly.
+- **Signal ledger** — sign-in and account events (IP, user agent, attempted email) and hourly request
+  counts per account and IP are always recorded for abuse investigation, readable only by project admins
+  and operators. Kept for `SECURITY_EVENT_RETENTION_DAYS` (180) / `SECURITY_ACTIVITY_RETENTION_DAYS` (90),
+  provided the purge cron runs. Reflect it in your privacy notice:
+  [what Agora records about requests](docs/SECURITY.md#-what-agora-records-about-requests).
 
 Full detail (including the OAuth callback setup) lives in
 [apps/api/README.md](apps/api/README.md#configuration-env).
@@ -538,7 +547,7 @@ pass a `projectId` + a signed user token to the provider; the SDK's typed hooks 
 - ✅ **Supabase-optional** — provider seams run the same server on **native** email/password auth
   (`DEFAULT_AUTH_PROVIDER=native`) + **S3-compatible** storage (`STORAGE_PROVIDER=s3`) + a local
   Postgres, fully self-contained; DB layer validated end-to-end ([`docs/SELF-HOSTING.md`](docs/SELF-HOSTING.md)).
-- ✅ Idempotent Drizzle migrations `0000`–`0055`; unit + integration test suites green.
+- ✅ Idempotent Drizzle migrations `0000`–`0067`; unit + integration test suites green.
 - ✅ Client SDK published + repointed — validated 1:1 by the
   [`agora-demo`](https://github.com/jenova-marie/agora-demo) compatibility harness.
 - ⬜ Ops backlog: deployment guides, and RLS write policies (only needed if the Supabase Data API is

@@ -158,3 +158,11 @@ metadata(jsonb), createdAt, updatedAt, deletedAt?`
 `include` (request via `?include=`): `user` | `userRsvp`. (`space`/`files` are base-shape fields the server populates when present — not requestable include tokens.)
 EventRsvp: `id, eventId, userId, user?, status(going|maybe|not_going), createdAt, updatedAt`
 EventInvite: `id, eventId, userId, user?, invitedAt, createdAt, updatedAt`
+
+## SecurityEvent / SecurityActivity (Agora extension; project-admin only)
+SecurityEvent: `id, occurredAt, type(one of 15, see MANIFEST → admin/security), outcome(success|failure),
+profileId?(may name a deleted account), ip?, userAgent?, deviceId?(reserved, always null today),
+identifier?(attempted email, lower-cased), service(api|secure-chat; only api today), detail(jsonb)`
+SecurityActivity: `hour(start of the hour, UTC), profileId?, ip?, routeClass, isWrite, requests,
+denied(401+403), notFound(404), rateLimited(429), errors(5xx)`. One row per hour + account + IP + route
+class + read/write.

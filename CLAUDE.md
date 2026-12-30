@@ -323,8 +323,10 @@ authorize URLs when `SUPABASE_URL` is the internal GoTrue shim; unset → no rew
 open-redirect guard, checked on both halves; unset → falls back to `PUBLIC_BASE_URL`; neither set →
 `/oauth/*` fails closed with 503), `VOYAGE_API_KEY` (semantic search), `RATE_LIMIT_MAX`/`RATE_LIMIT_AUTH_MAX` (edge
 rate limiting, off unless set), `OPERATOR_USER_IDS`/`OPERATOR_EMAILS` (deployment-operator allowlist),
-`OPERATOR_RO_EMAILS` (comma-separated emails; full operator view but blocked from the five
-settings-save endpoints — `403 settings/read-only`; powers the shared demo login),
+`OPERATOR_RO_EMAILS` (comma-separated emails; operator view but blocked from settings saves and
+role/steward grants — `403 settings/read-only` — and from signal-ledger reads; powers the shared demo login),
+`SECURITY_EVENT_RETENTION_DAYS` (180) / `SECURITY_ACTIVITY_RETENTION_DAYS` (90) (signal-ledger retention,
+applied by the purge cron; recording itself has no off switch),
 `NEO4J_URI`/`NEO4J_AUTH` (social graph — both scorer writes and API reads; unset →
 scorer skips edge writes, `/social/*` endpoints return 503),
 `CONTENT_DELETE_MODE` (`hard` default — content deletes truly `DELETE` the row + cascade dependents +
@@ -352,9 +354,13 @@ so single-project deployments are unaffected.
 
 **Settings-read-only operators.** `OPERATOR_RO_EMAILS` (comma-separated, case-insensitive emails)
 marks accounts that get the full operator/admin view but are server-blocked
-(`assertSettingsWritable(c)`, after the project-admin gate) from persisting any of the five
-settings-save endpoints (`PATCH /settings/feed|moderator|steward|social`, `PATCH /webhooks/config`) —
-`403 settings/read-only`. Non-destructive actions (`POST /webhooks/test`, constellation recompute) and
+(`assertSettingsWritable(c)`, after the role gate) from settings saves
+(`PATCH /settings/feed|moderator|steward|social`, `PATCH /webhooks/config`,
+`PATCH /admin/social/read-receipts/spaces/:spaceId`) and from granting/revoking roles (`POST /roles`,
+`DELETE /roles/:userId/:role`, `POST /steward/stewards`, `DELETE /steward/stewards/:userId`) —
+`403 settings/read-only`. The cap follows the account's email, so any new route that grants privilege to
+another account must apply it too. Signal-ledger reads are refused separately (`requireLedgerReader`,
+`403 security/ledger-denied`). Non-destructive actions (`POST /webhooks/test`, constellation recompute) and
 ordinary member writes stay available. Resolved by `lib/settings-readonly.ts`, stamped as the
 `settingsReadonly` JWT claim, read back as `c.var.auth.settingsReadonly`. Powers the shared public demo
 login `demo-admin@agora-oss.org`. Unset/empty → feature off.
@@ -394,13 +400,15 @@ separation / protection).
 `/internal/cron/community-stats` (hourly community-health rollup → `community_stats_hourly`, one row
 per project per hour: flow counts + cumulative totals + leaderboard/top-post snapshots; re-derives a
 trailing 25h window each run so a missed run self-heals — `lib/community-stats.ts`; read back by the
-operator-only `GET /admin/community/overview` powering the admin **Community** dashboard).
+operator-only `GET /admin/community/overview` powering the admin **Community** dashboard),
+`/internal/cron/purge-security-ledger` (signal-ledger retention; daily in `apps/api/crontab`).
 Each also runs standalone via `scripts/*.mjs`. **Moderation write-back** (`app.ts`,
 `MODERATION_SERVICE_SECRET`-gated, 503 until set): `POST /internal/moderation/apply` lets the
 `services/scorer` service stamp `moderationStatus` + `moderatedByType="client"` on an entity/comment
 (`lib/client-moderation.ts`). **Rate limiting** (`lib/rate-limit.ts` + `middleware/rate-limit.ts`,
 mounted on `/v7/*`; stricter cap on `/auth/*`) keys on the real client IP read `RATE_LIMIT_TRUSTED_HOPS`
-hops from the right of `X-Forwarded-For` (spoof-resistant), via a pluggable store: in-process by
+hops from the right of `X-Forwarded-For` (spoof-resistant; `clientIp` lives in `@agora/core/lib/client-ip`
+with the ledger's stricter `ledgerIp`, and `lib/rate-limit.ts` re-exports it), via a pluggable store: in-process by
 default, or a shared **Redis** store when `REDIS_URL` is set (`lib/redis.ts`; fail-opens to in-memory).
 
 **Mint a test JWT** (for authed routes; HS256 over `ACCESS_TOKEN_SECRET`, `sub`=userId):
@@ -595,6 +603,14 @@ and `CHANGELOG.md` for what each migration did. Only the non-obvious conventions
   k-anon), Neighborhood (dyadic brightness, FRICTION-dimming). Operator analytics tier:
   `/admin/social/influence`, `/admin/social/silos`, `/admin/social/engagement` + React dashboards.
   All surfaces env-gated behind `NEO4J_URI`; config-gated per-project via `projects.social_config`.
+- ✅ **Signal ledger**: always-on security recording — `security_events` (auth/account events) +
+  `security_activity_hourly` (per-account/IP request counts from BOTH api and secure-chat), migration
+  `0067`. Code in `@agora/core` (`lib/security-events.ts`, `lib/security-activity.ts`,
+  `middleware/security-activity.ts`, `lib/security-ledger-purge.ts`). Read via
+  `GET /admin/security/events` + `/admin/security/activity` (`routes/admin-security.ts`). A new auth path
+  must call `recordSecurityEvent`; any ledger-derived read must go through `requireLedgerReader`, never
+  into a member-facing response. `c.var.ledgerProfileId` is ledger-only, never authentication. What is
+  stored + known limits: `docs/SECURITY.md`. Recording only — detection/actions are unbuilt (ROADMAP).
 - **Known server gaps (minor):** `@mention` resolution is unimplemented — mention tokens are stored
   in jsonb and fan-out notifications fire, but no link-resolution or validation endpoint exists.
   RLS write policies are not set (server is the trust boundary; accepted per `SECURITY.md`).

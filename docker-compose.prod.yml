@@ -71,6 +71,9 @@ services:
       RATE_LIMIT_TRUSTED_HOPS: ${RATE_LIMIT_TRUSTED_HOPS:-1}
       RATE_LIMIT_MAX: ${RATE_LIMIT_MAX:-}
       RATE_LIMIT_AUTH_MAX: ${RATE_LIMIT_AUTH_MAX:-}
+      # ── security ledger retention (days; applied by the purge-security-ledger cron) ──
+      SECURITY_EVENT_RETENTION_DAYS: ${SECURITY_EVENT_RETENTION_DAYS:-180}
+      SECURITY_ACTIVITY_RETENTION_DAYS: ${SECURITY_ACTIVITY_RETENTION_DAYS:-90}
       REDIS_URL: ${REDIS_URL:-}
       # ── Supabase (auth + storage; optional) ───────────────────────────────────
       SUPABASE_URL: ${SUPABASE_URL:-}
@@ -263,6 +266,8 @@ services:
       # ── secure-chat runtime ──
       REDIS_URL: ${REDIS_URL:-redis://redis:6379}
       SECURE_CHAT_PORT: ${SECURE_CHAT_PORT:-4002}
+      # Which X-Forwarded-For hop the security ledger records as the client IP — keep equal to the api's.
+      RATE_LIMIT_TRUSTED_HOPS: ${RATE_LIMIT_TRUSTED_HOPS:-1}
       CORS_ORIGIN: ${CORS_ORIGIN:-*}
       CRON_SECRET: ${CRON_SECRET:-}
       AGORA_SOURCE_URL: ${AGORA_SOURCE_URL:-}

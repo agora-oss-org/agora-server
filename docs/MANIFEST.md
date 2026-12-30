@@ -517,16 +517,20 @@ on validate replies). Covered events: entity/comment/space/message/user `.create
 | PATCH | `/settings/feed` (project-admin; deep-merge `feed_config`; cache-invalidated) | ✅ |
 | POST | `/webhooks/test` (signed test ping → `{ configured, ok, status? }`) | ✅ |
 
-The five settings-save endpoints (`PATCH /settings/feed|moderator|steward|social`, `PATCH /webhooks/config`)
-return `403 settings/read-only` for a settings-read-only principal (`OPERATOR_RO_EMAILS`); the read
-actions and `POST /webhooks/test` + `POST /admin/social/constellation/recompute` remain available.
+Settings saves (`PATCH /settings/feed|moderator|steward|social`, `PATCH /webhooks/config`,
+`PATCH /admin/social/read-receipts/spaces/:spaceId`) and role changes (`POST /roles`,
+`DELETE /roles/:userId/:role`, `POST /steward/stewards`, `DELETE /steward/stewards/:userId`) return
+`403 settings/read-only` for a settings-read-only principal (`OPERATOR_RO_EMAILS`). Reads remain available
+except the security ledger (`403 security/ledger-denied`, see *admin/security* below), as do
+`POST /webhooks/test` and `POST /admin/social/constellation/recompute`.
 
 ### roles (per-project role grants; server-side admin surface, not an SDK hook)
 Per-project role management (`owner | admin | steward`), the within-project tier between member and
 the deployment platform-operator. Grants live in `project_roles` and are folded into the access JWT
 at mint/refresh (`powner`/`padmin` claims; steward via the existing `steward` claim) — effective on
 the grantee's next token refresh. **Viewing** is project-admin-gated (`requireProjectAdmin`); **mutating**
-is project-owner-gated (`requireProjectOwner`, which a platform operator also satisfies). The last
+is project-owner-gated (`requireProjectOwner`, which a platform operator also satisfies) and refused to
+settings-read-only principals (`403 settings/read-only`). The last
 `owner` of a project cannot be revoked (`400 roles/last-owner`).
 | Method | Path | Status |
 |---|---|---|
@@ -542,6 +546,46 @@ operator JWT; `400 social/read-receipts-disabled` if the project's `readReceipts
 |---|---|---|
 | GET | `/admin/social/read-receipts` (operator; live coverage → `SocialReadReceipts { spaces: ReceiptSpace[], asOf }`) | ✅ |
 | PATCH | `/admin/social/read-receipts/spaces/:spaceId` (operator; `{ enabled: boolean }` → `{ spaceId, readReceiptsEnabled }`) | ✅ |
+
+### admin/security — signal ledger (Agora extension; project-admin, not an SDK hook)
+Read-only access to the security events and hourly request counters Agora records (what is stored, for how
+long, and its limits: [`SECURITY.md`](SECURITY.md#-what-agora-records-about-requests)). Responses carry IP
+addresses and attempted sign-in emails: never relay them to a member-facing surface. `userAgent` and
+`identifier` are client-supplied text, so escape them when rendering.
+| Method | Path | Status |
+|---|---|---|
+| GET | `/admin/security/events` (project-admin; newest first → `{ data: SecurityEvent[], pagination }`) | ✅ |
+| GET | `/admin/security/activity` (project-admin; newest hour first → `{ data: SecurityActivity[], pagination }`) | ✅ |
+
+**Gate.** Project admin, owner or platform operator, else `403`; a settings-read-only principal is refused
+even when it is an owner (`403 security/ledger-denied`). Results are always limited to the project in the
+URL, and a token minted for another project gets `401` from the auth wall.
+
+**Query parameters** (all optional, combined with AND; plus the standard `page` / `limit`, max 100):
+
+| Parameter | events | activity | Value |
+|---|---|---|---|
+| `type` | ✅ | — | one of the 15 event types below |
+| `outcome` | ✅ | — | `success` \| `failure` |
+| `identifier` | ✅ | — | attempted email, exact match, case ignored |
+| `routeClass` | — | ✅ | one of the route classes below |
+| `profileId` | ✅ | ✅ | account UUID |
+| `ip` | ✅ | ✅ | one exact IPv4 or IPv6 address (no ranges) |
+| `since` | ✅ | ✅ | inclusive; ISO 8601 in UTC, ending in `Z` |
+| `until` | ✅ | ✅ | exclusive; same format. On activity both bounds compare with the **start** of the hour |
+
+An invalid value is `400 security/invalid-filter` with `field` naming the parameter. An unrecognised
+parameter **name** is ignored, so a misspelt filter returns unfiltered rows.
+
+- **Event types:** `signup`, `signup_rejected`, `login`, `logout`, `oauth_login`, `external_login`,
+  `token_refresh`, `token_reuse_detected`, `password_change`, `password_reset_request`,
+  `password_reset_complete`, `email_verify`, `verification_email_request`, `account_deletion_request`,
+  `account_deletion_complete`.
+- **Route classes:** `auth`, `oauth`, `entities`, `comments`, `public`, `users`, `follows`, `connections`,
+  `spaces`, `events`, `chat`, `collections`, `db`, `app-notifications`, `reports`, `search`, `storage`,
+  `admin`, `steward`, `roles`, `social`, `push-notifications`, `match`, `secure-chat`, `other`.
+
+Response shapes: [`MODELS.md`](MODELS.md) → *SecurityEvent / SecurityActivity*.
 
 ---
 

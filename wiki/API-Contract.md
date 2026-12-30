@@ -62,6 +62,11 @@ and `/v7/:projectId/...` shape (contract in `docs/MANIFEST.md`):
   staying browser-revalidated (`max-age=0`) — so an un-publish reaches anyone who reloads
   immediately, and a CDN within 300s.
 
+- **Signal ledger** (`§admin/security`) — project-admin reads over recorded security evidence:
+  `GET /admin/security/events` (sign-in and account events) and `GET /admin/security/activity` (hourly
+  request counts), filterable by account, IP and time. Refused to settings-read-only logins. See
+  [[Security]].
+
 New contract-affecting behavior is announced in-band: legacy sort aliases (e.g. `sortBy=new`) now emit
 an **RFC 8594 `Deprecation`** response header rather than breaking, so SDK consumers get a migration
 window.

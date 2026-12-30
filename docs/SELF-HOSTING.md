@@ -223,8 +223,12 @@ If you override `AGORA_DEMO_EMAIL`/`AGORA_DEMO_PASSWORD` in `.env`, seed that sa
 `demo-admin@agora-oss.org` / `DemoAdmin123!` (a `seed.json` manifest user with a `project_roles` owner
 grant — created by the demo-content seeders, see `apps/api/README.md` → "Seeding"), is listed in
 `OPERATOR_RO_EMAILS` in `.env.selfhost.example`. That account gets the full operator/admin view
-but is server-blocked (`403 settings/read-only`) from the five settings-save endpoints — safe to hand
-out as a public demo login without risking the deployment's own config.
+but is server-blocked from saving settings and from granting or revoking roles
+(`403 settings/read-only`), and from reading the security ledger (`403 security/ledger-denied`) — so
+handing it out as a public demo login doesn't risk the deployment's config or its visitors' IPs. It keeps
+its other admin powers (moderation, suspensions), so use it only on a demo community. **Upgrading a
+deployment that already shared such a login?** Role grants were not blocked before; audit them, see
+[SECURITY.md](SECURITY.md#upgrading-audit-role-grants-made-by-a-shared-read-only-login).
 
 `00-seed-auth-admin.mjs` seeds whichever backend the project uses — native (selfhost) or, on a
 Supabase-backed deploy, a confirmed Supabase auth user. The full demo experience (secure chat tab) also
@@ -627,3 +631,10 @@ set strong values and keep `.env` out of version control. In production the Cadd
 rides the data-plane profiles — it comes up with the API; auto-HTTPS + HSTS + body cap) is the public
 entrypoint — firewall the now-internal `:4000`/`:4001`/
 `:9000` host ports.
+
+**Your instance records IP addresses and emails.** Agora always keeps sign-in/account events (IP, user
+agent, attempted email) for `SECURITY_EVENT_RETENTION_DAYS` (default 180) and hourly request counts per
+account and IP for `SECURITY_ACTIVITY_RETENTION_DAYS` (default 90). The bundled `cron` service purges older
+rows daily, but only when `CRON_SECRET` is set. Keep `RATE_LIMIT_TRUSTED_HOPS` equal to your proxy count or
+the wrong IP is recorded. Your privacy notice should cover this: see
+[What Agora records about requests](SECURITY.md#-what-agora-records-about-requests).

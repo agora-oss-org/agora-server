@@ -1,12 +1,14 @@
 # 🔐 Security
 
-This document covers three things:
+This document covers four things:
 
 1. **[Reporting a vulnerability](#-reporting-a-vulnerability)** — how to disclose a hole responsibly.
 2. **[Deploying Agora securely](#-deploying-agora-securely)** — the operator hardening checklist (TLS,
    database encryption, secrets, network posture).
 3. **[Security model](#-security-model)** and **[known limitations](#-known-limitations--hardening-roadmap)** —
    what the server enforces by design, and the honest list of what to harden next.
+4. **[What Agora records about requests](#-what-agora-records-about-requests)** — the IP addresses, emails and
+   activity counts it stores, for how long, and who can read them. Read it before writing a privacy notice.
 
 > Agora is **pre-1.0** software. The model below is sound, but the surface is still evolving — read the
 > known-limitations section before running it on untrusted, high-stakes traffic.
@@ -67,7 +69,9 @@ Rate limiting derives the client IP from **`X-Forwarded-For`**, read `RATE_LIMIT
 the **right** (the entries trusted proxies appended), so a client-supplied left-most value can't poison
 it. Your edge must set `X-Forwarded-For` to the real peer and **not trust an inbound one** — the bundled
 Caddy front door does this by default (set `RATE_LIMIT_TRUSTED_HOPS=1` — Caddy is the only proxy; use `2`
-if you chain a CDN/LB in front of it). Only expose the API through the proxy — never bind it to a public
+if you chain a CDN/LB in front of it). The same value decides which IP the
+[signal ledger](#-what-agora-records-about-requests) records, so set it identically on the API and
+`@agora/secure-chat`. Only expose the API through the proxy — never bind it to a public
 interface directly.
 
 ### 3. Encrypt the database — at rest and in transit
@@ -237,7 +241,10 @@ How Agora is *designed* to be secure — useful context for both operators and r
   refresh (see the revocation-latency limitation below).
 - **Settings-read-only principals** (`OPERATOR_RO_EMAILS`): a shared demo/operator login can hold
   the full operator view yet is server-blocked (`assertSettingsWritable`, after the project-admin gate)
-  from persisting any of the five settings-save endpoints. Per-identity and server-enforced —
+  from saving settings (feed, moderator, steward, social, webhooks, per-space read receipts) and from
+  granting or revoking project roles and stewards (`403 settings/read-only`), and from reading the signal
+  ledger (`403 security/ledger-denied`). Its other admin powers, such as moderation and suspensions, are
+  unaffected. Per-identity and server-enforced —
   independent of, and stricter than, the client-side `VITE_SETTINGS_READ_ONLY` display flag. Additive;
   no existing gate is relaxed.
 - **Internal endpoints & webhooks** (cron, moderation apply, webhook signatures) are gated by secrets
@@ -249,7 +256,108 @@ How Agora is *designed* to be secure — useful context for both operators and r
   private-IP/loopback/metadata blocking, timeout, response-size cap).
 - **Secrets don't leak.** The operator config endpoint reports secrets as booleans and strips credentials
   from `DATABASE_URL`; request logging records method/path/status/duration only — no bodies, tokens, or
-  headers.
+  headers. (IP addresses and user agents are stored separately, in the database — see the next section.)
+
+---
+
+## 🧾 What Agora records about requests
+
+Agora keeps a **signal ledger**: two Postgres tables that let a community investigate abuse after the
+fact. It records IP addresses, user agents and attempted sign-in emails. It is **always on; there is no
+off switch**. If you run Agora, **your privacy notice should reflect this section.**
+
+### What is stored
+
+**`security_events` — one row per sign-in or account event:**
+
+| Stored | Detail |
+|---|---|
+| Time, event, outcome | `signup`, `signup_rejected`, `login`, `logout`, `oauth_login`, `external_login`, `token_refresh`, `token_reuse_detected`, `password_change`, `password_reset_request`, `password_reset_complete`, `email_verify`, `verification_email_request`, `account_deletion_request`, `account_deletion_complete`; each a success or a failure |
+| Account id | Empty when no account is known (e.g. a failed sign-in) |
+| IP address | Empty when no valid address was forwarded |
+| User agent | As sent by the client, cut to 512 characters |
+| Attempted email | Lower-cased. Stored on email sign-ups (accepted and rejected), failed sign-ins, password-reset requests and verification-email requests, whether or not an account exists |
+| Small fixed details | Reason for a rejected sign-up or failed sign-in, sign-in method, whether a sign-up needs confirmation, OAuth provider, verification type, deletion mode. Each event has a fixed list of allowed fields; anything else is discarded |
+| Service, device id | The service is always `api` today; the device id column is reserved and always empty |
+
+**`security_activity_hourly` — request totals, not individual requests.** One row per hour, account (empty
+if not signed in), IP address, broad area (`entities`, `chat`, `search`, `secure-chat`, …) and read/write,
+holding how many requests were made and how many were denied (401/403), not found (404), rate-limited (429)
+or failed (5xx). It does not hold URLs or which post, person or conversation was requested. Both the API and
+`@agora/secure-chat` feed it; CORS preflight requests are not counted.
+
+**Never written to either table:** passwords, tokens, reset codes, request bodies, message content or
+ciphertext, conversation or group ids.
+
+### How long it is kept
+
+| Table | Setting | Default |
+|---|---|---|
+| `security_events` | `SECURITY_EVENT_RETENTION_DAYS` | 180 days |
+| `security_activity_hourly` | `SECURITY_ACTIVITY_RETENTION_DAYS` | 90 days |
+
+**Nothing expires unless the purge runs.** `POST /internal/cron/purge-security-ledger` deletes older rows.
+The bundled `cron` service calls it daily at 03:30 UTC and needs `CRON_SECRET` set; without that service,
+schedule the endpoint or `apps/api/scripts/purge-security-ledger.mjs` yourself.
+
+**Deleting an account does not delete its ledger rows.** They stay until retention removes them, so a banned
+person can't erase the evidence by deleting the account. Deleting the project deletes its rows. Database
+backups keep their own copies.
+
+### Who can read it
+
+- **Project owners and admins, and platform operators**, for one project at a time, through
+  `GET /v7/:projectId/admin/security/events` and `…/activity` ([MANIFEST](MANIFEST.md), *admin/security*).
+- **Never settings-read-only logins** (`OPERATOR_RO_EMAILS`), even when they own the project
+  (`403 security/ledger-denied`).
+- **No member-facing API returns ledger data**, not even to the person it describes.
+- Anyone with direct access to the database or its backups can also read it.
+
+### How far to trust the IP addresses
+
+A recorded IP is only as trustworthy as the proxy that sets `X-Forwarded-For`
+([§2](#2-set-the-trusted-proxy--forwarded-headers-correctly)).
+
+- `RATE_LIMIT_TRUSTED_HOPS` must match the number of proxies in front of **both** the API and secure-chat.
+  Too low records a proxy's address for everyone.
+- If `X-Forwarded-For` is missing or has fewer entries than that, Agora uses `X-Real-IP`. A client can forge
+  that header unless your proxy overwrites or strips it, and the bundled Caddy config does neither — so don't
+  set the hop count too high.
+- With neither header, or a value that isn't a valid IP address, the IP is stored as **empty**. Agora never
+  guesses from the network connection.
+
+### Known limits
+
+- **Realtime is not recorded.** socket.io and `/secure-socket/` connections and events leave no trace here.
+- **Most failed attempts have no event row.** Only rejected sign-ups (validation webhook), failed sign-ins and
+  replayed refresh tokens are recorded as failures. A wrong current password, an invalid reset or
+  verification link, a failed OAuth callback or an invalid external token only adds to the request counts.
+- **First-time OAuth and external sign-ins are not marked as sign-ups.** They are recorded as `oauth_login` /
+  `external_login`, without the email and without saying that an account was created.
+- **Linking an OAuth provider to an account is recorded as `oauth_login`**, the same as signing in with it.
+  The provider stored is the one Supabase confirmed, or empty.
+- **Requests stopped by the edge rate limiter have an IP but no account**: they are refused before sign-in
+  is checked. After a restart they are not counted for a project until that process has served another
+  request for it.
+- **Suspended accounts:** refused requests are attributed to the account on project-scoped routes, but not
+  counted at all on the root-mounted `/v7/connections…` routes.
+- **Counts can be incomplete.** They are held in memory and written about every 10 seconds, so a crash loses
+  the unwritten ones. At 50,000 distinct combinations between writes, new ones are dropped and logged; the
+  API also counts them in `agora_security_activity_dropped_total`.
+- **Events can be missing.** A failed ledger write is logged and never fails the request.
+- **Filter values can reach other logs.** `?ip=` and `?identifier=` on the read API are part of the URL, so
+  they can appear in OpenTelemetry spans and proxy access logs when those are on.
+- **The purge covers the shared database only.** External per-project databases registered through the DB
+  resolver are not purged.
+
+### Upgrading: audit role grants made by a shared read-only login
+
+Up to version 0.23.0, a settings-read-only login that owned a project (such as the seeded public demo login)
+could grant roles, including `admin`, to other accounts. That is now blocked, but **earlier grants are
+not removed**, and an admin granted that way can read the ledger. If you ever shared such a login, look in
+`project_roles` for rows whose `granted_by_id` is that account, then for grants made by those grantees, and
+revoke what you don't recognise. `granted_by_id` becomes empty when the granting account is deleted, so
+review rows with no grantor too.
 
 ---
 

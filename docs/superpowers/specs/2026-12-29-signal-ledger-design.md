@@ -1,8 +1,20 @@
 # Signal Ledger — Design
 
-> **Status:** APPROVED (2026-12-29) — plan: `docs/superpowers/plans/2026-12-29-signal-ledger.md`; not yet executed. Project 1 of 4 from
+> **Status:** IMPLEMENTED (branch `worktree-signal-ledger`) — plan:
+> `docs/superpowers/plans/2026-12-29-signal-ledger.md`. Project 1 of 4 from
 > [`2026-12-29-abuse-defense-brainstorm.md`](2026-12-29-abuse-defense-brainstorm.md).
-> Nothing here is built.
+> As-built behaviour and known limits: [`docs/SECURITY.md`](../../SECURITY.md#-what-agora-records-about-requests).
+
+## Deviations from this design
+
+- **Path fallback limited to known projects.** A project id read from the URL alone (a 429 before
+  resolution) is counted only if this process has already resolved that project; otherwise made-up ids
+  could fill the bucket map.
+- **Suspended requests keep their account.** The auth layer exposes the verified id of a suspended account
+  as `ledgerProfileId`, used only by the ledger. Root-mounted `/v7/connections…` requests from suspended
+  accounts are still not counted.
+- **The settings-read-only cap now covers role and steward grants/revokes.** Otherwise the demo owner could
+  grant `admin` to a second account and read the ledger through it.
 
 Items are marked **[Decided]** (Jenova's call) or **[Call]** (Claude's choice, open to correction).
 

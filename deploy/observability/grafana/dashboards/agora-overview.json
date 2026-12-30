@@ -82,6 +82,16 @@
       "datasource": { "type": "loki", "uid": "loki" },
       "options": { "showTime": true, "wrapLogMessage": true, "sortOrder": "Descending", "enableLogDetails": true, "dedupStrategy": "none" },
       "targets": [{ "refId": "A", "datasource": { "type": "loki", "uid": "loki" }, "expr": "{service_name=~\"agora.*\"}" }]
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Security ledger — requests dropped from activity counts/sec (API)",
+      "gridPos": { "h": 7, "w": 24, "x": 0, "y": 29 },
+      "datasource": { "type": "prometheus", "uid": "mimir" },
+      "fieldConfig": { "defaults": { "unit": "ops", "custom": { "drawStyle": "line", "fillOpacity": 10 } }, "overrides": [] },
+      "options": { "legend": { "displayMode": "list", "placement": "bottom" }, "tooltip": { "mode": "multi" } },
+      "targets": [{ "refId": "A", "datasource": { "type": "prometheus", "uid": "mimir" }, "expr": "sum(rate(agora_security_activity_dropped_total[$__rate_interval]))", "legendFormat": "dropped" }]
     }
   ]
 }
