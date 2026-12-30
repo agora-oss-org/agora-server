@@ -1,6 +1,6 @@
 {
   "name": "agora-monorepo",
-  "version": "0.24.1",
+  "version": "0.24.2",
   "private": true,
   "type": "module",
   "description": "Agora monorepo — Replyke-compatible backend API, shared contract, and admin frontend.",

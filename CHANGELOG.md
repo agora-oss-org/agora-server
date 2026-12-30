@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.24.2] - 2026-12-30
+
 ### Added
 
 - **`/health` reports the release a service is running.** `@agora/api` and `@agora/secure-chat` add
@@ -2623,7 +2625,8 @@ cloud Supabase — no stubbed endpoints remain.
   (`@agora/*`), a repointed fork of `@replyke/core`.
 - Backlog: rate limiting, refresh-token cleanup sweep, RLS write policies, turnkey deploy guide.
 
-[Unreleased]: https://github.com/jenova-marie/agora/compare/v0.24.1...HEAD
+[Unreleased]: https://github.com/jenova-marie/agora/compare/v0.24.2...HEAD
+[0.24.2]: https://github.com/jenova-marie/agora/compare/v0.24.1...v0.24.2
 [0.24.1]: https://github.com/jenova-marie/agora/compare/v0.24.0...v0.24.1
 [0.24.0]: https://github.com/jenova-marie/agora/compare/v0.23.0...v0.24.0
 [0.23.0]: https://github.com/jenova-marie/agora/compare/v0.22.1...v0.23.0
