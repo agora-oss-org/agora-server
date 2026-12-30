@@ -641,8 +641,19 @@ entrypoint — firewall the now-internal `:4000`/`:4001`/
 
 **Your instance records IP addresses and emails.** Agora always keeps sign-in/account events (IP, user
 agent, attempted email) for `SECURITY_EVENT_RETENTION_DAYS` (default 180) and hourly request counts per
-account and IP for `SECURITY_ACTIVITY_RETENTION_DAYS` (default 90). The bundled `cron` service purges older
+account and IP for `SECURITY_ACTIVITY_RETENTION_DAYS` (default 90). Security
+flags and alert records are kept as long as events. The bundled `cron` service purges older
 rows daily, but only when `CRON_SECRET` is set. Keep `RATE_LIMIT_TRUSTED_HOPS` equal to your proxy count or
 a wrong or empty IP is recorded; with a proxy in front of the bundled Caddy, set `TRUSTED_PROXIES` too
 ([how](../deploy/proxy/README.md#plain-http--behind-an-external-tls-terminator)). Your privacy notice should cover this: see
 [What Agora records about requests](SECURITY.md#-what-agora-records-about-requests).
+
+**Your instance looks for abuse in those records, and tells nobody until you give it an address.** The bundled
+`cron` service runs the detection rules every 2 minutes (with `CRON_SECRET` set); without that service, schedule
+`POST /internal/cron/security-detect` with the header `X-Cron-Secret: <your CRON_SECRET>`, or
+`apps/api/scripts/security-detect.mjs` from a source checkout. An outage is not caught up. Flags
+appear in the admin app's **Security** tab, which also says when detection is not running. To be alerted, set an
+address (your own signed webhook, Slack or ntfy) in **Settings → Security** and send a test alert. Alerts contain IP
+addresses and emails, so with Slack or a public ntfy server they go to a third party.
+`SECURITY_ALERT_ALLOW_PRIVATE_TARGETS` (default `false`) allows private addresses, such as an ntfy server on your
+own network, for every project on the deployment. What the rules catch and miss: [Security detection and alerts](SECURITY.md#-security-detection-and-alerts).

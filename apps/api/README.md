@@ -268,15 +268,16 @@ OTEL_TRACES_ENDPOINT=http://localhost:4318/v1/traces
 OTEL_METRICS_ENDPOINT=http://localhost:4318/v1/metrics
 OTEL_LOGS_ENDPOINT=http://localhost:4318/v1/logs
 # OTEL_SDK_DISABLED=true                        # turn OpenTelemetry off entirely (no collector needed)
-CRON_SECRET=                                   # gates the POST /internal/cron/* triggers (digests, recompute, token purge, security-ledger purge, …)
+CRON_SECRET=                                   # gates the POST /internal/cron/* triggers (digests, recompute, token purge, security-ledger purge, security detection, …)
 
 # Edge rate limiting (optional; off unless a max is set). Behind a proxy — client IP from X-Forwarded-For.
 RATE_LIMIT_WINDOW_SECONDS=60                    # window length
 RATE_LIMIT_MAX=                                # general per-IP cap per window (unset = no general limit)
 RATE_LIMIT_AUTH_MAX=                           # stricter cap for /auth/* (unset = falls back to RATE_LIMIT_MAX)
 RATE_LIMIT_TRUSTED_HOPS=1                       # trusted proxies in front; client IP = this many hops from the RIGHT of XFF
-SECURITY_EVENT_RETENTION_DAYS=180              # signal ledger: days to keep sign-in/account events
+SECURITY_EVENT_RETENTION_DAYS=180              # days to keep sign-in/account events, security flags and alert records
 SECURITY_ACTIVITY_RETENTION_DAYS=90            # signal ledger: days to keep hourly request counts (purge cron applies both)
+SECURITY_ALERT_ALLOW_PRIVATE_TARGETS=false     # true lets security alerts reach private addresses, for every project
 REDIS_URL=                                     # optional shared store for multi-replica limits (see "Redis ACL" below)
 
 # Semantic search — Voyage AI (optional)

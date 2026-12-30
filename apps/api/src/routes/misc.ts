@@ -22,7 +22,12 @@ import { parseBody, oauthAuthorizeSchema, signTestingJwtSchema, webhookConfigSch
 import type { SocialPrivacyTier } from "@agora-server/contract";
 import { invalidateSocialConfig, socialConfigView } from "../lib/social-config.js";
 import { invalidateSocialWeather } from "../lib/social-weather.js";
-import { isProjectAdmin, assertSettingsWritable } from "../lib/project-roles.js";
+import { requireLedgerReader } from "../lib/security-ledger-access.js";
+import {
+  assertAlertTargetAllowed, assertSecurityConfigConsistent, getSecurityConfig, invalidateSecurityConfig,
+  mergeSecurityConfig, parseSecurityConfigPatch, resolveSecurityConfig, saveSecurityConfig, securityConfigView,
+} from "../lib/security-config.js";
+import { isProjectAdmin, requireProjectOwner, assertSettingsWritable } from "../lib/project-roles.js";
 
 type ProfileRow = typeof profiles.$inferSelect;
 
@@ -272,6 +277,32 @@ export const miscRoutes = new Hono<{ Variables: Variables }>()
     invalidateSocialConfig(c.var.projectId);
     invalidateSocialWeather(c.var.projectId); // half-life/enablement changes shouldn't wait out the 1h weather TTL
     return c.json(socialConfigView(next, resolveSocialConfig(next)));
+  })
+  // ── security detection (rules over the signal ledger + alert target) ─
+  // The config says what the ledger is watched for and where ledger-derived alerts go, so reading it
+  // takes the ledger gate and changing it takes a project owner. The alert URL, secret and token are
+  // write-only.
+  .get("/settings/security", requireAuth, async (c) => {
+    requireLedgerReader(c);
+    return c.json(securityConfigView(await getSecurityConfig(c.var.projectId)));
+  })
+  .patch("/settings/security", requireAuth, async (c) => {
+    requireLedgerReader(c);
+    requireProjectOwner(c);
+    assertSettingsWritable(c);
+    const body = parseSecurityConfigPatch(await c.req.json().catch(() => null));
+    const [row] = await getDb()
+      .select({ securityConfig: projects.securityConfig })
+      .from(projects)
+      .where(eq(projects.id, c.var.projectId))
+      .limit(1);
+    const next = mergeSecurityConfig(row?.securityConfig, body);
+    const effective = resolveSecurityConfig(next);
+    assertSecurityConfigConsistent(effective);
+    if (body.alert?.url) await assertAlertTargetAllowed(body.alert.url);
+    await saveSecurityConfig(c.var.projectId, next);
+    invalidateSecurityConfig(c.var.projectId);
+    return c.json(securityConfigView(effective));
   })
   // ── lean project info ───────────────────────────────────────────────────────
   .get("/projects/lean", async (c) => {

@@ -6,6 +6,6 @@
 import "dotenv/config";
 import { purgeSecurityLedger } from "@agora/core/lib/security-ledger-purge";
 
-const { events, activity } = await purgeSecurityLedger();
-console.log(`✓ purged ${events} security event(s) and ${activity} activity bucket(s)`);
+const { events, activity, flags, deliveries } = await purgeSecurityLedger();
+console.log(`✓ purged ${events} security event(s), ${activity} activity bucket(s), ${flags} flag(s) and ${deliveries} alert record(s)`);
 process.exit(0);

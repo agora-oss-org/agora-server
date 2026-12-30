@@ -51,6 +51,8 @@ describe("buildSecurityEventRow", () => {
     expect(build({ detail: { reason: "invalid-credentials", password: "x" } }).detail)
       .toEqual({ reason: "invalid-credentials" });
     expect(build({ type: "logout", detail: { reason: "x", token: "y" } }).detail).toEqual({});
+    expect(build({ type: "token_reuse_detected", detail: { reason: "rotated", token: "y" } }).detail)
+      .toEqual({ reason: "rotated" });
   });
 
   it("cleans and caps detail strings, keeping other scalars", () => {

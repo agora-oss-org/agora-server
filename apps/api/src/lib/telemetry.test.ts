@@ -11,6 +11,8 @@ import {
   socketActiveConnections,
   socketEventsTotal,
   securityActivityDroppedTotal,
+  securityFlagsRaisedTotal,
+  securityRuleFailuresTotal,
   withSpan,
 } from "./telemetry.js";
 
@@ -25,6 +27,8 @@ describe("telemetry metric names", () => {
       socketActiveConnections: "agora_socket_active_connections",
       socketEventsTotal: "agora_socket_events_total",
       securityActivityDroppedTotal: "agora_security_activity_dropped_total",
+      securityFlagsRaisedTotal: "agora_security_flags_raised_total",
+      securityRuleFailuresTotal: "agora_security_rule_failures_total",
     });
     for (const name of Object.values(METRIC_NAMES)) expect(name).toMatch(/^agora_[a-z_]+$/);
   });
@@ -41,6 +45,8 @@ describe("instruments are no-op-safe without a registered SDK", () => {
       socketActiveConnections.add(-1);
       socketEventsTotal.add(1, { event: "join:conversation" });
       securityActivityDroppedTotal.add(1);
+      securityFlagsRaisedTotal.add(1, { rule: "signup_flood_ip", severity: "medium" });
+      securityRuleFailuresTotal.add(1, { rule: "signup_flood_ip" });
     }).not.toThrow();
   });
 

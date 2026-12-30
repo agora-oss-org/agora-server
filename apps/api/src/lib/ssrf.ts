@@ -1,15 +1,17 @@
-// SSRF guard for the link-preview fetcher (routes/misc.ts `/utils/get-metadata`). The endpoint takes a
-// user-supplied URL and fetches it server-side, so it must NEVER reach an internal/private address — on
+// SSRF guard for requests to user-supplied URLs: the link-preview fetcher (routes/misc.ts
+// `/utils/get-metadata`, safeFetchText) and the security alerts (lib/security-alerts.ts, safePost). The
+// server makes the request itself, so it must NEVER reach an internal/private address — on
 // the initial URL OR any redirect hop. Two layers, dependency-free (Node ≥20 global fetch + node:net/dns):
 //   1. assertPublicUrl    — scheme allowlist + literal/encoded private-IP rejection (sync, no network)
 //   2. resolveAndAssertPublic — resolve the host and reject if ANY address is private (defeats DNS
 //                               tricks + decimal/octal/hex IP encodings the OS resolver normalizes)
-// safeFetchText follows redirects MANUALLY, re-validating every hop. Residual: a narrow DNS-rebinding
+// safeFetchText follows redirects MANUALLY, re-validating every hop; safePost follows none. Residual in both: a narrow DNS-rebinding
 // TOCTOU between our lookup and fetch's own resolution (see SECURITY.md) — closing it needs connection
 // pinning (a custom dispatcher), a later hardening.
 import { isIP } from "node:net";
 import { lookup as dnsLookup } from "node:dns/promises";
 import { ApiError, Errors } from "../http/errors.js";
+import { untraced } from "./untraced.js";
 
 const blocked = () => Errors.badRequest("utils/blocked-url", "URL not allowed", "url");
 
@@ -65,17 +67,23 @@ function isPrivateIpv6(ip: string): boolean {
   const b = ipv6ToBytes(ip);
   if (!b) return true; // unparseable → treat as unsafe
   const allZeroTo = (end: number) => b.slice(0, end).every((x) => x === 0);
+  const v4At = (i: number) => b.slice(i, i + 4).join(".");
   if (allZeroTo(16)) return true;                                   // :: unspecified
   if (allZeroTo(15) && b[15] === 1) return true;                    // ::1 loopback
   if (b[0] === 0xfe && (b[1]! & 0xc0) === 0x80) return true;        // fe80::/10 link-local
   if ((b[0]! & 0xfe) === 0xfc) return true;                         // fc00::/7 ULA
   if (b[0] === 0xff) return true;                                   // ff00::/8 multicast
   if (allZeroTo(10) && b[10] === 0xff && b[11] === 0xff)            // ::ffff:0:0/96 IPv4-mapped
-    return isPrivateIpv4(`${b[12]}.${b[13]}.${b[14]}.${b[15]}`);
+    return isPrivateIpv4(v4At(12));
+  // Forms that a translator or tunnel can deliver to the IPv4 address inside them.
+  if (allZeroTo(12)) return isPrivateIpv4(v4At(12));                // ::/96 IPv4-compatible
+  if (b[0] === 0x00 && b[1] === 0x64 && b[2] === 0xff && b[3] === 0x9b && b.slice(4, 12).every((x) => x === 0))
+    return isPrivateIpv4(v4At(12));                                 // 64:ff9b::/96 NAT64
+  if (b[0] === 0x20 && b[1] === 0x02) return isPrivateIpv4(v4At(2)); // 2002::/16 6to4
   return false;
 }
 
-/** True when an IP literal is internal/private/reserved (IPv4, IPv6, or IPv4-mapped IPv6). */
+/** True when an IP literal is internal/private/reserved (IPv4, IPv6, or IPv6 that embeds such an IPv4). */
 export function isPrivateIp(ip: string): boolean {
   const v = isIP(ip);
   if (v === 4) return isPrivateIpv4(ip);
@@ -178,4 +186,65 @@ export async function safeFetchText(
     return { url: u.toString(), html };
   }
   throw Errors.badRequest("utils/fetch-failed", "Too many redirects", "url");
+}
+
+// ─── safe POST, no redirects ────────────────────────────────────────────────
+/** Why a safePost got no answer. The message is fixed and there is no `cause`: the network's own text can
+ *  name internal hosts and ports, and a caller may log or store what it catches. */
+export class SafePostError extends Error {
+  constructor(public readonly kind: "refused" | "timeout" | "network") {
+    super(`outbound POST failed: ${kind}`);
+  }
+}
+
+/** Settles with `work`, or rejects with a "timeout" SafePostError once `signal` aborts. */
+export async function untilAborted<T>(signal: AbortSignal, work: Promise<T>): Promise<T> {
+  let onAbort!: () => void;
+  const aborted = new Promise<never>((_resolve, reject) => {
+    onAbort = () => reject(new SafePostError("timeout"));
+    if (signal.aborted) onAbort();
+    else signal.addEventListener("abort", onAbort, { once: true });
+  });
+  try {
+    return await Promise.race([work, aborted]);
+  } finally {
+    signal.removeEventListener("abort", onAbort);
+  }
+}
+
+/** POST to a user-supplied URL and return only the status. http(s) only; a private address is refused
+ *  unless `allowPrivate`, on the literal host and on every address it resolves to. A 3xx is returned as it
+ *  is, never followed. The response body is discarded unread. The
+ *  request is not traced, because a webhook URL is often itself the credential. The timeout covers the lookup too. The
+ *  DNS-rebinding window described at the top of this file remains: fetch resolves the name again.
+ *  Throws only SafePostError. */
+export async function safePost(
+  url: string,
+  init: { headers: Record<string, string>; body: string },
+  opts: { allowPrivate: boolean; timeoutMs?: number },
+  deps: SafeFetchDeps = {},
+): Promise<{ status: number }> {
+  const signal = AbortSignal.timeout(opts.timeoutMs ?? 5000);
+  let target: URL;
+  try {
+    target = opts.allowPrivate ? new URL(url) : assertPublicUrl(url);
+  } catch {
+    throw new SafePostError("refused");
+  }
+  if (target.protocol !== "http:" && target.protocol !== "https:") throw new SafePostError("refused");
+
+  try {
+    if (!opts.allowPrivate) {
+      await untilAborted(signal, resolveAndAssertPublic(target.hostname.replace(/^\[|\]$/g, ""), deps.lookupImpl));
+    }
+    const res = await untraced(() => (deps.fetchImpl ?? fetch)(target, {
+      method: "POST", headers: init.headers, body: init.body, redirect: "manual", signal,
+    }));
+    void res.body?.cancel().catch(() => {});
+    return { status: res.status };
+  } catch (err) {
+    if (err instanceof SafePostError) throw err;
+    if (err instanceof ApiError && err.code === "utils/blocked-url") throw new SafePostError("refused");
+    throw new SafePostError(signal.aborted ? "timeout" : "network");
+  }
 }

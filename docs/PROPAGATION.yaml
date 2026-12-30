@@ -145,6 +145,12 @@ exceptions:
   - subject: SECURITY_ACTIVITY_RETENTION_DAYS
     target: docker-compose.dev.yml
     reason: dev api runs on the host (apps/api/.env); dev compose has no api service env
+  - subject: SECURITY_ALERT_ALLOW_PRIVATE_TARGETS
+    target: docker-compose.yml
+    reason: passed via env_file; no compose default needed
+  - subject: SECURITY_ALERT_ALLOW_PRIVATE_TARGETS
+    target: docker-compose.dev.yml
+    reason: dev api runs on the host (apps/api/.env); dev compose has no api service env
   # admin-security.ts is mounted inside routes/admin.ts, so the checker (which reads only the mount table in
   # routes/index.ts) derives a path from the filename. The real routes are /admin/security/*, in MANIFEST.
   - subject: GET /admin-security/events
@@ -153,3 +159,21 @@ exceptions:
   - subject: GET /admin-security/activity
     target: docs/MANIFEST.md
     reason: nested mount; documented under its real path, /admin/security/activity
+  - subject: GET /admin-security/flags
+    target: docs/MANIFEST.md
+    reason: nested mount; documented under its real path, /admin/security/flags
+  - subject: GET /admin-security/flags/:id
+    target: docs/MANIFEST.md
+    reason: nested mount; documented under its real path, /admin/security/flags/:id
+  - subject: POST /admin-security/flags/:id/dismiss
+    target: docs/MANIFEST.md
+    reason: nested mount; documented under its real path, /admin/security/flags/:id/dismiss
+  - subject: PATCH /admin-security/flags/:id
+    target: docs/MANIFEST.md
+    reason: nested mount; documented under its real path, /admin/security/flags/:id
+  - subject: GET /admin-security/status
+    target: docs/MANIFEST.md
+    reason: nested mount; documented under its real path, /admin/security/status
+  - subject: POST /admin-security/alerts/test
+    target: docs/MANIFEST.md
+    reason: nested mount; documented under its real path, /admin/security/alerts/test

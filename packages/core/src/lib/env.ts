@@ -71,6 +71,13 @@ const schema = z.object({
   // kept, in days. Empty=unset→default. There is no off switch for recording itself.
   SECURITY_EVENT_RETENTION_DAYS: z.preprocess((v) => (v === "" ? undefined : v), z.coerce.number().int().positive().default(180)),
   SECURITY_ACTIVITY_RETENTION_DAYS: z.preprocess((v) => (v === "" ? undefined : v), z.coerce.number().int().positive().default(90)),
+  // Lets security alert webhooks reach private/internal addresses (e.g. a ntfy server on the deployer's
+  // own network). Deployment-wide on purpose: a project owner must not be able to aim the server at it.
+  // Exactly "true" or "false"; empty/unset → false; anything else fails the boot.
+  SECURITY_ALERT_ALLOW_PRIVATE_TARGETS: z.preprocess(
+    (v) => (v === "" ? undefined : v),
+    z.enum(["true", "false"]).default("false").transform((v) => v === "true"),
+  ),
   // Cap on concurrently-open per-DSN connection pools in the @agora/core/db registry
   // (getDbForDsn). Purely generic pool tuning; irrelevant to a single-DATABASE_URL deployment
   // (which never opens more than a handful). Past the cap the least-recently-used IDLE pool is

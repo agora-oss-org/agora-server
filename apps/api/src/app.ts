@@ -19,6 +19,7 @@ import { purgeExpiredRefreshTokens } from "./lib/token-cleanup.js";
 import { rollupCommunityStats } from "./lib/community-stats.js";
 import { rollupConstellation } from "./lib/social-constellation.js";
 import { rollupAnalytics } from "./lib/social-analytics.js";
+import { runSecurityDetection } from "./lib/security-detector.js";
 import { applyClientModeration } from "./lib/client-moderation.js";
 import { relocateHiddenFiles } from "./lib/chat-files.js";
 import { drainPendingEmbeddings } from "./lib/pending-embeddings.js";
@@ -125,6 +126,13 @@ export function createApp() {
     const blocked = cronGuard(c); if (blocked) return blocked;
     const result = await purgeSecurityLedger();
     logger.info({ result }, "cron: security ledger purged");
+    return c.json(result);
+  });
+  // Run the security detection rules and update each project's flags (scripts/security-detect.mjs).
+  app.post("/internal/cron/security-detect", async (c) => {
+    const blocked = cronGuard(c); if (blocked) return blocked;
+    const result = await runSecurityDetection();
+    logger.info("cron: security detection finished");
     return c.json(result);
   });
   // Roll up the hourly community-activity stats for the operator dashboard, self-healing a trailing

@@ -547,6 +547,13 @@
 			"when": 1798605785000,
 			"tag": "0077_deleted_chat_files_missing",
 			"breakpoints": true
+		},
+		{
+			"idx": 78,
+			"version": "7",
+			"when": 1798605786000,
+			"tag": "0078_security_detection",
+			"breakpoints": true
 		}
 	]
 }

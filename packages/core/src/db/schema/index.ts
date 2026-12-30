@@ -12,4 +12,5 @@ export * from "./steward.js";
 export * from "./secure-chat.js";
 export * from "./notifications-prefs.js";
 export * from "./security.js";
+export * from "./security-detection.js";
 // re-export inferred row types are available via table.$inferSelect at call sites

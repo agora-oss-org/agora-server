@@ -11,6 +11,7 @@ import {
 // matching hand-edit in this file).
 export type { ResolvedSocialConfig, SocialPrivacyTier, SocialConfigPatch, SocialConstellation } from "@agora-server/contract";
 import type { ResolvedSocialConfig, SocialConfigPatch, SocialConstellation } from "@agora-server/contract";
+import type { SecurityAlertTestResult, SecurityConfigPatch, SecurityConfigView } from "@agora-server/contract";
 import { api } from "./api";
 
 // KNOWN_ALGORITHMS lives in the API's lib/ranking.ts (not the shared contract), so it's mirrored here.
@@ -196,4 +197,21 @@ export interface ConstellationRecomputeResult {
 /** POST /admin/social/constellation/recompute — force-rematerialize the Constellation snapshot (project-admin). */
 export function recomputeConstellation(): Promise<ConstellationRecomputeResult> {
   return api<ConstellationRecomputeResult>("/admin/social/constellation/recompute", { method: "POST" });
+}
+
+// ── Security detection (GET/PATCH /settings/security, POST /admin/security/alerts/test) ──────────
+// The rules that raise security flags, and the alert webhook. GET needs a project admin who is not
+// settings-read-only; PATCH and the test alert need a project owner. The alert URL, secret and token
+// are write-only.
+export function getSecurityConfig(signal?: AbortSignal): Promise<SecurityConfigView> {
+  return api<SecurityConfigView>("/settings/security", { signal });
+}
+
+export function updateSecurityConfig(patch: SecurityConfigPatch): Promise<SecurityConfigView> {
+  return api<SecurityConfigView>("/settings/security", { method: "PATCH", body: patch });
+}
+
+// Sends a marked sample to the SAVED alert target.
+export function testSecurityAlert(): Promise<SecurityAlertTestResult> {
+  return api<SecurityAlertTestResult>("/admin/security/alerts/test", { method: "POST" });
 }

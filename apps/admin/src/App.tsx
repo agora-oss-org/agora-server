@@ -7,6 +7,7 @@ import { CommunityPage } from "./routes/CommunityPage";
 import { SocialAnalyticsPage } from "./routes/SocialAnalyticsPage";
 import { ModerationPage } from "./routes/ModerationPage";
 import { StewardPage } from "./routes/StewardPage";
+import { SecurityPage } from "./routes/SecurityPage";
 import { SettingsPage } from "./routes/SettingsPage";
 import { HelpPage } from "./routes/HelpPage";
 import { SpacesPage } from "./routes/SpacesPage";
@@ -25,6 +26,7 @@ export function App() {
           <Route path="/social" element={<SocialAnalyticsPage />} />
           <Route path="/moderation" element={<ModerationPage />} />
           <Route path="/steward" element={<StewardPage />} />
+          <Route path="/security" element={<SecurityPage />} />
           <Route path="/settings" element={<SettingsPage />} />
           <Route path="/help" element={<HelpPage />} />
         </Route>

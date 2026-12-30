@@ -32,9 +32,13 @@
 # their old, public address. The API does it right after the delete; this finishes what failed or a restart cut short.
 */5 * * * * sh -c 'curl -fsS -m 280 -X POST -H "X-Cron-Secret: $CRON_SECRET" "$AGORA_URL/internal/cron/relocate-chat-files"'
 
-# Daily (03:30 UTC): delete signal-ledger rows past retention (SECURITY_EVENT_RETENTION_DAYS /
+# Daily (03:30 UTC): delete signal-ledger rows, security flags and alert records past retention (SECURITY_EVENT_RETENTION_DAYS /
 # SECURITY_ACTIVITY_RETENTION_DAYS, read by the API). Without this job recorded IPs and emails never expire.
 30 3 * * * sh -c 'curl -fsS -m 300 -X POST -H "X-Cron-Secret: $CRON_SECRET" "$AGORA_URL/internal/cron/purge-security-ledger"'
+
+# Every 2 minutes: run the security detection rules over the signal ledger and update each project's flags.
+# A project whose previous run is still going is skipped.
+*/2 * * * * sh -c 'curl -fsS -m 110 -X POST -H "X-Cron-Secret: $CRON_SECRET" "$AGORA_URL/internal/cron/security-detect"'
 
 # Weekly (Sunday 04:00 UTC): re-materialize the Constellation snapshot. The endpoint's ~6-week per-project
 # epoch gate makes most runs a cheap no-op (and self-heals a missed week); the long timeout covers GDS

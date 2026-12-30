@@ -40,6 +40,8 @@ export function initAnalytics(doc: Document | null | undefined = typeof document
   // data-host-url carries the full mount (including any /umami path prefix) so the tracker POSTs to
   // `${UMAMI_URL}/api/send` — the script's src origin alone would drop the prefix.
   el.setAttribute("data-host-url", UMAMI_URL);
+  // Pageviews carry the path only: the Security tab's ledger filters put addresses and emails in the query.
+  el.setAttribute("data-exclude-search", "true");
   doc.head.appendChild(el);
   loaded = true;
   return true;

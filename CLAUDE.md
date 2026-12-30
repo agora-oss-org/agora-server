@@ -327,6 +327,8 @@ rate limiting, off unless set), `OPERATOR_USER_IDS`/`OPERATOR_EMAILS` (deploymen
 role/steward grants — `403 settings/read-only` — from signal-ledger reads and from reported messages' files; powers the shared demo login),
 `SECURITY_EVENT_RETENTION_DAYS` (180) / `SECURITY_ACTIVITY_RETENTION_DAYS` (90) (signal-ledger retention,
 applied by the purge cron; recording itself has no off switch),
+`SECURITY_ALERT_ALLOW_PRIVATE_TARGETS` (default `false`; exactly `true`/`false`, anything else fails the boot — lets security
+alerts reach private addresses, deployment-wide, never a per-project setting),
 `NEO4J_URI`/`NEO4J_AUTH` (social graph — both scorer writes and API reads; unset →
 scorer skips edge writes, `/social/*` endpoints return 503),
 `CONTENT_DELETE_MODE` (`hard` default — content deletes truly `DELETE` the row + cascade dependents +
@@ -362,7 +364,7 @@ marks accounts that get the full operator/admin view but are server-blocked
 `DELETE /roles/:userId/:role`, `POST /steward/stewards`, `DELETE /steward/stewards/:userId`) —
 `403 settings/read-only`. The cap follows the account's email, so any new route that grants privilege to
 another account must apply it too. Signal-ledger reads are refused separately (`requireLedgerReader`,
-`403 security/ledger-denied`), and so are a reported chat message's files (`mayOpenFiles` in `lib/reports.ts`, a uniform
+`403 security/ledger-denied`; the same gate covers detection flags and both verbs of `/settings/security`), and so are a reported chat message's files (`mayOpenFiles` in `lib/reports.ts`, a uniform
 `404`; the words stay readable). Non-destructive actions (`POST /webhooks/test`, constellation recompute) and
 ordinary member writes stay available. Resolved by `lib/settings-readonly.ts`, stamped as the
 `settingsReadonly` JWT claim, read back as `c.var.auth.settingsReadonly`. Powers the shared public demo
@@ -404,7 +406,9 @@ separation / protection).
 per project per hour: flow counts + cumulative totals + leaderboard/top-post snapshots; re-derives a
 trailing 25h window each run so a missed run self-heals — `lib/community-stats.ts`; read back by the
 operator-only `GET /admin/community/overview` powering the admin **Community** dashboard),
-`/internal/cron/purge-security-ledger` (signal-ledger retention; daily in `apps/api/crontab`),
+`/internal/cron/purge-security-ledger` (retention of the signal ledger, security flags and alert deliveries; daily in `apps/api/crontab`),
+`/internal/cron/security-detect` (every 2 minutes: runs the detection rules per project under a lease and
+updates `security_flags`, then sends the project's alerts — `lib/security-detector.ts`; its script needs `tsx`, so a source checkout),
 `/internal/cron/relocate-chat-files` (every 5 minutes: moves the stored files of deleted/removed chat messages, and of
 deleted chats and spaces, that are still at their old public address — `lib/chat-files.ts`).
 Each also runs standalone via `scripts/*.mjs`. **Moderation write-back** (`app.ts`,
@@ -612,10 +616,19 @@ and `CHANGELOG.md` for what each migration did. Only the non-obvious conventions
   `security_activity_hourly` (per-account/IP request counts from BOTH api and secure-chat), migration
   `0067`. Code in `@agora/core` (`lib/security-events.ts`, `lib/security-activity.ts`,
   `middleware/security-activity.ts`, `lib/security-ledger-purge.ts`). Read via
-  `GET /admin/security/events` + `/admin/security/activity` (`routes/admin-security.ts`). A new auth path
+  `GET /admin/security/events` + `/admin/security/activity` (`routes/admin-security.ts`, which also serves the
+  detection flags and `/admin/security/status` behind the same gate). A new auth path
   must call `recordSecurityEvent`; any ledger-derived read must go through `requireLedgerReader`, never
   into a member-facing response. `c.var.ledgerProfileId` is ledger-only, never authentication. What is
-  stored + known limits: `docs/SECURITY.md`. Recording only — detection/actions are unbuilt (ROADMAP).
+  stored + known limits: `docs/SECURITY.md`. The ledger only records; detection reads it (next bullet).
+- ✅ **Security detection**: ten rules over the ledger → `security_flags` → webhook alerts (signed JSON | Slack | ntfy) + admin
+  **Security** tab and **Settings → Security**, migration `0078`. Code: `lib/security-detector.ts` (cron, per-project lease),
+  `lib/security-rules/`, `lib/security-alerts.ts`, `lib/security-config.ts` (`projects.security_config`),
+  `routes/admin-security.ts`. It informs only: **actions are unbuilt** (ROADMAP), and a flag is evidence, never a verdict other code may act on.
+  A new rule = registry entry + `EVIDENCE_KEYS` allowlist + contract literal (`SECURITY_RULES`) + `RULE_TITLES` + thresholds/defaults
+  and the admin settings field; no migration. Flag-derived reads go through `requireLedgerReader`; the alert webhook is the only
+  other exit for ledger data. Alert sends go through `safePost` (`lib/ssrf.ts`), never raw `fetch`. Settings saves and the
+  test alert are owner-only and refused to settings-read-only logins. Limits: `docs/SECURITY.md` → *Security detection and alerts*.
 - **Known server gaps (minor):** `@mention` resolution is unimplemented — mention tokens are stored
   in jsonb and fan-out notifications fire, but no link-resolution or validation endpoint exists.
   RLS write policies are not set (server is the trust boundary; accepted per `SECURITY.md`).

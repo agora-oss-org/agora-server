@@ -197,9 +197,57 @@ describe("security ledger read API", () => {
     });
   });
 
+  describe("ipRange", () => {
+    let rangeProject: string;
+    let token: string;
+    const get = (path: string, query: string) => api("GET", `${base(rangeProject)}/admin/security/${path}?${query}`, { token });
+    const ips = (res: { body: any }) => res.body.data.map((r: any) => r.ip).sort();
+    const INSIDE = ["2001:db8:1:2::1", "2001:db8:1:2:ffff:ffff:ffff:ffff"];
+    const OUTSIDE = ["2001:db8:1:3::1", "198.51.100.5"];
+
+    beforeAll(async () => {
+      rangeProject = await createProject();
+      const { id } = await createUser(rangeProject);
+      token = await signToken(id, "visitor", false, false, false, true, rangeProject);
+      const all = [...INSIDE, ...OUTSIDE, null];
+      await getDb().insert(securityEvents).values(all.map((ip) => ({
+        projectId: rangeProject, service: "api" as const, occurredAt: T1, eventType: "login" as const,
+        outcome: "failure" as const, ip,
+      })));
+      await getDb().insert(securityActivityHourly).values(all.map((ip) => ({
+        projectId: rangeProject, hour: T1, ip, routeClass: "auth", isWrite: true, requests: 1,
+      })));
+    });
+    afterAll(async () => {
+      if (rangeProject) await deleteProject(rangeProject);
+    });
+
+    it.each(["events", "activity"])("%s returns only rows inside an IPv6 /64", async (path) => {
+      const res = await get(path, "ipRange=2001:db8:1:2::/64");
+      expect(res.status).toBe(200);
+      expect(ips(res)).toEqual(INSIDE);
+      expect(res.body.pagination.totalItems).toBe(2);
+    });
+
+    it.each(["events", "activity"])("%s accepts an IPv4 range and combines it with other filters", async (path) => {
+      expect(ips(await get(path, "ipRange=198.51.100.0/24"))).toEqual(["198.51.100.5"]);
+      expect(ips(await get(path, "ipRange=198.51.100.5/32&ip=198.51.100.5"))).toEqual(["198.51.100.5"]);
+      expect(ips(await get(path, "ipRange=2001:db8:1:2::/64&ip=2001:db8:1:3::1"))).toEqual([]);
+    });
+
+    it("never reaches another project's rows", async () => {
+      expect((await events("?ipRange=0.0.0.0/0")).body.pagination.totalItems).toBe(3);
+      expect(JSON.stringify((await events("?ipRange=192.0.2.0/24")).body.data)).toBe("[]");
+    });
+  });
+
   describe("invalid filters → 400, never 500", () => {
     const shared = [
       "ip=not-an-ip", "ip=fe80::1%25eth0", "profileId=x", "since=yesterday", "until=tomorrow", "since=0000-01-01T00:00:00Z",
+      "ipRange=nonsense", "ipRange=198.51.100.0", "ipRange=198.51.100.77/24", "ipRange=198.51.100.0/33",
+      "ipRange=2001:db8::1/64", "ipRange=2001:db8::/129", "ipRange=fe80::%25eth0/64",
+      // A misspelt name must not return an unfiltered listing.
+      "profileid=x", "iprange=10.0.0.0/8",
     ];
     it.each([...shared, "type=nonsense", "outcome=maybe", "identifier=a%00b"])("events ?%s", async (query) => {
       const res = await events(`?${query}`);
@@ -210,6 +258,10 @@ describe("security ledger read API", () => {
       const res = await activity(`?${query}`);
       expect(res.status).toBe(400);
       expect(res.body).toMatchObject({ code: "security/invalid-filter", field: query.split("=")[0] });
+    });
+    it("still accepts page and limit", async () => {
+      expect((await events("?page=1&limit=2")).status).toBe(200);
+      expect((await activity("?page=1&limit=2")).status).toBe(200);
     });
     it("accepts unusual but valid addresses and timestamps", async () => {
       for (const ip of ["::", "::1.2.3.4", "64:ff9b::1.2.3.4", "1:2:3:4:5:6:7::", "::2:3:4:5:6:7:8"]) {

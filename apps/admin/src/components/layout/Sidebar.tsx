@@ -4,9 +4,11 @@ import { useAuth } from "../../auth/AuthContext";
 import { Badge } from "../ui/Badge";
 import { cn } from "../../lib/cn";
 import { NAV_ITEMS } from "./nav";
+import { canSeeSecurity } from "../../lib/security";
 
 export function Sidebar() {
-  const { isOperator, isSteward, isProjectAdmin, isProjectOwner } = useAuth();
+  const auth = useAuth();
+  const { isOperator, isSteward, isProjectAdmin, isProjectOwner } = auth;
 
   // First match wins; operator is checked before owner because the folded predicates make
   // isProjectOwner/isProjectAdmin true for operators too.
@@ -33,7 +35,8 @@ export function Sidebar() {
           (item.operatorOnly ? isOperator : true) &&
           (item.projectAdminOnly ? isProjectAdmin : true) &&
           (item.projectOwnerOnly ? isProjectOwner : true) &&
-          (item.stewardOnly ? isSteward || isProjectAdmin : true),
+          (item.stewardOnly ? isSteward || isProjectAdmin : true) &&
+          (item.securityOnly ? canSeeSecurity(auth, auth.user) : true),
         ).map(({ to, label, icon: Icon, end }) => (
           <NavLink
             key={to}

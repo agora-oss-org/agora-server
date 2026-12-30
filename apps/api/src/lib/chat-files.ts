@@ -17,9 +17,9 @@
 // The one way to such a file is openMessageFile(), which gives its bytes and never its address: for whoever handles a
 // report on the message (lib/reports.ts).
 //
-// Never log a key or an address here, at any level, nor a raw error, which can carry one.
+// Never log a key or an address here, at any level, nor a raw error, which can carry one. Storage requests run
+// untraced(): a span would carry the object's address.
 import { randomBytes } from "node:crypto";
-import { context, createContextKey } from "@opentelemetry/api";
 import { and, asc, eq, isNotNull, isNull, sql, type SQL } from "drizzle-orm";
 import { union } from "drizzle-orm/pg-core";
 import { getDb } from "../db/index.js";
@@ -28,6 +28,7 @@ import { logger } from "./logger.js";
 import { hiddenMessageReasons } from "./moderation-visibility.js";
 import { MOVED_KEY, variantKeys, type FileRowLike } from "./storage-cleanup.js";
 import { getStorage, type StorageProvider, type StoredObject } from "./storage/index.js";
+import { untraced } from "./untraced.js";
 
 /** What to look through: one message, one conversation, or everything. */
 export type HiddenFilesScope = { projectId: string; messageId: string } | { projectId: string; conversationId: string } | null;
@@ -62,10 +63,6 @@ export function relocatedImage(image: unknown, moves: Record<string, string>, pu
     })),
   };
 }
-
-// The key OpenTelemetry's own suppressTracing() sets. A span of a storage request would carry the object's address.
-const SUPPRESS_TRACING = createContextKey("OpenTelemetry SDK Context Key SUPPRESS_TRACING");
-const untraced = <T>(run: () => Promise<T>): Promise<T> => context.with(context.active().setValue(SUPPRESS_TRACING, true), run);
 
 /** The key to move for a recorded one: what the store made of it at upload. Null when that is not this file's own object.
  *  The name in an old key could be the client's, and one with "/../" in it leads to another file. */

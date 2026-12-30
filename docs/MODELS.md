@@ -36,7 +36,9 @@ lastActive, createdAt, updatedAt, spaceReputation?`
 - `spaceReputation?` (number): space-scoped reputation, present only when the request supplies
   `spaceReputationId` (v7.8.2 #6); absent for spaces the caller can't read.
 - **User** (public) = UserFull minus `email, secureMetadata, isVerified, isActive, lastActive, updatedAt`
-- **AuthUser** = UserFull minus `secureMetadata`, plus `suspensions[]{reason?, startDate, endDate?}`, `authMethods[]`
+- **AuthUser** = UserFull minus `secureMetadata`, plus `suspensions[]{reason?, startDate, endDate?}`, `authMethods[]`, and the Agora flags `isOperator`,
+  `isProjectOwner`, `isProjectAdmin`, `isSteward`, `settingsReadonly` (refused settings saves, role grants
+  and the signal ledger)
 - `GET /users/suggestions?query=` — username/name substring search, bare `User[]`.
 - **Session response** (sign-in, and sign-up with auto-confirm) = `{ user: AuthUser, accessToken, refreshToken }`
 - **Sign-up with email confirmation enabled** returns `{ status: "confirmation_required", email }` (`200`,
@@ -210,3 +212,17 @@ identifier?(attempted email, lower-cased), service(api|secure-chat; only api tod
 SecurityActivity: `hour(start of the hour, UTC), profileId?, ip?, routeClass, isWrite, requests,
 denied(401+403), notFound(404), rateLimited(429), errors(5xx)`. One row per hour + account + IP + route
 class + read/write.
+
+## SecurityFlag / SecurityDetectorStatus (Agora extension; project-admin only)
+SecurityFlag: `id, source(ledger), rule, ruleTitle, severity(low|medium|high), status(open|dismissed|expired),
+subjectType(ip|ip_range|profile|email|email_domain), subjectValue, count(at the last match), peakCount,
+evidence(jsonb, fixed keys per rule), firstSeenAt, lastSeenAt, alerted(bool), alertSeverity?(when last alerted),
+dismissedById?, dismissedAt?, suppressUntil?, note?, createdAt, updatedAt`. Absent values are `null`.
+SecurityDetectorStatus: `lastStartedAt?, lastFinishedAt?, lastError?, rulesRun, rulesFailed, rowsCapped(rules that hit
+the subject limit), running(bool), rules[{rule, title, state(on|off|unavailable),
+reason?(disabled|ledger-too-young|retention-too-short)}], alerts{configured(bool), lastDelivery?{rule,
+status(pending|sent|failed), attempts, lastError?, createdAt, sentAt?}}, ledger{recentRowsWithoutIp,
+recentRowsWithPrivateIp}`. Only `reason` is left out when it doesn't apply; the others are `null`.
+Settings (`GET` / `PATCH /settings/security`): `rules{<rule>: {enabled, severity, …the rule's numbers}},
+publicMailDomains[](the project's additions), countExternalSignups(bool), alertCooldownMinutes,
+alert{format(generic|slack|ntfy), configured(bool), host?, secretSet(bool), tokenSet(bool)}`.

@@ -48,7 +48,7 @@ export const DETAIL_KEYS: Record<SecurityEventType, readonly string[]> = {
   oauth_login: ["provider", "newAccount", "flow"],
   external_login: ["newAccount"],
   token_refresh: [],
-  token_reuse_detected: [],
+  token_reuse_detected: ["reason"],
   password_change: [],
   password_reset_request: [],
   password_reset_complete: [],
