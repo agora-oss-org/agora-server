@@ -115,14 +115,21 @@ export async function rotateRefreshToken(projectId: string, raw: string, onReuse
   return { ...(await mintSession(projectId, row.profileId, role, operator, steward, owner, admin, settingsReadonly, row.familyId)), profileId: row.profileId };
 }
 
-/** Sign-out: revoke the family of the presented refresh token (this session). */
-export async function revokeRefreshToken(projectId: string, raw: string): Promise<void> {
+/**
+ * Sign-out: revoke the family of the presented refresh token (this session). Returns the profile id whose
+ * session this ended, or null when nothing was revoked (unknown token, or a session already revoked).
+ */
+export async function revokeRefreshToken(projectId: string, raw: string): Promise<string | null> {
   const [row] = await getDb()
     .select({ familyId: refreshTokens.familyId })
     .from(refreshTokens)
     .where(and(eq(refreshTokens.projectId, projectId), eq(refreshTokens.tokenHash, sha256(raw))))
     .limit(1);
-  if (row) await revokeFamily(row.familyId);
+  if (!row) return null;
+  const [revoked] = await getDb().update(refreshTokens).set({ revoked: true })
+    .where(and(eq(refreshTokens.familyId, row.familyId), eq(refreshTokens.revoked, false)))
+    .returning({ profileId: refreshTokens.profileId });
+  return revoked?.profileId ?? null;
 }
 
 /** Revoke every refresh family for a profile (e.g. password change / global sign-out). */

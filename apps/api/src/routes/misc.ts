@@ -89,6 +89,7 @@ export const miscRoutes = new Hono<{ Variables: Variables }>()
       const meta = (u.user_metadata ?? {}) as Record<string, any>;
 
       let profile: ProfileRow;
+      let newAccount = false;
       if (state.flow === "link" && state.profileId) {
         const [p] = await getDb().select().from(profiles)
           .where(and(eq(profiles.projectId, projectId), eq(profiles.id, state.profileId))).limit(1);
@@ -99,16 +100,23 @@ export const miscRoutes = new Hono<{ Variables: Variables }>()
         // one, and it's unique per project) — instead derive the same email-local-part default the
         // native/Supabase password path uses (defaultUsername, lib/profiles.ts), so an OAuth signup
         // isn't left nameless. The user can still change it later via profile update.
-        profile = await ensureOAuthProfile(projectId, u.id, state.provider, {
+        ({ profile, created: newAccount } = await ensureOAuthProfile(projectId, u.id, state.provider, {
           email: u.email ?? undefined,
           name: meta.full_name ?? meta.name ?? undefined,
           avatar: meta.avatar_url ?? meta.picture ?? undefined,
-        });
+        }));
       }
       await recordIdentity(projectId, profile.id, state.provider, providerUid);
       const tokens = await mintSession(projectId, profile.id, profile.role);
       // The provider Supabase confirmed, never state.provider: that is unvalidated client input.
-      recordSecurityEvent(c, { type: "oauth_login", outcome: "success", profileId: profile.id, detail: { provider: ident?.provider ?? null } });
+      recordSecurityEvent(c, {
+        type: "oauth_login", outcome: "success", profileId: profile.id,
+        detail: {
+          provider: ident?.provider ?? null,
+          newAccount,
+          ...(state.flow === "signin" || state.flow === "link" ? { flow: state.flow } : {}),
+        },
+      });
       await getDb().update(profiles).set({ lastActive: new Date() }).where(eq(profiles.id, profile.id));
       const frag = `accessToken=${encodeURIComponent(tokens.accessToken)}&refreshToken=${encodeURIComponent(tokens.refreshToken)}`;
       return c.redirect(`${base}#${frag}`, 302);
@@ -394,7 +402,8 @@ async function startOAuth(
   return { authorizationUrl: rewritePublicAuthUrl(data.url, env.SUPABASE_URL, env.SUPABASE_PUBLIC_AUTH_URL) };
 }
 
-// Create-or-return the profile for an OAuth-authenticated Supabase user (keyed by auth user id).
+// Create-or-return the profile for an OAuth-authenticated Supabase user (keyed by auth user id), and
+// whether this call created it.
 // Exported so integration tests can exercise the upsert directly — the surrounding /oauth/callback
 // route needs a real Supabase code exchange (see test/integration/oauth.test.ts), but this helper's own
 // logic (default username, no-duplicate-on-repeat-login) doesn't depend on Supabase and is testable
@@ -404,16 +413,16 @@ export async function ensureOAuthProfile(
   authUserId: string,
   provider: string,
   attrs: { email?: string; name?: string; avatar?: string }
-): Promise<ProfileRow> {
+): Promise<{ profile: ProfileRow; created: boolean }> {
   const [existing] = await getDb().select().from(profiles)
     .where(and(eq(profiles.projectId, projectId), eq(profiles.authUserId, authUserId))).limit(1);
-  if (existing) return existing;
+  if (existing) return { profile: existing, created: false };
   const username = await defaultUsername(projectId, attrs.email, authUserId);
   const [row] = await getDb().insert(profiles).values({
     projectId, authUserId, email: attrs.email, name: attrs.name, avatar: attrs.avatar, username,
     authMethods: [provider],
   }).returning();
-  return row!;
+  return { profile: row!, created: true };
 }
 
 // Record the linked provider identity (idempotent) and ensure the provider is in authMethods.

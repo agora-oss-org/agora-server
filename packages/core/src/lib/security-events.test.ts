@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Hono } from "hono";
-import type { Variables } from "../http/context.js";
+import type { AuthContext, Variables } from "../http/context.js";
 import { runWithDb, type Db } from "../db/index.js";
 import { logger } from "./logger.js";
 import {
-  buildSecurityEventRow, DETAIL_KEYS, recordSecurityEvent, SECURITY_EVENT_TYPES, writeSecurityEvent,
+  buildSecurityEventRow, DETAIL_KEYS, ledgerAccount, recordSecurityEvent, SECURITY_EVENT_TYPES, writeSecurityEvent,
   type SecurityDetail, type SecurityEventInput, type SecurityEventRow, type SecurityService,
 } from "./security-events.js";
 
@@ -69,9 +69,34 @@ describe("buildSecurityEventRow", () => {
     expect(build({ detail: { reason: "ok \u{1F600}" } }).detail).toEqual({ reason: "ok \u{1F600}" });
   });
 
+  it("keeps the new-account and OAuth-flow markers", () => {
+    const detail = { provider: "google", newAccount: true, flow: "signin" };
+    expect(build({ type: "oauth_login", detail: { ...detail, email: "x@y.z" } }).detail).toEqual(detail);
+    expect(build({ type: "external_login", detail: { newAccount: true, flow: "signin" } }).detail)
+      .toEqual({ newAccount: true });
+  });
+
   it("allowlists no credential-like key for any event type", () => {
     expect(Object.keys(DETAIL_KEYS).sort()).toEqual([...SECURITY_EVENT_TYPES].sort());
     expect(Object.values(DETAIL_KEYS).flat().filter((k) => /pass|token|code|secret|email/i.test(k))).toEqual([]);
+  });
+});
+
+describe("ledgerAccount", () => {
+  const OTHER = "22222222-2222-2222-2222-222222222222";
+  const HEX = "abcdefab-1111-1111-1111-111111111111";
+  const auth = (projectId: string | null) => ({ userId: "u", projectId }) as AuthContext;
+
+  it("names the account only for this project's token, or one with no project", () => {
+    expect(ledgerAccount(auth(PROJECT_ID), PROJECT_ID)).toBe("u");
+    expect(ledgerAccount(auth(null), PROJECT_ID)).toBe("u");
+    expect(ledgerAccount(auth(OTHER), PROJECT_ID)).toBeNull();
+    expect(ledgerAccount(null, PROJECT_ID)).toBeNull();
+    expect(ledgerAccount(undefined, PROJECT_ID)).toBeNull();
+  });
+
+  it("ignores the case of the project id in the URL", () => {
+    expect(ledgerAccount(auth(HEX), HEX.toUpperCase())).toBe("u");
   });
 });
 
@@ -97,6 +122,7 @@ describe("recordSecurityEvent", () => {
   /** Drive one request through a handler that records `input`, inside `db`'s request scope. */
   async function request(
     db: Db, input: SecurityEventInput, projectId: string | null = PROJECT_ID, service?: SecurityService,
+    headers: Record<string, string> = { "x-forwarded-for": "198.51.100.1, 203.0.113.7", "user-agent": "agent/1" },
   ) {
     const app = new Hono<{ Variables: Variables }>();
     app.get("/", (c) => {
@@ -104,7 +130,6 @@ describe("recordSecurityEvent", () => {
       recordSecurityEvent(c, input, service);
       return c.text("ok");
     });
-    const headers = { "x-forwarded-for": "198.51.100.1, 203.0.113.7", "user-agent": "agent/1" };
     return runWithDb(db, () => app.request("/", { headers }));
   }
 
@@ -114,6 +139,12 @@ describe("recordSecurityEvent", () => {
     expect(insert).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       projectId: PROJECT_ID, profileId: "p", ip: "203.0.113.7", userAgent: "agent/1", service: "api",
     }));
+  });
+
+  it("never records a client-chosen X-Real-IP", async () => {
+    const insert = vi.fn(async () => undefined);
+    await request(fakeDb(insert), { type: "login", outcome: "success" }, PROJECT_ID, "api", { "x-real-ip": "203.0.113.7" });
+    expect(insert).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ip: null }));
   });
 
   it("stamps the service the caller names", async () => {

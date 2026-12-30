@@ -16,11 +16,13 @@ export function clientIp(xff: string | undefined, realIp: string | undefined, tr
 }
 
 /**
- * The client IP as storable evidence: `clientIp`'s choice, normalised, or null when it isn't a real
- * address (so "unknown" or a junk header value is never recorded). No socket-peer fallback. Never throws.
+ * The client IP as storable evidence: the trusted X-Forwarded-For hop, normalised, or null when the chain
+ * is missing, shorter than `trustedHops`, or that hop isn't a real address. Unlike `clientIp` it never
+ * uses X-Real-IP, which a client can forge, nor the socket peer. Never throws.
  */
-export function ledgerIp(xff: string | undefined, realIp: string | undefined, trustedHops: number): string | null {
-  let ip = clientIp(xff, realIp, trustedHops).trim();
+export function ledgerIp(xff: string | undefined, trustedHops: number): string | null {
+  // No X-Real-IP passed: a short chain yields "unknown", which fails the check below.
+  let ip = clientIp(xff, undefined, trustedHops);
   if (ip.startsWith("[") && ip.endsWith("]")) ip = ip.slice(1, -1);
   ip = ip.replace(/^(\d{1,3}(?:\.\d{1,3}){3}):\d{1,5}$/, "$1");
   const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i.exec(ip);

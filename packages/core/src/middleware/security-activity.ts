@@ -12,6 +12,7 @@ import {
   recordActivity,
   routeClass,
 } from "../lib/security-activity.js";
+import { ledgerAccount } from "../lib/security-events.js";
 
 const READ_METHODS = new Set(["GET", "HEAD"]);
 
@@ -34,8 +35,8 @@ export function countActivity(): MiddlewareHandler<{ Variables: Variables }> {
         if (projectId) {
           recordActivity({
             projectId,
-            profileId: c.var.auth?.userId ?? c.var.ledgerProfileId ?? null,
-            ip: ledgerIp(c.req.header("x-forwarded-for"), c.req.header("x-real-ip"), env.RATE_LIMIT_TRUSTED_HOPS),
+            profileId: ledgerAccount(c.var.auth, projectId) ?? c.var.ledgerProfileId ?? null,
+            ip: ledgerIp(c.req.header("x-forwarded-for"), env.RATE_LIMIT_TRUSTED_HOPS),
             routeClass: routeClass(c.req.path),
             isWrite: !READ_METHODS.has(c.req.method),
             status: c.res.status,

@@ -63,12 +63,27 @@ afterEach(() => {
 
 describe("countActivity", () => {
   it("records the resolved project, account, IP, class and status", async () => {
-    await app({ projectId: P1, auth }).request(`/v7/${P1}/entities`, {
+    await app({ projectId: P1, auth: { ...auth, projectId: P1 } }).request(`/v7/${P1}/entities`, {
       headers: { "x-forwarded-for": "198.51.100.1, 203.0.113.9" },
     });
     expect(recordActivity.mock.calls).toEqual([[{
       projectId: P1, profileId: USER, ip: "203.0.113.9", routeClass: "entities", isWrite: false, status: 200,
     }]]);
+  });
+
+  it("counts another project's token without naming its account", async () => {
+    await app({ projectId: P1, auth }).request(`/v7/${P1}/auth/sign-in`);
+    expect(recordActivity.mock.calls).toEqual([[expect.objectContaining({ projectId: P1, profileId: null })]]);
+  });
+
+  it("names the account when the token carries no project", async () => {
+    await app({ projectId: P1, auth: { ...auth, projectId: null } }).request(`/v7/${P1}/entities`);
+    expect(recordActivity.mock.calls).toEqual([[expect.objectContaining({ projectId: P1, profileId: USER })]]);
+  });
+
+  it("never records a client-chosen X-Real-IP", async () => {
+    await app({ projectId: P1 }).request(`/v7/${P1}/entities`, { headers: { "x-real-ip": "203.0.113.9" } });
+    expect(recordActivity.mock.calls).toEqual([[expect.objectContaining({ ip: null })]]);
   });
 
   it("counts a suspended account's rejected request under that account", async () => {
@@ -79,7 +94,9 @@ describe("countActivity", () => {
 
   it("uses the token's project on a root-mounted route", async () => {
     await app({ auth }).request("/v7/connections");
-    expect(recordActivity).toHaveBeenCalledWith(expect.objectContaining({ projectId: P2, routeClass: "connections" }));
+    expect(recordActivity).toHaveBeenCalledWith(
+      expect.objectContaining({ projectId: P2, profileId: USER, routeClass: "connections" }),
+    );
   });
 
   it("falls back to a known project in the path, anonymous and without an IP", async () => {

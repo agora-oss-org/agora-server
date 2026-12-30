@@ -4,7 +4,7 @@
 // verify-external-user bypasses Supabase: RS256 verify against the project's public key.
 import { Hono } from "hono";
 import { createPublicKey } from "node:crypto";
-import { recordSecurityEvent } from "@agora/core/lib/security-events";
+import { ledgerAccount, recordSecurityEvent } from "@agora/core/lib/security-events";
 import { and, eq } from "drizzle-orm";
 import { importSPKI, jwtVerify } from "jose";
 import type { Variables } from "../http/context.js";
@@ -141,10 +141,15 @@ export const authRoutes = new Hono<{ Variables: Variables }>()
   // fall back to revoking all of the authed user's tokens when only a valid access token is present.
   .post("/sign-out", optionalAuth, async (c) => {
     const body = parseBody(signOutSchema, await c.req.json().catch(() => ({})), "auth");
-    if (body.refreshToken) await revokeRefreshToken(c.var.projectId, body.refreshToken);
+    let revokedProfileId: string | null = null;
+    if (body.refreshToken) revokedProfileId = await revokeRefreshToken(c.var.projectId, body.refreshToken);
     else if (c.var.auth?.userId) await revokeAllForProfile(c.var.auth.userId);
     logger.info({ projectId: c.var.projectId, userId: c.var.auth?.userId ?? null, byRefreshToken: !!body.refreshToken }, "auth: signed out");
-    recordSecurityEvent(c, { type: "logout", outcome: "success", profileId: c.var.auth?.userId });
+    // An anonymous call that ended no session leaves no row: it would be a free way to grow the ledger.
+    if (c.var.auth || revokedProfileId) {
+      const profileId = ledgerAccount(c.var.auth, c.var.projectId) ?? revokedProfileId;
+      recordSecurityEvent(c, { type: "logout", outcome: "success", profileId });
+    }
     return c.json({ success: true }); // always 200 — nothing to revoke is still a successful sign-out
   })
   .post("/request-new-access-token", async (c) => {
@@ -307,6 +312,6 @@ export const authRoutes = new Hono<{ Variables: Variables }>()
     }
     logger.info({ projectId, userId: profile.id, foreignId, isNew: !existing }, "auth: external user verified");
     const session = await sessionResponse(projectId, profile);
-    recordSecurityEvent(c, { type: "external_login", outcome: "success", profileId: profile.id });
+    recordSecurityEvent(c, { type: "external_login", outcome: "success", profileId: profile.id, detail: { newAccount: !existing } });
     return c.json(session);
   });

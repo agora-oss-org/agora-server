@@ -184,12 +184,45 @@ describe("auth paths write security events (integration)", () => {
       expect(row!.n).toBe(0);
     });
 
-    it("records sign-out with the profile when the caller is authenticated, without it otherwise", async () => {
-      const { id, accessToken, refreshToken } = await account("bob@example.com");
-      await post("/sign-out", { refreshToken });
-      expect(await lastEvent(projectId, "logout")).toMatchObject({ outcome: "success", profileId: null, detail: {} });
-      await post("/sign-out", {}, { token: accessToken });
-      expect(await lastEvent(projectId, "logout", 2)).toMatchObject({ outcome: "success", profileId: id });
+    it("records an authenticated sign-out with the profile", async () => {
+      const { id, accessToken } = await account("bob@example.com");
+      expect((await post("/sign-out", {}, { token: accessToken })).status).toBe(200);
+      expect(await lastEvent(projectId, "logout")).toMatchObject({ outcome: "success", profileId: id, detail: {} });
+    });
+
+    it.each([["no", undefined], ["an unusable", "expired-or-garbage"]])(
+      "names the account from its refresh token when the caller sends %s access token, once", async (_case, token) => {
+        const { id, refreshToken } = await account("bob@example.com");
+        for (let i = 0; i < 2; i++) { // the second presents an already signed-out session
+          const res = await post("/sign-out", { refreshToken }, { token });
+          expect(res).toMatchObject({ status: 200, body: { success: true } });
+        }
+        await signIn("later@example.com", WRONG_PASSWORD);
+        await lastEvent(projectId, "login", 2);
+        expect(await lastEvent(projectId, "logout")).toMatchObject({ outcome: "success", profileId: id, detail: {} });
+      },
+    );
+
+    it("records nothing when an anonymous sign-out had nothing to sign out", async () => {
+      for (const body of [{}, { refreshToken: "not-a-real-token" }]) {
+        expect(await post("/sign-out", body)).toMatchObject({ status: 200, body: { success: true } });
+      }
+      // A later, recorded event proves the recorder had its chance before we count.
+      await signIn("later@example.com", WRONG_PASSWORD);
+      await lastEvent(projectId, "login");
+      expect(await rowsOf(projectId, "logout")).toHaveLength(0);
+    });
+
+    it("never names another project's account on sign-out", async () => {
+      const otherProject = await createProject();
+      try {
+        const foreign = await createUser(otherProject);
+        expect((await post("/sign-out", {}, { token: foreign.token })).status).toBe(200);
+        expect(await lastEvent(projectId, "logout")).toMatchObject({ outcome: "success", profileId: null });
+        expect(await rowsOf(otherProject)).toHaveLength(0);
+      } finally {
+        await deleteProject(otherProject);
+      }
     });
 
     it("still signs in when the ledger insert fails", async () => {
@@ -283,29 +316,33 @@ describe("auth paths write security events (integration)", () => {
     expect(await lastEvent(projectId, "login")).toMatchObject({ profileId: id });
   });
 
-  it("records an external sign-in", async () => {
+  it("records an external sign-in, marking the one that created the account", async () => {
     const { publicKey, privateKey } = await generateKeyPair("RS256", { modulusLength: 2048, extractable: true });
     await getDb().update(projects).set({ externalAuthPublicKey: await exportSPKI(publicKey) }).where(eq(projects.id, projectId));
     const jwt = await api("POST", `${B}/crypto/sign-testing-jwt/v2`, {
-      body: { projectId, privateKey: await exportPKCS8(privateKey), userData: { id: "ext-1" } },
+      body: { projectId, privateKey: await exportPKCS8(privateKey), userData: { id: "ext-1", name: "Ext" } },
     });
-    const res = await post("/verify-external-user", { userJwt: jwt.body });
-    expect(res.status).toBe(200);
-    expect(await lastEvent(projectId, "external_login")).toMatchObject({ outcome: "success", profileId: res.body.user.id });
+    for (const [count, newAccount] of [[1, true], [2, false]] as const) { // first sign-in, then a returning one
+      const res = await post("/verify-external-user", { userJwt: jwt.body });
+      expect(res.status).toBe(200);
+      expect(await lastEvent(projectId, "external_login", count)).toMatchObject({
+        outcome: "success", profileId: res.body.user.id, detail: { newAccount },
+      });
+    }
   });
 
   describe("OAuth callback", () => {
-    async function callback(provider = "google") {
+    async function callback(provider = "google", state: { flow?: string; profileId?: string } = {}) {
       const id = randomUUID();
       await getDb().insert(oauthStates).values({
-        id, projectId, profileId: null, provider, flow: "signin", redirectAfterAuth: REDIRECT, pkce: {},
+        id, projectId, profileId: null, provider, flow: "signin", redirectAfterAuth: REDIRECT, pkce: {}, ...state,
       });
       const res = await api("GET", `${B}/oauth/callback?aid=${id}&code=abc`);
       expect(res.status).toBe(302);
       return res.headers.get("location")!;
     }
 
-    it("records the session it mints", async () => {
+    it("records the session it mints, marking a new account and then a returning one", async () => {
       const authUserId = randomUUID();
       oauth.exchangeCodeForSession.mockResolvedValue({
         data: { session: { user: { id: authUserId, email: "dana@example.com", identities: [{ id: "g-1", provider: "google" }] } } },
@@ -315,8 +352,34 @@ describe("auth paths write security events (integration)", () => {
       const [profile] = await getDb().select().from(profiles)
         .where(and(eq(profiles.projectId, projectId), eq(profiles.authUserId, authUserId)));
       expect(await lastEvent(projectId, "oauth_login")).toMatchObject({
-        outcome: "success", profileId: profile!.id, detail: { provider: "google" },
+        outcome: "success", profileId: profile!.id, detail: { provider: "google", newAccount: true, flow: "signin" },
       });
+
+      await callback();
+      const again = await lastEvent(projectId, "oauth_login", 2);
+      expect(again.profileId).toBe(profile!.id);
+      expect(again.detail).toEqual({ provider: "google", newAccount: false, flow: "signin" });
+    });
+
+    it("marks a provider linked to an existing account", async () => {
+      const user = await createUser(projectId);
+      oauth.exchangeCodeForSession.mockResolvedValue({
+        data: { session: { user: { id: randomUUID(), email: "link@example.com", identities: [{ id: "g-3", provider: "google" }] } } },
+        error: null,
+      });
+      expect(await callback("google", { flow: "link", profileId: user.id })).toContain(`${REDIRECT}#accessToken=`);
+      const row = await lastEvent(projectId, "oauth_login");
+      expect(row.profileId).toBe(user.id);
+      expect(row.detail).toEqual({ provider: "google", newAccount: false, flow: "link" });
+    });
+
+    it("omits a flow that is neither signin nor link", async () => {
+      oauth.exchangeCodeForSession.mockResolvedValue({
+        data: { session: { user: { id: randomUUID(), email: "odd@example.com", identities: [{ id: "g-4", provider: "google" }] } } },
+        error: null,
+      });
+      expect(await callback("google", { flow: "junk" })).toContain(`${REDIRECT}#accessToken=`);
+      expect((await lastEvent(projectId, "oauth_login")).detail).toEqual({ provider: "google", newAccount: true });
     });
 
     it("never stores a provider name Supabase did not confirm (the client picks the state's one)", async () => {
