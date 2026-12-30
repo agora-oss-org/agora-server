@@ -91,13 +91,13 @@ async function assertLinkable(c: any, conversationId: string, messageId: string 
   throw Errors.badRequest("chat/invalid-quote", "Quoted message not found in this conversation, or deleted", "quotedMessageId");
 }
 
-/** Each conversation's newest message the viewer may see, hydrated in one batch, by conversation id. */
-async function loadLastMessages(c: any, conversationIds: string[]): Promise<Map<string, ShapedMessage>> {
-  const viewer = await viewerOf(c);
+/** Each conversation's newest top-level message the viewer may see, hydrated in one batch, by conversation
+ *  id. One its author deleted keeps its place, blanked by the shaper. */
+async function loadLastMessages(projectId: string, conversationIds: string[], viewer: MessageViewer): Promise<Map<string, ShapedMessage>> {
   const rows = (await Promise.all(conversationIds.map((id) => getDb().select().from(chatMessages)
-    .where(and(eq(chatMessages.conversationId, id), excludeRemovedSql(viewer.policy, chatMessages)))
+    .where(and(eq(chatMessages.conversationId, id), isNull(chatMessages.parentMessageId), excludeRemovedSql(viewer.policy, chatMessages)))
     .orderBy(desc(chatMessages.createdAt)).limit(1)))).flat();
-  return new Map((await hydrateMessages(c.var.projectId, rows, viewer)).map((m) => [m.conversationId as string, m]));
+  return new Map((await hydrateMessages(projectId, rows, viewer)).map((m) => [m.conversationId as string, m]));
 }
 
 // Build the inbox ConversationPreview for one (conversation, viewing member): latest message,
@@ -157,6 +157,31 @@ async function emitConversationCreated(c: any, convo: ConversationRow, memberIds
   }
 }
 
+/** Tell someone added to an existing conversation, in their own room, with the preview THEY would get: their
+ *  member row and reactions, and never the removed messages an admin adding them may see. Not for a space's
+ *  chat, which people enter by opening it. Never throws: they are added either way. */
+async function emitAddedToConversation(projectId: string, convo: ConversationRow, member: MemberRow): Promise<void> {
+  if (convo.type === "space") return;
+  try {
+    const viewer: MessageViewer = { userId: member.userId, policy: { privileged: false } };
+    const last = await loadLastMessages(projectId, [convo.id], viewer);
+    const preview = await buildConversationPreview(convo, member, last.get(convo.id) ?? null);
+    if (!(await findConversationAccess(projectId, convo.id, member.userId))) return; // removed again meanwhile
+    emitToUser(projectId, member.userId, "conversation:created", preview);
+  } catch (err) {
+    logger.error("chat: telling an added member failed");
+    logger.debug({ err, conversationId: convo.id }, "chat: telling an added member failed");
+  }
+}
+
+/** A conversation for one member. The SDK replaces its stored copy with a response, so any route that answers
+ *  one must carry the count and the caller's own row. */
+async function shapeConversationFor(convo: ConversationRow, member: MemberRow) {
+  return shapeConversation(convo, {
+    memberCount: await countConversationMembers(convo.id), currentMember: shapeConversationMember(member, undefined, member.userId),
+  });
+}
+
 export const chatRoutes = new Hono<{ Variables: Variables }>()
   .use("*", spaceRepGate("context"))
   // ── conversations ─────────────────────────────────────────────────────────
@@ -189,7 +214,7 @@ export const chatRoutes = new Hono<{ Variables: Variables }>()
 
     const hasMore = rows.length > limit;
     const page = rows.slice(0, limit);
-    const last = await loadLastMessages(c, page.map((r) => r.convo.id));
+    const last = await loadLastMessages(c.var.projectId, page.map((r) => r.convo.id), await viewerOf(c));
     const data = await Promise.all(page.map(({ convo, member, role, spaceRule }) => buildConversationPreview(withPostingRule(convo, spaceRule), { ...member, role }, last.get(convo.id) ?? null)));
     return c.json(await enrichSpaceReputation(c, { conversations: data, hasMore }));
   })
@@ -223,16 +248,19 @@ export const chatRoutes = new Hono<{ Variables: Variables }>()
       where c.project_id = ${projectId}::uuid and c.type = 'direct' limit 1`);
     const foundId = (existing as any)[0]?.id as string | undefined;
     if (foundId) {
-      const [row] = await getDb().select().from(conversations).where(eq(conversations.id, foundId)).limit(1);
-      return c.json(shapeConversation(row!));
+      // Their row as it is, even inactive: a direct chat they left is still found here.
+      const [row] = await getDb().select({ convo: conversations, member: conversationMembers }).from(conversations)
+        .innerJoin(conversationMembers, and(eq(conversationMembers.conversationId, conversations.id), eq(conversationMembers.userId, uid)))
+        .where(eq(conversations.id, foundId)).limit(1);
+      return c.json(await shapeConversationFor(row!.convo, row!.member));
     }
     const [convo] = await getDb().insert(conversations).values({ projectId, type: "direct", createdById: uid }).returning();
-    await getDb().insert(conversationMembers).values([
+    const members = await getDb().insert(conversationMembers).values([
       { projectId, conversationId: convo!.id, userId: uid, role: "member" as const },
       { projectId, conversationId: convo!.id, userId: other, role: "member" as const },
-    ]);
+    ]).returning();
     await emitConversationCreated(c, convo!, [uid, other]);
-    return c.json(shapeConversation(convo!, { memberCount: 2 }), 201);
+    return c.json(await shapeConversationFor(convo!, members.find((m) => m.userId !== other)!), 201);
   })
   // Total unread across the user's active conversations. MUST stay above /conversations/:id
   // (the SDK's chat-context fetches this on load; otherwise "unread-count" is captured as an :id → 500).
@@ -248,14 +276,13 @@ export const chatRoutes = new Hono<{ Variables: Variables }>()
   .get("/conversations/:id/preview", requireAuth, async (c) => {
     const convo = await getConversation(c);
     const member = await requireMember(c, convo.id);
-    const last = await loadLastMessages(c, [convo.id]);
+    const last = await loadLastMessages(c.var.projectId, [convo.id], await viewerOf(c));
     return c.json(await enrichSpaceReputation(c, await buildConversationPreview(convo, member, last.get(convo.id) ?? null)));
   })
   .get("/conversations/:id", requireAuth, async (c) => {
     const convo = await getConversation(c);
     const member = await requireMember(c, convo.id);
-    const mc = await countConversationMembers(convo.id);
-    return c.json(await enrichSpaceReputation(c, shapeConversation(convo, { memberCount: mc, currentMember: shapeConversationMember(member, undefined, member.userId) })));
+    return c.json(await enrichSpaceReputation(c, await shapeConversationFor(convo, member)));
   })
   .patch("/conversations/:id", requireAuth, async (c) => {
     const convo = await getConversation(c);
@@ -267,7 +294,7 @@ export const chatRoutes = new Hono<{ Variables: Variables }>()
       ...(body.description !== undefined ? { description: body.description } : {}),
     }).where(eq(conversations.id, convo.id)).returning();
     emitToConversation(convo.id, "conversation:updated", { id: convo.id, name: row!.name, description: row!.description } as any);
-    return c.json(shapeConversation({ ...row!, postingPermission: convo.postingPermission }));
+    return c.json(await shapeConversationFor({ ...row!, postingPermission: convo.postingPermission }, member));
   })
   .delete("/conversations/:id", requireAuth, async (c) => {
     const convo = await getConversation(c);
@@ -287,7 +314,11 @@ export const chatRoutes = new Hono<{ Variables: Variables }>()
   .post("/conversations/:id/read", requireAuth, async (c) => {
     const convo = await getConversation(c);
     await requireMember(c, convo.id);
-    const { messageId } = parseBody(markConversationReadSchema, await c.req.json().catch(() => ({})), "chat");
+    // Only an empty body means "everything": a broken one must not mark unseen messages read.
+    const raw = await c.req.text();
+    let json: unknown = {};
+    if (raw.trim()) try { json = JSON.parse(raw); } catch { throw Errors.badRequest("chat/invalid-body", "Body is not valid JSON"); }
+    const { messageId } = parseBody(markConversationReadSchema, json, "chat");
     if (!(await markRead(c.var.projectId, convo.id, c.var.auth!.userId, messageId))) {
       throw Errors.notFound("chat/message-not-found", "Message not found");
     }
@@ -331,12 +362,14 @@ export const chatRoutes = new Hono<{ Variables: Variables }>()
       if (!spaceRole) throw Errors.forbidden("chat/space-not-member", "They must join the space first");
       role = spaceRole === "admin" ? "admin" : "member";
     }
+    const alreadyIn = await findConversationAccess(c.var.projectId, convo.id, body.userId);
     const [row] = await getDb().insert(conversationMembers)
       .values({ projectId: c.var.projectId, conversationId: convo.id, userId: body.userId, role })
       .onConflictDoUpdate({ target: [conversationMembers.conversationId, conversationMembers.userId], set: { isActive: true, leftAt: null } })
       .returning();
     // On a conflict the stored role stays, which means nothing in a space's chat: answer the real one.
     const shaped = await announceMemberJoined(convo.type === "space" ? { ...row!, role } : row!);
+    if (!alreadyIn) await emitAddedToConversation(c.var.projectId, convo, row!);
     return c.json(await enrichSpaceReputation(c, shaped), 201);
   })
   .delete("/conversations/:id/members/:memberId", requireAuth, async (c) => {

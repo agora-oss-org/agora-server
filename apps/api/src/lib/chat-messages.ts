@@ -56,11 +56,13 @@ export async function softDeleteMessage(projectId: string, messageId: string): P
 }
 
 /** WHERE condition for an unread message, the one behind both the inbox and the total badge: someone
- *  else's, not deleted, not removed, newer than the member's read position. The query MUST join
- *  `conversation_members`. Compared in SQL, because a JS date drops the microseconds and the last message
- *  read would count as unread again. */
+ *  else's, not deleted, not removed, top-level, newer than the member's read position. Thread replies are
+ *  out because the SDK marks up to the newest message of the main list: a later reply could never be
+ *  cleared. The query MUST join `conversation_members`. Compared in SQL, because a JS date drops the
+ *  microseconds and the last message read would count as unread again. */
 export const isUnread = (): SQL => and(
   isNull(chatMessages.userDeletedAt),
+  isNull(chatMessages.parentMessageId),
   excludeRemovedSql({ privileged: false }, chatMessages),
   sql`${chatMessages.userId} is distinct from ${conversationMembers.userId}`,
   sql`(${conversationMembers.lastReadAt} is null or ${chatMessages.createdAt} > ${conversationMembers.lastReadAt})`,

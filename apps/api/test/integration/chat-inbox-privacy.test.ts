@@ -10,7 +10,7 @@ import { io as connectClient, type Socket } from "socket.io-client";
 import { createApp } from "../../src/app.js";
 import { attachRealtime } from "../../src/realtime/socket.js";
 import { getDb } from "../../src/db/index.js";
-import { chatMessages, conversationMembers, conversations, projects, spaceMembers, spaces } from "../../src/db/schema/index.js";
+import { chatMessages, conversationMembers, conversations, profiles, projects, reports, spaceMembers, spaces } from "../../src/db/schema/index.js";
 import { api, base, createProject, createUser, deleteProject, signToken } from "./helpers.js";
 
 type TestUser = { id: string; token: string };
@@ -190,14 +190,26 @@ describe("mute state is private", () => {
     await api("DELETE", `${C(id)}/leave`, { token: muter.token });
     const back = await openChat(muter, spaceId); // member:joined for a row that still carries the mute
     const readded = await api("POST", `${C(id)}/members`, { token: owner.token, body: { userId: muter.id } });
-    await group(muter, other); // conversation:created
+    const g = await group(other); // conversation:created
+    await send(owner, g);
+    await api("POST", `${C(g)}/members`, { token: owner.token, body: { userId: muter.id } }); // and again, with a member row
+    const bad = (await send(owner, id, "bad")).body.id;
+    const report = await api("POST", `${B}/reports`, { token: muter.token, body: { targetType: "message", targetId: bad, reason: "spam" } });
+    expect(report.status).toBe(201);
+    const [{ id: reportId }] = await getDb().select().from(reports).where(eq(reports.targetId, bad)) as [{ id: string }];
+    const moderator = await spaceMember(spaceId, "moderator");
+    expect((await api("PATCH", `${B}/spaces/${spaceId}/chat/reports/${reportId}`, { token: moderator.token, body: { actions: ["remove-message"] } })).status).toBe(200);
     await settle(500);
 
     expect(back.body.currentMember.mutedUntil).toEqual(expect.any(String)); // it was there to leak
     const names = new Set(seen.flat().map((e) => e.event));
-    for (const name of ["message:created", "message:updated", "message:deleted", "message:reaction", "thread:reply_count", "conversation:updated", "conversation:created", "member:joined", "member:left"]) {
+    for (const name of ["message:created", "message:updated", "message:deleted", "message:removed", "message:reaction", "thread:reply_count", "conversation:updated", "conversation:created", "member:joined", "member:left"]) {
       expect(names).toContain(name);
     }
+    // One exception: the preview sent to someone added to a group holds their own row, in their own room.
+    const own = seen[1]!.filter((e) => e.event === "conversation:created");
+    expect(own.map((e) => e.payload.currentMember.userId)).toEqual([muter.id]);
+    for (const e of own) delete e.payload.currentMember;
     expect(JSON.stringify(seen)).not.toMatch(MUTE);
     expect(hooks.length).toBeGreaterThan(0);
     expect(hooks.join()).not.toMatch(MUTE);
@@ -229,12 +241,30 @@ describe("mute state is private", () => {
   });
 
   it("is not readable over RLS either (migration 0071, safe to run again)", async () => {
-    const file = readFileSync(new URL("../../drizzle/0071_private_mute_state.sql", import.meta.url), "utf8");
-    for (const s of file.split("--> statement-breakpoint")) if (s.trim()) await getDb().execute(sql.raw(s));
+    const [bob, carol] = [await createUser(projectId), await createUser(projectId)];
+    const g = await group(bob, carol);
+    const authUserId = crypto.randomUUID();
+    await getDb().update(profiles).set({ authUserId }).where(eq(profiles.id, bob.id));
+    const asBob = (columns: string) => getDb().transaction(async (tx) => {
+      await tx.execute(sql`select set_config('request.jwt.claims', ${JSON.stringify({ sub: authUserId })}, true), set_config('request.jwt.claim.sub', ${authUserId}, true)`);
+      await tx.execute(sql`set local role authenticated`); // the table owner bypasses RLS and grants
+      return (await tx.execute(sql`select ${sql.raw(columns)} from conversation_members where conversation_id = ${g}::uuid`)) as any[];
+    });
     const can = async (role: string, column: string) =>
       ((await getDb().execute(sql`select has_column_privilege(${role}, 'conversation_members', ${column}, 'select') as ok`)) as any)[0].ok;
-    for (const role of ["anon", "authenticated"]) for (const c of ["muted_until", "muted_forever"]) expect([role, c, await can(role, c)]).toEqual([role, c, false]);
-    for (const c of ["user_id", "role", "is_active", "last_read_at"]) expect([c, await can("authenticated", c)]).toEqual([c, true]);
+    const check = async () => {
+      for (const role of ["anon", "authenticated"]) for (const c of ["muted_until", "muted_forever"]) expect([role, c, await can(role, c)]).toEqual([role, c, false]);
+      const rows = await asBob("id, project_id, conversation_id, user_id, role, last_read_at, is_active, left_at, created_at, updated_at");
+      expect(rows.map((r) => r.user_id).sort()).toEqual([owner.id, bob.id, carol.id].sort());
+      for (const c of ["muted_until", "muted_forever", "*"]) {
+        const err = await asBob(c).then(() => null, (e) => e);
+        expect([c, err?.cause?.code]).toEqual([c, "42501"]); // permission denied
+      }
+    };
+    await check(); // as the migrations left it
+    const file = readFileSync(new URL("../../drizzle/0071_private_mute_state.sql", import.meta.url), "utf8");
+    for (const s of file.split("--> statement-breakpoint")) if (s.trim()) await getDb().execute(sql.raw(s));
+    await check();
   });
 });
 
@@ -262,6 +292,41 @@ describe("marking a conversation read", () => {
     const everything = await position(g, bob);
     await read(bob, g, { messageId: ids[2] });
     expect(await position(g, bob)).toBe(everything);
+  });
+
+  it("a thread reply after the last top-level message is neither unread nor the inbox's last message", async () => {
+    const bob = await createUser(projectId);
+    const g = await group(bob);
+    const top = (await send(owner, g, "top")).body.id;
+    await send(owner, g, "reply", { parentMessageId: top });
+    expect(await inboxRow(bob, g)).toMatchObject({ unreadCount: 1, lastMessage: { id: top } });
+    expect(await badge(bob)).toEqual({ totalUnread: 1, unreadConversationCount: 1 });
+    await read(bob, g, { messageId: top }); // the newest message the SDK's list holds
+    expect((await inboxRow(bob, g)).unreadCount).toBe(0);
+    expect((await get(bob, `${C(g)}/preview`)).body).toMatchObject({ unreadCount: 0, lastMessage: { id: top } });
+    expect(await badge(bob)).toEqual({ totalUnread: 0, unreadConversationCount: 0 });
+  });
+
+  it("a deleted message is not unread, and the inbox shows none of it", async () => {
+    const bob = await createUser(projectId);
+    const g = await group(bob);
+    const id = (await send(owner, g, "secret")).body.id;
+    await api("DELETE", `${C(g)}/messages/${id}`, { token: owner.token });
+    expect(await inboxRow(bob, g)).toMatchObject({ unreadCount: 0, lastMessage: { id, content: null } });
+    expect((await badge(bob)).totalUnread).toBe(0);
+  });
+
+  it("refuses a broken body instead of reading everything", async () => {
+    const bob = await createUser(projectId);
+    const g = await group(bob);
+    await send(owner, g);
+    const post = (body?: string) => fetch(`http://localhost:${port}${C(g)}/read`, {
+      method: "POST", headers: { authorization: `Bearer ${bob.token}`, "content-type": "application/json" }, ...(body === undefined ? {} : { body }),
+    });
+    for (const body of ['{"messageId":', "null", "[]x"]) expect([body, (await post(body)).status]).toEqual([body, 400]);
+    expect(await position(g, bob)).toBeNull();
+    expect((await post()).status).toBe(200);
+    expect(await position(g, bob)).not.toBeNull();
   });
 
   it("refuses a message that is not in this conversation, and changes nothing", async () => {
@@ -315,6 +380,83 @@ describe("the inbox preview", () => {
     await group(bob, await createUser(projectId));
     await settle();
     expect(seen.map((e) => [e.event, e.payload.memberCount])).toEqual([["conversation:created", 3]]);
+  });
+});
+
+describe("a conversation in a response carries the count and the caller's row", () => {
+  it("after an edit", async () => {
+    const g = await group(await createUser(projectId));
+    const r = await api("PATCH", C(g), { token: owner.token, body: { name: "New" } });
+    expect(r.body).toMatchObject({ name: "New", memberCount: 2, currentMember: { userId: owner.id, role: "admin", mutedForever: false } });
+  });
+
+  it("when a direct chat is created and when it is found", async () => {
+    const [bob, carol] = [await createUser(projectId), await createUser(projectId)];
+    const direct = (u: TestUser, other: TestUser) => api("POST", `${B}/chat/conversations/direct`, { token: u.token, body: { userId: other.id } });
+    for (const [u, other, status] of [[bob, carol, 201], [bob, carol, 200], [carol, bob, 200]] as const) {
+      const r = await direct(u, other);
+      expect(r.status).toBe(status);
+      expect(r.body).toMatchObject({ type: "direct", memberCount: 2, currentMember: { userId: u.id, isActive: true } });
+    }
+  });
+});
+
+describe("someone added to an existing conversation", () => {
+  const add = (g: string, u: TestUser, token = owner.token) => api("POST", `${C(g)}/members`, { token, body: { userId: u.id } });
+
+  it("gets the preview they would fetch themselves, once, and nobody else gets one", async () => {
+    const [bob, dana, bystander] = [await createUser(projectId), await createUser(projectId), await createUser(projectId)];
+    const g = await group(bob);
+    await api("POST", `${C(g)}/mute`, { token: owner.token, body: { duration: "forever" } });
+    const visible = (await send(bob, g, "visible")).body.id;
+    await api("POST", `${C(g)}/messages/${visible}/reactions`, { token: owner.token, body: { emoji: "🔥" } });
+    const removed = (await send(bob, g, "removed words")).body.id;
+    await getDb().update(chatMessages).set({ moderationStatus: "removed" }).where(eq(chatMessages.id, removed));
+    const [danaSees, bobSees, ownerSees, bystanderSees] = (await Promise.all([dana, bob, owner, bystander].map(connect))).map(record);
+
+    // The admin adding them is a project admin, who does see removed messages.
+    expect((await add(g, dana, await signToken(owner.id, "visitor", true))).status).toBe(201);
+    const fetched = (await get(dana, `${C(g)}/preview`)).body;
+    expect((await add(g, dana)).status).toBe(201); // already in: not news
+    await settle();
+    expect(danaSees!.map((e) => e.event)).toEqual(["conversation:created"]);
+    const { payload } = danaSees![0]!;
+    expect(payload).toMatchObject({
+      id: g, memberCount: 3, unreadCount: 1, currentMember: { userId: dana.id, role: "member", isActive: true, mutedForever: false },
+      lastMessage: { id: visible, content: "visible", userReactions: [], reactionCounts: { "🔥": 1 } },
+    });
+    expect(payload).toEqual(fetched);
+    const { currentMember: _own, ...rest } = payload;
+    expect(JSON.stringify(rest)).not.toMatch(/muted/);
+    for (const events of [bobSees, ownerSees, bystanderSees]) expect(events!.filter((e) => e.event === "conversation:created")).toEqual([]);
+  });
+
+  it("is told again on coming back, without the words of a deleted last message", async () => {
+    const bob = await createUser(projectId);
+    const g = await group(bob);
+    const id = (await send(owner, g, "secret words", { metadata: { k: "secret meta" } })).body.id;
+    await api("DELETE", `${C(g)}/messages/${id}`, { token: owner.token });
+    await api("DELETE", `${C(g)}/leave`, { token: bob.token });
+    const seen = record(await connect(bob));
+    await add(g, bob);
+    await settle();
+    expect(seen.map((e) => e.event)).toEqual(["conversation:created"]);
+    expect(seen[0]!.payload).toMatchObject({ unreadCount: 0, lastMessage: { id, content: null, mentions: [], metadata: {} } });
+    expect(JSON.stringify(seen)).not.toContain("secret");
+  });
+
+  it("is not told in a space's chat, nor when the add is refused", async () => {
+    const spaceId = await newSpace();
+    const [stranger, joined] = [await createUser(projectId), await createUser(projectId)];
+    await api("POST", `${B}/spaces/${spaceId}/join`, { token: joined.token });
+    const id = (await openChat(owner, spaceId)).body.id;
+    const g = await group(joined);
+    const seen = (await Promise.all([stranger, joined].map(connect))).map(record);
+    expect(outcome(await add(id, stranger))).toEqual([403, "chat/space-not-member"]);
+    expect(outcome(await add(id, joined))).toBe(201);
+    expect(outcome(await add(g, stranger, joined.token))).toEqual([403, "chat/not-admin"]);
+    await settle();
+    expect(seen.flat()).toEqual([]);
   });
 });
 

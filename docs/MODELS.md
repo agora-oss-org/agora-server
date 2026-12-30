@@ -87,7 +87,8 @@ conversations**). Returned by `GET /chat/conversations` (list), `GET /chat/conve
 and the `conversation:created` socket event (zero-state: `unreadCount: 0`, `lastMessage: null`).
 `otherMembers` is Agora-specific (additive; stock SDK ignores it) and is NOT attached to the base
 `GET /chat/conversations/:id` detail. `currentMember` is present on the list + `/preview` but omitted
-from the `conversation:created` payload (client refills on the next list fetch).
+from the `conversation:created` payload when a conversation is created (client refills on the next list fetch);
+someone added to an existing group gets the same preview `/preview` would answer them.
 
 ## ConversationMember
 `id, projectId, conversationId, userId, role(admin|member|null), lastReadAt?, mutedUntil?,

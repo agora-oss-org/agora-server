@@ -334,17 +334,17 @@ lock). Removing the last host is rejected (`400 events/last-host`); a hidden gue
 |---|---|---|
 | GET | `/chat/conversations` | ✅ |
 | POST | `/chat/conversations` (`type`: `group` only; `"space"` is a `400`, a space's conversation comes from `GET /spaces/:id/conversation`) | ✅ |
-| POST | `/chat/conversations/direct` | ✅ |
+| POST | `/chat/conversations/direct` (get-or-create → `Conversation` with `memberCount` + `currentMember`) | ✅ |
 | GET | `/chat/conversations/:id` | ✅ |
 | GET | `/chat/conversations/:id/preview` (`ConversationPreview`, as in the list; `unreadCount` follows the unread rule below) | ✅ |
 | GET | `/chat/conversations/unread-count` (authoritative badge source → `{ totalUnread, unreadConversationCount }` aggregated across all member conversations; declared above `/:id` so the static segment wins) | ✅ |
-| PATCH | `/chat/conversations/:id` (admins; in a space's chat, the space's owner or admins) | ✅ |
+| PATCH | `/chat/conversations/:id` (admins; in a space's chat, the space's owner or admins → `Conversation` with `memberCount` + `currentMember`) | ✅ |
 | DELETE | `/chat/conversations/:id` (admins or the creator; in a space's chat, only the space's owner or admins) | ✅ |
 | DELETE | `/chat/conversations/:id/leave` | ✅ |
-| POST | `/chat/conversations/:id/read` (body `{ messageId? }`: the read position moves to that message's `createdAt`, never backwards; without it, to now. `404 chat/message-not-found` unless the message is in this conversation → `{ success: true }`) | ✅ |
+| POST | `/chat/conversations/:id/read` (body `{ messageId? }`: the read position moves to that message's `createdAt`, never backwards; with an empty body, to now; a body that is not JSON is `400 chat/invalid-body`. `404 chat/message-not-found` unless the message is in this conversation → `{ success: true }`) | ✅ |
 | POST | `/chat/conversations/:id/mute` (self only; body `{ duration: "8h"\|"24h"\|"1w"\|"forever"\|null }`, `null` clears the mute → `{ currentMember }` carrying the caller's own `mutedUntil`/`mutedForever`) | 🔶 |
 | GET | `/chat/conversations/:id/members` | ✅ |
-| POST | `/chat/conversations/:id/members` (in a space's chat the person must already be in the space: `403 chat/space-not-member`; `role` is ignored there) | ✅ |
+| POST | `/chat/conversations/:id/members` (in a space's chat the person must already be in the space: `403 chat/space-not-member`; `role` is ignored there. Elsewhere the person added gets `conversation:created`) | ✅ |
 | DELETE | `/chat/conversations/:id/members/:id` | ✅ |
 | PATCH | `/chat/conversations/:id/members/:id/role` (`400 chat/space-role` in a space's chat: roles there are the space's) | ✅ |
 | GET | `/chat/conversations/:id/messages` (query: `limit`, `sort`, `parentId`, `before` ISO cursor, **`after` ISO cursor** — reconnect catch-up: `created_at > after` ms-truncated, ascending; `400 chat/invalid-after` on a malformed timestamp) → `{ messages, hasMore, oldestCreatedAt, newestCreatedAt }`, both cursors null on an empty page | ✅ |
@@ -369,7 +369,8 @@ or with `postingPermission: "admins"` the owner, admins **and moderators** (the 
 `postingPermission: "admins"`, only its admins.
 
 **Unread.** `unreadCount` and `/unread-count` count the same messages: someone else's, not deleted, not
-removed by a moderator, newer than the caller's `lastReadAt`. Thread replies count.
+removed by a moderator, newer than the caller's `lastReadAt`, and top-level: a thread reply is never unread,
+nor a preview's `lastMessage`.
 
 `/mute` persists `mutedUntil`/`mutedForever` on the caller's own `ConversationMember` row, and only the
 caller is ever answered them (their own row in the roster and `currentMember`; no event or webhook). On a
@@ -633,7 +634,7 @@ io(socketUrl, { auth: { token: accessToken }, query: { projectId }, autoConnect:
 | `member:left` | `{ conversationId, userId }` (to the conversation room and to that user's own room; also on leaving, being removed or being banned from the space) |
 | `conversation:updated` | `Partial<Conversation> & { id }` (`{ id, name, description }` after an edit, `{ id, postingPermission }` when a change to the space changes who may post in its chat) |
 | `conversation:deleted` | `{ conversationId }` (to the conversation room and to the own room of everyone who had access; also when a space with a chat is deleted) |
-| `conversation:created` | `ConversationPreview` (zero-state: `unreadCount: 0`, `lastMessage: null`, `otherMembers`; room `user:<projectId>:<userId>`. Emitted to each new member on direct/group create — Agora addition, see §4 note) |
+| `conversation:created` | `ConversationPreview` (zero-state: `unreadCount: 0`, `lastMessage: null`, `otherMembers`; room `user:<projectId>:<userId>`. Emitted to each new member on direct/group create, and to someone added to an existing group, who gets their real preview with `currentMember`; never for a space's chat) |
 | `notification:created` | `UnifiedAppNotification` (full shaped row; room `user:<projectId>:<userId>`, auto-joined on connect) |
 | `connect` / `disconnect` | (built-in) |
 

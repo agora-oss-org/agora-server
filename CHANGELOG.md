@@ -26,6 +26,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`POST /chat/conversations/:id/read` honours `messageId`**, which the SDK sends: it reads up to that message
   instead of to now, so a message that arrived but was not loaded stays unread. It never moves backwards,
   and a message of another conversation is `404 chat/message-not-found`. Without an id it still reads everything.
+- **Thread replies are never unread, nor the inbox's `lastMessage`.** The SDK marks a chat read up to its newest
+  top-level message, so a later reply would have kept the badge on.
 - **The inbox's `unreadCount` no longer counts your own or deleted messages**, and neither it nor
   `/chat/conversations/unread-count` counts moderator-removed ones, so the rows and the badge agree.
 - **`GET /reports/moderated` is the SDK's list.** It ignored the filters `useFetchModeratedReports` sends and
@@ -53,6 +55,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   never resolves, and a non-UUID is `404 spaces/member-not-found` instead of a `500`.
 
 ### Added
+- **Someone added to an existing group gets `conversation:created`**, as the SDK expects, so it appears in
+  their inbox at once instead of with the next message.
+- **`memberCount` and `currentMember` on `PATCH /chat/conversations/:id` and `POST /chat/conversations/direct`.**
+  The SDK replaces the open conversation with the reply, so a rename lost the admin's role and the count.
 - **`memberCount` on conversation previews** (the inbox, `/preview`, `conversation:created`). The SDK replaces
   the open conversation with the preview when a message arrives, so a chat lost its member count.
 - **`conversation:deleted` reaches everyone who had access**, not only those with the chat open, and is sent
@@ -95,7 +101,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Other people no longer see that you muted a conversation.** `mutedUntil` / `mutedForever` were on every row
   of `GET /chat/conversations/:id/members`, so any member could see who had muted it. They are now only on your
   own row. Migration `0071` closes the same read over RLS. **Client impact:** both fields are absent, not
-  null, on other members.
+  null, on other members. Reading the table directly, `select *` on `conversation_members` and reading your
+  own mute now fail with a permission error; list the columns, and take your mute from the API.
 - **A chat message can be reported only by someone who can see it.** The conversation route stored whatever
   message id it was given, so a member of any conversation could report another's messages.
 - **Nobody sees a report about their own chat message.** A space moderator or project admin whose message was
