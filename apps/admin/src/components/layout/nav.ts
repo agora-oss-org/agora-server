@@ -1,4 +1,4 @@
-import { Activity, LayoutDashboard, Layers, Scale, ShieldAlert, Settings, HelpCircle, Share2, type LucideIcon } from "lucide-react";
+import { Activity, LayoutDashboard, Layers, Scale, ShieldAlert, ShieldCheck, Settings, HelpCircle, Share2, type LucideIcon } from "lucide-react";
 import { SOCIAL_GRAPH_ENABLED } from "../../config";
 
 export interface NavItem {
@@ -15,6 +15,8 @@ export interface NavItem {
   projectOwnerOnly?: boolean;
   /** Shown to stewards (and operators) — the route is steward||operator-gated server-side. */
   stewardOnly?: boolean;
+  /** Shown to project admins with full access, never to settings-read-only logins (`canSeeSecurity`). */
+  securityOnly?: boolean;
 }
 
 // Most sections show for both personas (operator + owner/moderator); the *content* adapts to role
@@ -28,6 +30,7 @@ export const NAV_ITEMS: NavItem[] = [
   ...(SOCIAL_GRAPH_ENABLED ? [{ to: "/social", label: "Social", icon: Share2, operatorOnly: true } as NavItem] : []),
   { to: "/moderation", label: "Moderation", icon: ShieldAlert },
   { to: "/steward", label: "Steward", icon: Scale, stewardOnly: true },
+  { to: "/security", label: "Security", icon: ShieldCheck, securityOnly: true },
   { to: "/settings", label: "Settings", icon: Settings },
   { to: "/help", label: "Help", icon: HelpCircle },
 ];

@@ -383,7 +383,8 @@ backups keep their own copies.
 ### Who can read it
 
 - **Project owners and admins, and platform operators**, for one project at a time, through
-  `GET /v7/:projectId/admin/security/events` and `…/activity`, and `…/flags` for detection flags ([MANIFEST](MANIFEST.md), *admin/security*).
+  `GET /v7/:projectId/admin/security/events` and `…/activity`, and `…/flags` for detection flags ([MANIFEST](MANIFEST.md), *admin/security*). The admin app shows all
+  three in its **Security** tab.
 - **Never settings-read-only logins** (`OPERATOR_RO_EMAILS`), even when they own the project
   (`403 security/ledger-denied`).
 - ⚠️ **Anyone who can open an exposed demo with its default login.** The `demo` compose profile pre-fills its

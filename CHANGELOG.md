@@ -144,6 +144,10 @@ For client authors:
   the same `404` instead of a `500`.
 
 ### Added
+- **Admin app: a Security tab** for project admins and operators (hidden from settings-read-only logins): the
+  flags with their evidence in plain words, dismiss and note, a search over the sign-in events and hourly activity,
+  and a banner saying whether detection is running. It offers no action against an address or account. Admin
+  pageviews sent to Umami no longer include the query string.
 - **Security detection, the database side** (migration `0078`): tables `security_flags`, `security_detector_runs`
   and `security_alert_deliveries`, and the `projects.security_config` column. The API's role must own the new tables: if you migrate as another role, change their owner afterwards.
 - **Security detection, the checker**: `POST /internal/cron/security-detect` (and `scripts/security-detect.mjs`)

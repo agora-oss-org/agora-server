@@ -49,6 +49,14 @@ describe("initAnalytics", () => {
     expect((doc as any).appended).toHaveLength(0);
   });
 
+  it("keeps query strings out of pageviews (the Ledger's filters hold addresses and emails)", () => {
+    mockConfig.UMAMI_URL = "https://umami.example.com";
+    mockConfig.UMAMI_ID = ID;
+    const doc = fakeDoc();
+    initAnalytics(doc);
+    expect((doc as any).appended[0].attrs["data-exclude-search"]).toBe("true");
+  });
+
   it("injects the tracking script when both are set, preserving a path prefix in data-host-url", () => {
     // A Umami mounted under a path prefix must keep it in data-host-url — the script's src origin
     // alone would drop it and every event would POST to the wrong path.

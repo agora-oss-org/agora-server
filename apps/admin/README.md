@@ -30,6 +30,7 @@ apps/admin/src/
 │   ├── LoginPage.tsx
 │   ├── DashboardPage.tsx     # project health + usage metrics
 │   ├── ModerationPage.tsx    # report queue + AI-flag queue (ReviewDialog)
+│   ├── SecurityPage.tsx      # detection flags + ledger search (security/: FlagsView, FlagDetail, LedgerView)
 │   ├── SettingsPage.tsx      # feed ranking, webhooks, moderation panels
 │   └── settings/             # FeedRankingPanel, WebhooksPanel, ModerationPanel
 └── components/               # ui/ primitives + layout/ (Sidebar, Topbar, AppLayout)
@@ -45,6 +46,9 @@ apps/admin/src/
   **AI assessment** panel in the report `ReviewDialog` (both backed by `services/scorer`). Reports
   deep-link into the consumer app ("Open in app") via `AGORA_PUBLIC_APP_URL` (runtime) /
   `VITE_PUBLIC_APP_URL` (build-time).
+- **Security** — what the detection rules flagged (with the evidence, a note and dismiss), a search over the
+  signal ledger, and whether detection is running. For project admins and operators; hidden from
+  settings-read-only logins. It takes no action against anyone.
 - **Settings** — feed-ranking config (`GET`/`PATCH /settings/feed`), project webhooks, and
   per-project moderation visibility (**hide** vs **placeholder** for removed content).
 
@@ -167,7 +171,9 @@ them (`8b72364` removed analytics from the API; only the admin's browser trackin
 `AGORA_ADMIN_UMAMI_URL` and `AGORA_ADMIN_UMAMI_ID` must be set or nothing is injected. Pageviews
 (including SPA route changes) are automatic; `lib/analytics.ts` `track()` adds custom events for
 login/logout, moderation actions, re-analysis, and settings saves. There is no Analytics page in the
-admin — read the stats in Umami's own dashboard.
+admin — read the stats in Umami's own dashboard. Pageviews carry the path
+without its query string (`data-exclude-search`), because the Security ledger's filters hold addresses
+and emails.
 
 **`apiBaseUrl` / `moderatorBaseUrl`** accept a root-relative path (`/v7`) or an absolute `http(s)` URL.
 Protocol-relative values (`//host`) are rejected: they read like a path but silently repoint every API
