@@ -74,6 +74,8 @@ services:
       # ── security ledger retention (days; applied by the purge-security-ledger cron) ──
       SECURITY_EVENT_RETENTION_DAYS: ${SECURITY_EVENT_RETENTION_DAYS:-180}
       SECURITY_ACTIVITY_RETENTION_DAYS: ${SECURITY_ACTIVITY_RETENTION_DAYS:-90}
+      # true lets security alert webhooks reach private/internal addresses.
+      SECURITY_ALERT_ALLOW_PRIVATE_TARGETS: ${SECURITY_ALERT_ALLOW_PRIVATE_TARGETS:-false}
       REDIS_URL: ${REDIS_URL:-}
       # ── Supabase (auth + storage; optional) ───────────────────────────────────
       SUPABASE_URL: ${SUPABASE_URL:-}

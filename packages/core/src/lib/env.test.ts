@@ -29,3 +29,22 @@ describe.each([
     await expect(loadEnv(name, value)).rejects.toThrow(name);
   });
 });
+
+describe("SECURITY_ALERT_ALLOW_PRIVATE_TARGETS", () => {
+  const name = "SECURITY_ALERT_ALLOW_PRIVATE_TARGETS";
+  afterEach(() => vi.unstubAllEnvs());
+
+  it.each([undefined, "", "false"])("is off for %j", async (value) => {
+    expect((await loadEnv(name, value))[name]).toBe(false);
+  });
+
+  it("is on only for true", async () => {
+    expect((await loadEnv(name, "true"))[name]).toBe(true);
+  });
+
+  // It opens the server to its own network, so anything but the exact words is refused at boot.
+  // Narrowed to the one value: a failed assertion would otherwise print the whole env, secrets included.
+  it.each(["TRUE", "1", "0", "yes", "no", " true"])("rejects %j", async (value) => {
+    await expect(loadEnv(name, value).then((env) => env[name])).rejects.toThrow(name);
+  });
+});

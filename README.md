@@ -396,6 +396,8 @@ every read/write rule in the handlers, with RLS underneath as a verified backsto
   and operators. Kept for `SECURITY_EVENT_RETENTION_DAYS` (180) / `SECURITY_ACTIVITY_RETENTION_DAYS` (90),
   provided the purge cron runs. Reflect it in your privacy notice:
   [what Agora records about requests](docs/SECURITY.md#-what-agora-records-about-requests).
+- **Security alert targets** — alert webhooks (security detection, in development) are meant to be refused for
+  private addresses; `SECURITY_ALERT_ALLOW_PRIVATE_TARGETS=true` allows them for the whole deployment.
 
 Full detail (including the OAuth callback setup) lives in
 [apps/api/README.md](apps/api/README.md#configuration-env).

@@ -144,6 +144,11 @@ For client authors:
   the same `404` instead of a `500`.
 
 ### Added
+- **Security detection, the database side** (migration `0078`): tables `security_flags`, `security_detector_runs`
+  and `security_alert_deliveries`, and the `projects.security_config` column. Nothing raises a flag or sends an alert
+  yet. The API's role must own the new tables: if you migrate as another role, change their owner afterwards.
+- `SECURITY_ALERT_ALLOW_PRIVATE_TARGETS` (default `false`): will let security alert webhooks reach private
+  addresses. Anything other than `true`, `false` or empty stops the server at boot.
 - **Signal ledger reads take `ipRange`** (CIDR, IPv4 or IPv6) on `GET /admin/security/events` and `/activity`.
 - **`token_reuse_detected` records why:** `detail.reason` is `rotated` or `revoked`.
 - **The auth user carries `settingsReadonly`** (sign-in, sign-up and token refresh responses).

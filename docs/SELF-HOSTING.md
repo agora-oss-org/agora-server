@@ -646,3 +646,7 @@ rows daily, but only when `CRON_SECRET` is set. Keep `RATE_LIMIT_TRUSTED_HOPS` e
 a wrong or empty IP is recorded; with a proxy in front of the bundled Caddy, set `TRUSTED_PROXIES` too
 ([how](../deploy/proxy/README.md#plain-http--behind-an-external-tls-terminator)). Your privacy notice should cover this: see
 [What Agora records about requests](SECURITY.md#-what-agora-records-about-requests).
+
+`SECURITY_ALERT_ALLOW_PRIVATE_TARGETS` (default `false`) belongs to security detection, which is still being
+built: it will let alert webhooks reach private addresses, such as an ntfy server on your own network. It
+applies to every project on the deployment.

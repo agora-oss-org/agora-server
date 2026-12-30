@@ -95,6 +95,8 @@ A few deploy-significant knobs beyond the data plane:
   (default 180) and `SECURITY_ACTIVITY_RETENTION_DAYS` (default 90) set how long rows are kept, applied by
   a daily job in the bundled `cron` service — which needs `CRON_SECRET`, or nothing expires. Reflect this
   in your privacy notice. See [[Security]].
+- **Security alert targets** — `SECURITY_ALERT_ALLOW_PRIVATE_TARGETS` (default `false`) will let security
+  detection's alert webhooks (still being built) reach private addresses, for every project on the deployment.
 
 ## The front door (Caddy)
 

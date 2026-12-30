@@ -35,6 +35,9 @@ export const projects = pgTable("projects", {
   // (docs/SOCIAL-GRAPH.md §5, docs/AGORA-CORP.md §4). Resolved via lib/social-config.ts
   // (tier defaults + clamp, fail-closed); edited in admin Settings → Social Graph. Empty = community defaults.
   socialConfig: jsonb("social_config").notNull().default(sql`'{}'::jsonb`),
+  // Security-detection tuning: per-rule switches, thresholds, severity and the alert target. Empty =
+  // the defaults (every rule on, no alert address).
+  securityConfig: jsonb("security_config").notNull().default(sql`'{}'::jsonb`),
   // Identity backend for this project. "supabase" delegates to Supabase Auth (default, existing behaviour);
   // "native" uses Agora's own credential store (auth_credentials + auth_email_tokens).
   authProvider: authProvider("auth_provider").notNull().default("supabase"),
