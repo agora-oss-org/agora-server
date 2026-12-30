@@ -98,6 +98,10 @@ export const reports = pgTable("reports", {
   details: text("details"),
   resolvedAt: timestamp("resolved_at", { withTimezone: true }),
   resolvedById: uuid("resolved_by_id").references(() => profiles.id, { onDelete: "set null" }),
+  // How it was resolved: "dismissed" | "actioned". Null on an open report, and on one resolved before
+  // 0069 or by a route that isn't told (read as actioned).
+  resolution: text("resolution").$type<"dismissed" | "actioned">(),
+  actionTaken: text("action_taken"), // the moderator's summary; only for those handling reports
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 }, (t) => [
   index("reports_queue_idx").on(t.projectId, t.spaceId, t.resolvedAt),

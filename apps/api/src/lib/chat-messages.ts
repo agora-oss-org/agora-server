@@ -52,8 +52,13 @@ async function loadUserReactions(messageIds: string[], userId: string): Promise<
  * A quoted or parent message goes through the same shaper as any other, and is null when the list would
  * not show it to this viewer: removed by a moderator, gone, or (an id stored before ids were checked)
  * from another conversation.
+ *
+ * `review` keeps the content of the rows themselves when their author has deleted them. It is for the
+ * report view alone (lib/reports.ts) and never reaches a quote or parent, which nobody reported.
  */
-export async function hydrateMessages(projectId: string, rows: ChatMessageRow[], viewer: MessageViewer): Promise<ShapedMessage[]> {
+export async function hydrateMessages(
+  projectId: string, rows: ChatMessageRow[], viewer: MessageViewer, { review = false }: { review?: boolean } = {},
+): Promise<ShapedMessage[]> {
   if (rows.length === 0) return [];
   const linkedIds = [...new Set(rows.flatMap((r) => [r.quotedMessageId, r.parentMessageId]).filter((id): id is string => !!id))];
   const linked = linkedIds.length === 0 ? [] : await getDb().select().from(chatMessages).where(and(
@@ -72,7 +77,7 @@ export async function hydrateMessages(projectId: string, rows: ChatMessageRow[],
     loadUserReactions(ids, viewer.userId),
   ]);
 
-  const shape = (r: ChatMessageRow, links: { quotedMessage?: ShapedMessage | null; parentMessage?: ShapedMessage | null } = {}) =>
+  const shape = (r: ChatMessageRow, links: { quotedMessage?: ShapedMessage | null; parentMessage?: ShapedMessage | null; review?: boolean } = {}) =>
     shapeChatMessage(r, {
       user: (r.userId && users.get(r.userId)) || null,
       userReactions: reactions.get(r.id) ?? [],
@@ -83,7 +88,7 @@ export async function hydrateMessages(projectId: string, rows: ChatMessageRow[],
     const target = id ? linkedById.get(id) : undefined;
     return target && target.conversationId === r.conversationId ? shape(target) : null;
   };
-  return rows.map((r) => shape(r, { quotedMessage: link(r, r.quotedMessageId), parentMessage: link(r, r.parentMessageId) }));
+  return rows.map((r) => shape(r, { quotedMessage: link(r, r.quotedMessageId), parentMessage: link(r, r.parentMessageId), review }));
 }
 
 /** The copy of a hydrated message that may go to everyone in the room and to webhooks: nobody's

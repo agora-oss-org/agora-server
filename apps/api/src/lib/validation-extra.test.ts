@@ -64,7 +64,8 @@ describe("collection + report schemas", () => {
   it("createReport requires targetType enum + uuid targetId + reason", () => {
     expect(ok(createReportSchema, { targetType: "entity", targetId: UUID, reason: "spam" })).toBe(true);
     expect(ok(createReportSchema, { targetType: "comment", targetId: UUID, reason: "x" })).toBe(true);
-    expect(ok(createReportSchema, { targetType: "message", targetId: UUID, reason: "x" })).toBe(false); // not in enum
+    expect(ok(createReportSchema, { targetType: "message", targetId: UUID, reason: "x" })).toBe(true);
+    expect(ok(createReportSchema, { targetType: "user", targetId: UUID, reason: "x" })).toBe(false); // not in enum
     expect(ok(createReportSchema, { targetType: "entity", targetId: UUID })).toBe(false); // reason required
   });
 });

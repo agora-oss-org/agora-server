@@ -111,6 +111,17 @@ null for everyone but project admins, and a deleted one has the same blanked sha
 `userReactions` is the viewer's own, and `[]` in socket events and webhooks. Built by
 `hydrateMessages` (`apps/api/src/lib/chat-messages.ts`) for the list, send, edit and `lastMessage`.
 
+## Report
+`id, projectId, spaceId?, targetId, targetType(entity|comment|message), reporterCount,
+userReports[{ id, userId?, reason, details?, createdAt }], status(pending|on-hold|escalated|dismissed|actioned),
+actionTaken?, target?, space?, createdAt, updatedAt, deletedAt?`, from `GET /reports/moderated`. One item is
+one target's reports that are open together, or were handled together. `target` is the reported ChatMessage
+in full, also when its author deleted it or a moderator removed it; null for entities and comments, and when
+the message is gone. `on-hold` and `escalated` are never set. An item also carries the fields of the
+single report below, taken from its first report.
+`POST /reports`, `/reports/pending` and `/reports/resolved` use the single report: `id, projectId, reporterId?,
+targetType, targetId, spaceId?, reason, details?, resolvedAt?, resolvedById?, createdAt, author?, reporter?`.
+
 ## Follow
 `id, projectId, followerId, followedId, createdAt`
 

@@ -17,7 +17,8 @@ export type ModerationDecision = "approved" | "removed";
 export const reportsKey = (status: ReportStatus, page: number) => ["reports", status, page] as const;
 
 export function listReports(status: ReportStatus, page: number) {
-  return api<PaginatedResponse<Report>>(`/reports/${status}`, { query: { page } });
+  // One row per report. /reports/moderated is the SDK's list: grouped by target, open ones included.
+  return api<PaginatedResponse<Report>>(status === "moderated" ? "/reports/resolved" : "/reports/pending", { query: { page } });
 }
 
 /** Fetch a moderatable target's content by type + id (for the review panels). Only entity/comment
@@ -91,6 +92,14 @@ function resolveReports(spaceId: string, report: Report) {
  * space) use the operator-only /reports/:id/resolve endpoint (operators have the god-view).
  */
 export async function actOnReport(report: Report, action: ModerationDecision | "dismiss", reason?: string) {
+  if (report.spaceId && report.targetType === "message") {
+    // One call does both. Keeping a message is dismissing its report: there is nothing to approve.
+    await api(`/spaces/${report.spaceId}/chat/reports/${report.id}`, {
+      method: "PATCH",
+      body: action === "removed" ? { actions: ["remove-message"], ...(reason ? { reason } : {}) } : { actions: ["dismiss"], ...(reason ? { summary: reason } : {}) },
+    });
+    return;
+  }
   if (report.spaceId) {
     if (action !== "dismiss") await moderateContent(report.spaceId, report, action, reason);
     await resolveReports(report.spaceId, report);

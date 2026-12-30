@@ -130,6 +130,8 @@ describe("shapeChatMessage", () => {
   });
 
   it("blanks content/gif when user-deleted", () => {
+    const review = shapeChatMessage({ ...base, content: "words", userDeletedAt: D }, { review: true });
+    expect([review.content, review.userDeletedAt]).toEqual(["words", D.toISOString()]); // the report view only
     const m = shapeChatMessage({ ...base, userDeletedAt: D });
     expect(m.content).toBeNull();
     expect(m.gif).toBeNull();

@@ -269,11 +269,37 @@ export const tableRowBodySchema = z.object({
 
 // ─── reports ─────────────────────────────────────────────────────────────────
 export const createReportSchema = z.object({
-  targetType: z.enum(["entity", "comment"]),
+  targetType: z.enum(["entity", "comment", "message"]),
   targetId: z.string().uuid(),
   reason: z.string().min(1).max(100),
   details: z.string().max(2000).optional(),
+  // Ignored for a message: the server takes the space from the message's own conversation.
   spaceId: z.string().uuid().optional(),
+});
+
+export const REPORT_STATUSES = ["pending", "on-hold", "escalated", "dismissed", "actioned"] as const;
+
+// Query of GET /reports/moderated (SDK useFetchModeratedReports). An absent filter can arrive as "",
+// "null" or "undefined"; anything else unknown is refused, so a typo never widens the list.
+const absent = (v: unknown) => (v === "" || v === "null" || v === "undefined" ? undefined : v);
+export const moderatedReportsQuerySchema = z.object({
+  spaceId: z.preprocess(absent, z.string().uuid().optional()),
+  targetType: z.preprocess(absent, z.enum(["entity", "comment", "message"]).optional()),
+  status: z.preprocess(absent, z.enum(REPORT_STATUSES).optional()),
+  sortBy: z.preprocess(absent, z.enum(["new", "old"]).default("new")),
+});
+
+// PATCH /spaces/:id/chat/reports/:reportId (SDK useHandleSpaceChatReport). `messageId`, `userId` and
+// `actingUserId` choose nothing: the server reads all three from the report and the token, and refuses a
+// request whose values disagree.
+export const handleChatReportSchema = z.object({
+  actions: z.array(z.enum(["remove-message", "ban-user", "dismiss"])).min(1).max(3)
+    .refine((a) => !a.includes("dismiss") || a.every((x) => x === "dismiss"), { message: "Cannot combine 'dismiss' with other actions" }),
+  messageId: z.string().uuid().nullish(),
+  userId: z.string().uuid().nullish(),
+  actingUserId: z.string().uuid().nullish(),
+  summary: z.string().max(2000).nullish(),
+  reason: z.string().max(500).nullish(),
 });
 
 // ─── auth ──────────────────────────────────────────────────────────────────

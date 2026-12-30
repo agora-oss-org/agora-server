@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **`GET /reports/moderated` is the SDK's list.** It ignored the filters `useFetchModeratedReports` sends and
+  returned resolved reports only, so a moderator's app never saw an open one. It now honours `spaceId`,
+  `targetType`, `status` and `sortBy`, returns open and handled reports, and groups them by target
+  (`userReports`, `reporterCount`, `status`, `actionTaken`, `target`, `space`). The old list, one row per
+  resolved report, is `GET /reports/resolved`; the admin app uses it. Migration `0069` adds
+  `reports.resolution` and `reports.action_taken`; reports resolved earlier read as `actioned`.
 - **One conversation per space** (migration `0067`, a unique index). Two people opening a space's chat
   first at the same moment could each create one and split it; now one is created and both get it.
   **On upgrade**, a space that already has several keeps one: a conversation created by the space's
@@ -27,6 +33,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   never resolves, and a non-UUID is `404 spaces/member-not-found` instead of a `500`.
 
 ### Added
+- **Reporting a chat message through `POST /reports`** (`targetType: "message"`), which the SDK's
+  `useCreateReport` sends and the server refused. The report carries the space of the space's chat it came
+  from, so its moderators get it. Reporting the same message again returns the open report.
+- **`PATCH /spaces/:id/chat/reports/:reportId`**, the route the SDK's `useHandleSpaceChatReport` calls:
+  a space's moderators remove the message, ban its author from the space, or dismiss. A moderator sees the
+  reported message in full even after its author deleted it.
 - **Chat messages carry `user`, `quotedMessage` and `parentMessage`** in the list, send and edit responses, the
   `message:created` event and the inbox's `lastMessage`, as the SDK's `ChatMessage` requires. Until now no
   message had an author's name or avatar, and your own lost its name once the server confirmed it.
@@ -49,11 +61,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `404 spaces/member-not-found`. Idempotent. Returns `{ message, membership: { id, status } }`.
 
 ### Security
+- **A chat message can be reported only by someone who can see it.** The conversation route stored whatever
+  message id it was given, so a member of any conversation could report another's messages.
+- **Nobody sees a report about their own chat message.** A space moderator or project admin whose message was
+  reported would have been shown who reported it, and could have closed the report.
 - **A chat message id works only inside its own conversation.** The reaction toggle, `parentMessageId` and
   `quotedMessageId` took any message's id, so from a group of their own someone banned from a space could
   react to its messages, read their reaction counts back and raise their reply counts. A reaction is now
   `404 chat/message-not-found`, a parent or quote `400 chat/invalid-parent` / `chat/invalid-quote`; a
   moderator-removed message is refused the same way, and links stored earlier are not followed.
+- **`PATCH /reports/:id/resolve` with `removed` removes a reported chat message.** It closed the report and left
+  the message up.
 - **A moderator-removed message no longer shows as the inbox's `lastMessage`.**
 - **A deleted or removed chat message can't be edited** (`400 chat/message-deleted` / `chat/message-removed`).
   The edit was broadcast, which put words back on it for everyone in the room.

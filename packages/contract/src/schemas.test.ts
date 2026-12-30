@@ -4,7 +4,7 @@ import {
   createEntitySchema,
   updateEntitySchema,
   createCommentSchema,
-  createReportSchema,
+  createReportSchema, handleChatReportSchema, moderatedReportsQuerySchema,
   createSpaceSchema,
   sendMessageSchema,
   rankParamsSchema,
@@ -72,17 +72,45 @@ describe("createCommentSchema", () => {
   });
 });
 
-describe("createReportSchema — entity/comment only", () => {
-  it("accepts entity and comment targets", () => {
+describe("createReportSchema", () => {
+  it("accepts entity, comment and message targets, as the SDK sends them", () => {
     expect(createReportSchema.safeParse({ targetType: "entity", targetId: UUID, reason: "spam" }).success).toBe(true);
     expect(createReportSchema.safeParse({ targetType: "comment", targetId: UUID, reason: "spam" }).success).toBe(true);
+    expect(createReportSchema.safeParse({ targetType: "message", targetId: UUID, reason: "spam" }).success).toBe(true);
   });
-  it("rejects a message target (messages report through the chat endpoint, not POST /reports)", () => {
-    expect(createReportSchema.safeParse({ targetType: "message", targetId: UUID, reason: "x" }).success).toBe(false);
+  it("rejects any other target type, and a target id that is not a uuid", () => {
+    expect(createReportSchema.safeParse({ targetType: "user", targetId: UUID, reason: "x" }).success).toBe(false);
+    expect(createReportSchema.safeParse({ targetType: "message", targetId: "nope", reason: "x" }).success).toBe(false);
   });
   it("requires a non-empty reason within the length cap", () => {
     expect(createReportSchema.safeParse({ targetType: "entity", targetId: UUID, reason: "" }).success).toBe(false);
     expect(createReportSchema.safeParse({ targetType: "entity", targetId: UUID, reason: "a".repeat(101) }).success).toBe(false);
+  });
+});
+
+describe("handleChatReportSchema", () => {
+  const ok = (body: unknown) => handleChatReportSchema.safeParse(body).success;
+  it("accepts each action, and a removal with a ban", () => {
+    for (const a of ["remove-message", "ban-user", "dismiss"]) expect(ok({ actions: [a] })).toBe(true);
+    expect(ok({ actions: ["remove-message", "ban-user"], messageId: UUID, userId: UUID, summary: "s", reason: "r", actingUserId: UUID })).toBe(true);
+  });
+  it("refuses no action, an unknown one, and dismiss with anything else", () => {
+    expect(ok({})).toBe(false);
+    expect(ok({ actions: [] })).toBe(false);
+    expect(ok({ actions: ["remove-entity"] })).toBe(false);
+    expect(ok({ actions: ["dismiss", "ban-user"] })).toBe(false);
+  });
+});
+
+describe("moderatedReportsQuerySchema", () => {
+  it("defaults to newest first and reads an absent filter in any of its spellings", () => {
+    expect(moderatedReportsQuerySchema.parse({})).toEqual({ sortBy: "new" });
+    expect(moderatedReportsQuerySchema.parse({ spaceId: "null", targetType: "undefined", status: "" })).toEqual({ sortBy: "new" });
+  });
+  it("refuses an unknown filter value instead of ignoring it", () => {
+    for (const q of [{ status: "resolved" }, { targetType: "user" }, { spaceId: "x" }, { sortBy: "top" }]) {
+      expect(moderatedReportsQuerySchema.safeParse(q).success).toBe(false);
+    }
   });
 });
 

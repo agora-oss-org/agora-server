@@ -295,6 +295,7 @@ content is reachable anonymously.
 | PATCH | `/spaces/:id/comments/:id/moderation` | ✅ |
 | PATCH | `/spaces/:id/reports/entity/:id` | ✅ |
 | PATCH | `/spaces/:id/reports/comment/:id` | ✅ |
+| PATCH | `/spaces/:id/chat/reports/:reportId` (body `{ actions: ("remove-message"\|"ban-user"\|"dismiss")[], messageId?, userId?, actingUserId?, summary?, reason? }` → `{ message, code: "report/handled" }`) | ✅ — owner, active admins/moderators and project admins. The message and the person banned come from the report; a `messageId` / `userId` that disagrees is `400 reports/target-mismatch` / `reports/user-not-author`, an `actingUserId` that isn't the caller `403 reports/acting-user-mismatch`. `dismiss` stands alone. All or nothing: a refused ban (same rules and codes as `…/ban`) changes nothing. `reason` becomes the message's `moderationReason`, `summary` the report's `actionTaken`. Emits `message:removed`. A report in another space, or about the caller's own message, is `404 reports/not-found` |
 
 ### events
 Community events with RSVPs, invites, and co-hosts (Agora extension, SDK-derived — not yet
@@ -351,7 +352,7 @@ lock). Removing the last host is rejected (`400 events/last-host`); a hidden gue
 | PATCH | `/chat/conversations/:id/messages/:id` (author only → the full `ChatMessage`; `400 chat/message-deleted` / `chat/message-removed`) | ✅ |
 | DELETE | `/chat/conversations/:id/messages/:id` | ✅ |
 | POST | `/chat/conversations/:id/messages/:id/reactions` (toggle; body `{ emoji }`, exactly one visible character: `400 chat/invalid-emoji`. → `{ reactionCounts, userReactions, delta: 1\|-1 }`, `userReactions` being the caller's full set after it. `404 chat/message-not-found` unless the message is in this conversation) | ✅ |
-| POST | `/chat/conversations/:id/messages/:id/report` | ✅ |
+| POST | `/chat/conversations/:id/messages/:id/report` | older clients (the SDK uses `POST /reports`); same rules, answers `{ success: true }` |
 | GET | `/chat/spaces/:id/conversation` (older clients; the same handler as `GET /spaces/:id/conversation`, which the SDK calls) | 🔶 |
 
 **Access.** Every `/chat/conversations/:id*` route needs an active conversation membership
@@ -430,16 +431,30 @@ is unconditionally `[]`. The real engine is a separate future spec.
 ### reports
 | Method | Path | Status |
 |---|---|---|
-| POST | `/reports` | ✅ |
-| GET | `/reports/pending` | 🔶 |
-| GET | `/reports/moderated` | ✅ |
+| POST | `/reports` (`{ targetType: "entity"\|"comment"\|"message", targetId, reason, details? }`) | ✅ |
+| GET | `/reports/moderated?spaceId=&targetType=&status=&sortBy=new\|old&page=&limit=` | ✅ |
+| GET | `/reports/pending`, `/reports/resolved` | 🔶 (admin app) |
+| PATCH | `/reports/:id/resolve` | 🔶 (admin app) |
 
-> `GET /reports/pending` + `GET /reports/moderated` are **role-scoped** (Agora admin extension, not
-> in the SDK): a deployment **operator** (env `OPERATOR_USER_IDS`/`OPERATOR_EMAILS`, surfaced as
+> **Reporting a chat message.** The space comes from the message's conversation (a `spaceId` in the body
+> is ignored; a direct or group message has none). The reporter must be able to see the message:
+> `403 chat/not-a-member` without access to the conversation, `404 chat/message-not-found` when it is
+> deleted, removed or not there, `400 reports/self-report` for their own. Someone whose report on it is
+> still open gets that report back with `200` instead of a second one.
+>
+> **`GET /reports/moderated`** answers the SDK's `Report` (`docs/MODELS.md`): one item per target with
+> everyone who reported it, open and handled alike unless `status` is given. A `spaceId` the caller
+> doesn't moderate is `403 reports/forbidden`. Direct and group messages' reports are not in it. It is the
+> **only** read that serves a chat message's content after its author deleted it.
+>
+> **Nobody sees a report about their own chat message**, whatever their role: it names the reporter.
+
+> All three lists are **role-scoped** (`/pending` and `/resolved` are Agora admin extensions, one row per
+> report): a deployment **operator** (env `OPERATOR_USER_IDS`/`OPERATOR_EMAILS`, surfaced as
 > `AuthUser.isOperator` / the JWT `operator` claim) **or a project owner/admin** (`project_roles`
 > grant, surfaced as `AuthUser.isProjectOwner`/`isProjectAdmin` / the JWT `powner`/`padmin` claims)
 > sees every report in the project; any other user sees only reports filed against spaces they own or
-> moderate. `PATCH /reports/:id/resolve` is likewise project-admin-gated. Both lists paginate
+> moderate. `PATCH /reports/:id/resolve` is likewise project-admin-gated. The lists paginate
 > `{ data, pagination }`.
 
 ### search

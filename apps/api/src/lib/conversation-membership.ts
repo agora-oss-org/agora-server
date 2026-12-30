@@ -6,7 +6,7 @@ import { closeConversationRoom, emitMemberLeft, emitToConversation, evictFromCon
 import type { ConversationMemberRow } from "./conversation-access.js";
 import { shapeConversationMember, shapeUser } from "./shape.js";
 
-type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
+export type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
 
 /** Tell the room someone joined; returns the shaped member (with `user`) for the caller's own reply.
  *  Mute state is private to its owner, so the broadcast leaves it out. */

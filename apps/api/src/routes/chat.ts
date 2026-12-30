@@ -9,7 +9,7 @@ import { Errors } from "../http/errors.js";
 import { requireAuth } from "../middleware/auth.js";
 import { getDb } from "../db/index.js";
 import {
-  conversations, conversationMembers, chatMessages, reports, profiles,
+  conversations, conversationMembers, chatMessages, profiles,
 } from "../db/schema/index.js";
 import { shapeConversation, shapeConversationMember, shapeUser, shapeConversationPreview, pickOtherMembers } from "../lib/shape.js";
 import {
@@ -36,6 +36,7 @@ import { spaceRepGate } from "../middleware/space-rep.js";
 import { enrichSpaceReputation } from "../lib/space-reputation-enrich.js";
 import { activeSpaceRole, respondWithSpaceConversation } from "../lib/space-conversation.js";
 import { conversationRecipientIds, countConversationMembers, effectiveRole, findConversationAccess, hasConversationAccess } from "../lib/conversation-access.js";
+import { fileMessageReport } from "../lib/reports.js";
 import { announceMemberJoined, endConversationAccess } from "../lib/conversation-membership.js";
 
 type ConversationRow = typeof conversations.$inferSelect;
@@ -501,13 +502,14 @@ export const chatRoutes = new Hono<{ Variables: Variables }>()
     emitToConversation(convo.id, "message:reaction", { messageId, conversationId: convo.id, emoji, userId: viewer.userId, delta, reactionCounts });
     return c.json(toggled);
   })
+  // The SDK reports through POST /reports with targetType "message"; this path stays for older clients.
   .post("/conversations/:id/messages/:messageId/report", requireAuth, async (c) => {
     const convo = await getConversation(c);
     await requireMember(c, convo.id);
     const body = parseBody(reportMessageSchema, await c.req.json().catch(() => ({})), "chat");
-    await getDb().insert(reports).values({
-      projectId: c.var.projectId, reporterId: c.var.auth!.userId,
-      targetType: "message", targetId: c.req.param("messageId"), reason: body.reason, details: body.details,
+    await fileMessageReport({
+      projectId: c.var.projectId, reporter: await viewerOf(c), conversationId: convo.id,
+      messageId: c.req.param("messageId"), reason: body.reason, details: body.details,
     });
     return c.json({ success: true }, 201);
   })

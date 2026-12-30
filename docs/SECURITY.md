@@ -169,6 +169,11 @@ How Agora is *designed* to be secure — useful context for both operators and r
   all authorization (ownership, space roles, operator/steward checks, moderation visibility) is enforced
   **in the request handlers**, not in the database. Treat the API as the only thing standing between a
   client and the data.
+- **Chat reports reach only those who handle them.** Reporting needs access to the message; a report on a
+  space's chat goes to that space's owner, active admins and moderators, and project admins, and one on a
+  direct or group message to project admins. The person reported never sees the report, whatever their role,
+  because it names the reporter. `GET /reports/moderated` is the only route that serves a chat message's
+  content after its author deleted it (`apps/api/src/lib/reports.ts`).
 - **Private by default (auth wall).** Every `/v7/:projectId/*` request requires an authenticated
   account. The gate is `authWall` (`packages/core/src/middleware/auth.ts`), mounted group-wide; its
   `AUTH_WALL_ALLOWLIST` constant is the API's entire anonymous surface (the pre-sign-in flows:

@@ -144,6 +144,32 @@ export interface Report {
   reporter?: UserSummary | null; // the flagger (who filed the report)
 }
 
+export type ReportStatus = "pending" | "on-hold" | "escalated" | "dismissed" | "actioned";
+
+export interface ReportUserReport {
+  id: string;
+  userId: string | null; // null once the reporter's account is gone
+  reason: string;
+  details: string | null;
+  createdAt: string;
+}
+
+// An item of GET /reports/moderated: everything people reported about one target that was still open
+// together, or was handled together. Extends Report (its first report) for clients of the older shape.
+// Only for those handling reports: `userReports` names the reporters.
+export interface ModeratedReport extends Report {
+  reporterCount: number;
+  userReports: ReportUserReport[];
+  status: ReportStatus;
+  actionTaken: string | null;
+  // A reported message in full, even when its author has deleted it. Null for entities and comments,
+  // which have their own reads, and when the message is gone.
+  target: Record<string, unknown> | null;
+  space: Record<string, unknown> | null;
+  updatedAt: string;
+  deletedAt: string | null;
+}
+
 // Auth identity attached to a request (set by middleware, returned in some payloads).
 export interface AuthContext {
   userId: string; // Agora profile id

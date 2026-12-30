@@ -86,10 +86,10 @@ Source: `packages/core/src/hooks/relationships/blocks/`.
 
 - [ ] `PATCH /spaces/:spaceId/entities/:entityId/nsfw` — `useSetSpaceEntityNsfw`. Body read:
       `{ nsfw: boolean }`. No `nsfw` field exists anywhere in the server today.
-- [ ] `PATCH /spaces/:spaceId/chat/reports/:reportId` — `useHandleSpaceChatReport`. Body read:
+- [x] `PATCH /spaces/:spaceId/chat/reports/:reportId` — `useHandleSpaceChatReport`. Body read:
       `{ messageId, actions, summary, userId, reason, actingUserId }`. The server has the
       matching routes for entity and comment reports (`/spaces/:id/reports/entity/:entityId`,
-      `…/comment/:commentId`) but not for chat.
+      `…/comment/:commentId`) and, since migration `0069`, this one.
 
 ### Auth
 
