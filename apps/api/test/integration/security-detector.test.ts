@@ -375,7 +375,9 @@ describe("security detector", () => {
       let seen: unknown;
       alerts.mockImplementation(async (id) => { seen = { flags: (await flags(id)).length, lease: (await runRow(id))!.leaseOwner }; });
       await detectProject(projectId, NOW);
-      expect(alerts.mock.calls).toEqual([[projectId, NOW]]);
+      expect(alerts.mock.calls).toEqual([[projectId, expect.any(Date)]]);
+      // The time it is by then, not the run's start: how long a run took must not age its send attempts.
+      expect(alerts.mock.calls[0]![1].getTime()).toBeGreaterThan(NOW.getTime());
       expect(seen).toEqual({ flags: 1, lease: null });
     });
 

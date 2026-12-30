@@ -1,5 +1,5 @@
-// Signal-ledger read API, mounted at /v7/:projectId/admin/security. Read-only; both routes are gated by
-// requireLedgerReader and always scoped to the request's project.
+// Signal-ledger read API and the security alert test, mounted at /v7/:projectId/admin/security. Every route
+// is gated by requireLedgerReader and scoped to the request's project.
 import { Hono, type Context } from "hono";
 import { and, count, desc, eq, sql, type SQL } from "drizzle-orm";
 import type { z } from "zod";
@@ -9,6 +9,8 @@ import { securityActivityHourly, securityEvents } from "../db/schema/index.js";
 import type { Variables } from "../http/context.js";
 import { paginate, readPagination } from "../http/envelope.js";
 import { Errors } from "../http/errors.js";
+import { assertSettingsWritable, requireProjectOwner } from "../lib/project-roles.js";
+import { sendTestAlert } from "../lib/security-alerts.js";
 import { requireLedgerReader } from "../lib/security-ledger-access.js";
 import { shapeSecurityActivity, shapeSecurityEvent } from "../lib/shape-security.js";
 import { requireAuth } from "../middleware/auth.js";
@@ -22,6 +24,19 @@ function parseFilters<Output>(schema: z.ZodType<Output, z.ZodTypeDef, unknown>, 
     throw Errors.badRequest("security/invalid-filter", issue?.message ?? "Invalid filter", field || undefined);
   }
   return result.data;
+}
+
+const ALERT_TEST_INTERVAL_MS = 10_000;
+const lastAlertTest = new Map<string, number>();
+
+/** One test alert per project per 10 s in this process, so the button can't be used to hammer a target. */
+function assertAlertTestAllowed(projectId: string): void {
+  const now = performance.now();
+  for (const [id, at] of lastAlertTest) if (now - at >= ALERT_TEST_INTERVAL_MS) lastAlertTest.delete(id);
+  if (lastAlertTest.has(projectId)) {
+    throw Errors.tooManyRequests("security/alert-test-too-soon", "Wait a few seconds before sending another test alert");
+  }
+  lastAlertTest.set(projectId, now);
 }
 
 export const adminSecurityRoutes = new Hono<{ Variables: Variables }>()
@@ -73,4 +88,13 @@ export const adminSecurityRoutes = new Hono<{ Variables: Variables }>()
       getDb().select({ n: count() }).from(t).where(where),
     ]);
     return c.json(paginate(rows.map(shapeSecurityActivity), total?.n ?? 0, page, limit));
+  })
+  // POST /admin/security/alerts/test — sends a marked sample to the saved alert target. Owner only. A
+  // failed send is a 200 that says why in one of a few fixed phrases.
+  .post("/alerts/test", requireAuth, async (c) => {
+    requireLedgerReader(c);
+    requireProjectOwner(c);
+    assertSettingsWritable(c);
+    assertAlertTestAllowed(c.var.projectId);
+    return c.json(await sendTestAlert(c.var.projectId));
   });

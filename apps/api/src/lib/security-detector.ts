@@ -6,14 +6,16 @@
 // `info`/`error` lines never name a subject.
 import { randomUUID } from "node:crypto";
 import { and, eq, isNull, lte, or, sql } from "drizzle-orm";
-import { FLAG_SEVERITIES, type FlagSeverity, type ResolvedSecurityConfig, type SecurityRuleKey } from "@agora-server/contract";
+import { type FlagSeverity, type ResolvedSecurityConfig, type SecurityRuleKey } from "@agora-server/contract";
 import { getDb, resolveDbFor, runWithDb } from "../db/index.js";
 import { projects, securityDetectorRuns, securityFlags } from "../db/schema/index.js";
+import { clockFrom } from "./clock.js";
 import { logger } from "./logger.js";
 import { sendAlertsForProject } from "./security-alerts.js";
 import { getSecurityConfig } from "./security-config.js";
 import { runnableRules } from "./security-rules/registry.js";
 import type { Rule, RuleContext, RuleMatch } from "./security-rules/types.js";
+import { severityRank } from "./security-severity.js";
 import { securityFlagsRaisedTotal, securityRuleFailuresTotal } from "./telemetry.js";
 
 const LEASE_MS = 5 * 60_000;
@@ -34,12 +36,6 @@ export type ProjectDetection = {
   /** Rules that hit SUBJECT_LIMIT, so there may be more subjects than were flagged. */
   rowsCapped: number;
 };
-
-/** A clock that reads `now` at this moment and runs on from there. */
-function clockFrom(now: Date): () => Date {
-  const began = performance.now();
-  return () => new Date(now.getTime() + performance.now() - began);
-}
 
 /** Checks every project, each at the time the sweep reaches it: on the sweep's start time a slow sweep
  *  would take leases that have already expired and overwrite newer results. One that fails is logged and
@@ -112,7 +108,7 @@ export async function detectProject(
   }
 
   try {
-    await sendAlertsForProject(projectId, now);
+    await sendAlertsForProject(projectId, clock());
   } catch (err) {
     logger.error("sending security alerts failed");
     logger.debug({ err, projectId }, "sending security alerts failed");
@@ -157,10 +153,6 @@ function runRule(rule: Rule, ctx: RuleContext): Promise<RuleMatch[]> {
     return runWithDb(tx, () => rule.run(ctx));
   });
 }
-
-/** SQL for a severity's rank, lowest first. */
-const severityRank = (severity: ReturnType<typeof sql>) =>
-  sql`array_position(array[${sql.join(FLAG_SEVERITIES.map((s) => sql`${s}::text`), sql`, `)}], ${severity})`;
 
 /** Raises a flag for the match, or updates the open one. Does nothing while a dismissal of the same
  *  subject holds. One statement, so overlapping runs can't raise two. True when a new flag was raised. */

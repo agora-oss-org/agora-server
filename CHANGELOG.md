@@ -145,8 +145,7 @@ For client authors:
 
 ### Added
 - **Security detection, the database side** (migration `0078`): tables `security_flags`, `security_detector_runs`
-  and `security_alert_deliveries`, and the `projects.security_config` column. Nothing sends an alert
-  yet. The API's role must own the new tables: if you migrate as another role, change their owner afterwards.
+  and `security_alert_deliveries`, and the `projects.security_config` column. The API's role must own the new tables: if you migrate as another role, change their owner afterwards.
 - **Security detection, the checker**: `POST /internal/cron/security-detect` (and `scripts/security-detect.mjs`)
   runs each project's detection rules over the signal ledger and writes `security_flags`. A flag is updated while
   its rule keeps matching, expires after 24 hours without a match, and is not raised again for a dismissed subject
@@ -156,10 +155,13 @@ For client authors:
 - **`GET` / `PATCH /settings/security`**: per-project security-detection settings (each rule's switch, severity and
   thresholds, public mail domains, alert cooldown and alert target). Reading needs a ledger reader, saving a project
   owner who is not settings-read-only. The alert URL, secret and token are never returned, and pointing the URL at
-  another origin drops the stored secret and token. The checker uses the rule
-  settings; the alert target and cooldown are only stored for now, and nothing is sent yet.
-- `SECURITY_ALERT_ALLOW_PRIVATE_TARGETS` (default `false`): will let security alert webhooks reach private
-  addresses. Anything other than `true`, `false` or empty stops the server at boot.
+  another origin drops the stored secret and token.
+- **Security alerts**: new medium and high flags are sent to the project's alert target as signed JSON, a Slack
+  message or an ntfy notification, at most one per rule per cooldown (30 minutes by default). A failed alert is
+  retried on later runs, up to 5 attempts. Nothing is sent until a target is configured. **Alerts carry IP addresses
+  and emails to that target**, which may be a third party. `POST /admin/security/alerts/test` (project owner) sends a
+  sample. Formats and payload: `docs/MANIFEST.md`, *admin/security*.
+- `SECURITY_ALERT_ALLOW_PRIVATE_TARGETS` (default `false`): lets security alerts reach private addresses. Anything other than `true`, `false` or empty stops the server at boot.
 - **Signal ledger reads take `ipRange`** (CIDR, IPv4 or IPv6) on `GET /admin/security/events` and `/activity`.
 - **`token_reuse_detected` records why:** `detail.reason` is `rotated` or `revoked`.
 - **The auth user carries `settingsReadonly`** (sign-in, sign-up and token refresh responses).
