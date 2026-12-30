@@ -3,13 +3,14 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
+import { SignJWT } from "jose";
 import {
   _activityBucketCount,
   _resetSecurityActivity,
   flushSecurityActivity,
   recordActivity,
 } from "@agora/core/lib/security-activity";
-import { api, base, createProject, createUser, deleteProject } from "./helpers.js";
+import { api, base, createProject, createUser, deleteProject, signToken } from "./helpers.js";
 import { getDb } from "../../src/db/index.js";
 import { securityActivityHourly } from "../../src/db/schema/index.js";
 import { env } from "../../src/lib/env.js";
@@ -84,6 +85,36 @@ describe("security activity counters (integration)", () => {
     expect((await list()).status).toBe(429);
     await flushSecurityActivity();
     expect(await totals({ isWrite: false, profileId: null })).toMatchObject({ requests: 1, rateLimited: 1 });
+  });
+
+  it("counts a suspended account's blocked requests under that account", async () => {
+    const suspended = await createUser(projectId);
+    const operator = await createUser(projectId);
+    const suspend = await api("POST", `${base(projectId)}/users/${suspended.id}/suspend`, {
+      token: await signToken(operator.id, "visitor", true), body: { reason: "spam" },
+    });
+    expect(suspend.status).toBe(201);
+
+    const res = await api("GET", `${base(projectId)}/entities`, { token: suspended.token, headers });
+    expect(res.status).toBe(403);
+    expect(res.body.code).toBe("auth/suspended");
+    expect(res.body).not.toHaveProperty("data");
+    await flushSecurityActivity();
+    expect(await totals({ isWrite: false, profileId: suspended.id })).toMatchObject({ requests: 1, denied: 1 });
+  });
+
+  it("never takes an account id from a token it could not verify", async () => {
+    const before = await totals({ isWrite: false, profileId: null });
+    const target = await createUser(projectId);
+    const forged = await new SignJWT({ role: "visitor", pid: projectId })
+      .setProtectedHeader({ alg: "HS256" }).setSubject(target.id).setExpirationTime("1h")
+      .sign(new TextEncoder().encode("not-the-server-secret-not-the-server-secret"));
+    for (const token of ["garbage", forged]) {
+      expect((await api("GET", `${base(projectId)}/entities`, { token, headers })).status).toBe(401);
+    }
+    await flushSecurityActivity();
+    expect((await totals({ isWrite: false, profileId: null })).denied).toBe(before.denied + 2);
+    expect((await totals({ isWrite: false, profileId: target.id })).requests).toBe(0);
   });
 
   it("drops a bucket for a project that does not exist", async () => {

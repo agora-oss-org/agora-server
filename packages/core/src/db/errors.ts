@@ -30,3 +30,11 @@ export function isDbConnectionError(err: unknown): boolean {
   const code = (err as { code?: unknown } | null | undefined)?.code;
   return typeof code === "string" && CONNECTION_ERROR_CODES.has(code);
 }
+
+/** Postgres `foreign_key_violation`. Drizzle wraps the driver error, so walk the cause chain. */
+export function isForeignKeyViolation(e: unknown): boolean {
+  for (let cur = e; cur != null; cur = (cur as { cause?: unknown }).cause) {
+    if ((cur as { code?: unknown }).code === "23503") return true;
+  }
+  return false;
+}

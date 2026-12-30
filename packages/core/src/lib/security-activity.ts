@@ -6,6 +6,7 @@
 // The key contains a value the client can influence (the IP), so the map has a hard cap: at the cap new keys are dropped, counted and logged. A crash loses at most
 // the unflushed window.
 import { sql } from "drizzle-orm";
+import { isForeignKeyViolation } from "../db/errors.js";
 import { resolveDbFor } from "../db/index.js";
 import { logger } from "./logger.js";
 
@@ -147,14 +148,6 @@ function mergeBack(key: string, b: Bucket): void {
   } else {
     reportDropped(b.requests);
   }
-}
-
-/** Postgres `foreign_key_violation`. Drizzle wraps the driver error, so walk the cause chain. */
-function isForeignKeyViolation(e: unknown): boolean {
-  for (let cur = e; cur != null; cur = (cur as { cause?: unknown }).cause) {
-    if ((cur as { code?: unknown }).code === "23503") return true;
-  }
-  return false;
 }
 
 let flushing = false;

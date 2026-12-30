@@ -30,11 +30,27 @@ function app(vars: Partial<Variables> = {}) {
   a.all("/v7/*", (c) => {
     if (vars.projectId) c.set("projectId", vars.projectId);
     if (vars.auth) c.set("auth", vars.auth);
+    if (vars.ledgerProfileId) {
+      c.set("ledgerProfileId", vars.ledgerProfileId);
+      return c.body(null, 403);
+    }
     if (c.req.header("x-test-limited")) return c.body(null, 429);
     if (c.req.path.endsWith("/throw")) throw new Error("boom");
     return c.body(null, 200);
   });
   return a;
+}
+
+/** Flush to a stub; the first bucket's requests, denied, not_found, rate_limited, errors. */
+async function flushedCounters() {
+  const execute = vi.fn<(query: SQL) => Promise<unknown>>().mockResolvedValue([]);
+  setDbResolver(async () => ({ execute }) as unknown as Db);
+  try {
+    await activity.flushSecurityActivity();
+  } finally {
+    resetDbResolver();
+  }
+  return new PgDialect().sqlToQuery(execute.mock.calls[0]![0]).params.slice(6);
 }
 
 beforeEach(() => {
@@ -53,6 +69,12 @@ describe("countActivity", () => {
     expect(recordActivity.mock.calls).toEqual([[{
       projectId: P1, profileId: USER, ip: "203.0.113.9", routeClass: "entities", isWrite: false, status: 200,
     }]]);
+  });
+
+  it("counts a suspended account's rejected request under that account", async () => {
+    await app({ projectId: P1, ledgerProfileId: USER }).request(`/v7/${P1}/entities`);
+    expect(recordActivity.mock.calls).toEqual([[expect.objectContaining({ profileId: USER, status: 403 })]]);
+    expect(await flushedCounters()).toEqual([1, 1, 0, 0, 0]);
   });
 
   it("uses the token's project on a root-mounted route", async () => {
@@ -116,15 +138,7 @@ describe("a project id that comes only from the path", () => {
     expect(recordActivity.mock.calls).toEqual([[expect.objectContaining({ projectId: P1, status: 429 })]]);
     // Same key as the resolved (anonymous) request, so it joins that bucket; the flush carries the 429.
     expect(activity._activityBucketCount()).toBe(1);
-    const execute = vi.fn<(query: SQL) => Promise<unknown>>().mockResolvedValue([]);
-    setDbResolver(async () => ({ execute }) as unknown as Db);
-    try {
-      await activity.flushSecurityActivity();
-    } finally {
-      resetDbResolver();
-    }
-    // requests, denied, not_found, rate_limited, errors
-    expect(new PgDialect().sqlToQuery(execute.mock.calls[0]![0]).params.slice(6)).toEqual([2, 0, 0, 1, 0]);
+    expect(await flushedCounters()).toEqual([2, 0, 0, 1, 0]);
   });
 
   it("cannot fill the bucket map with made-up ids", async () => {
