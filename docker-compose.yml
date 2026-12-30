@@ -407,6 +407,9 @@ services:
     image: agora-proxy
     environment:
       SERVER_NAME: ${SERVER_NAME:-localhost}
+      # Proxies in FRONT of this Caddy whose X-Forwarded-For it may believe (space-separated IPs/CIDRs).
+      # Unset = trust nobody (right when Caddy faces the internet). See deploy/proxy/README.md.
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-}
       MAX_BODY_SIZE: ${MAX_BODY_SIZE:-25MB}
       # ACME expiry-notice email — only consumed if you uncomment `email {$ACME_EMAIL}` in the auto-TLS
       # Caddyfile's global block. Left empty by default (an empty `email` arg would make Caddy error,

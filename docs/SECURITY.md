@@ -71,9 +71,10 @@ it. Your edge must set `X-Forwarded-For` to the real peer and **not trust an inb
 Caddy front door does this by default (set `RATE_LIMIT_TRUSTED_HOPS=1` — Caddy is the only proxy; use `2`
 if you chain a CDN/LB in front of it). The same value decides which IP the
 [signal ledger](#-what-agora-records-about-requests) records, so set it identically on the API and
-`@agora/secure-chat`. With a CDN/LB in front of the **bundled Caddy**, `2` is not enough on its own: Caddy also
-needs `servers { trusted_proxies static <ranges> }` (your CDN/LB's address ranges) in its global options, which
-the shipped Caddyfile does not set. Without it the forwarded chain has one entry and the ledger IP is recorded as
+`@agora/secure-chat`. With a CDN/LB in front of the **bundled Caddy**, `2` is not enough on its own: Caddy must also
+be told to trust that proxy, by setting `TRUSTED_PROXIES` on the `proxy` service to the range(s) it connects from
+([how](../deploy/proxy/README.md#plain-http--behind-an-external-tls-terminator)). Unset, Caddy trusts nobody, the
+forwarded chain has one entry, the rate limiter sees every visitor as that proxy, and the ledger IP is recorded as
 empty. Only expose the API through the proxy — never bind it to a public
 interface directly.
 
@@ -400,8 +401,8 @@ A recorded IP is only as trustworthy as the proxy that sets `X-Forwarded-For`
 - If `X-Forwarded-For` is missing, has fewer entries than that, or the chosen entry isn't a valid IP address,
   the IP is stored as **empty**. The ledger never uses `X-Real-IP`, which a client can forge, and never guesses
   from the network connection. (The rate limiter does still fall back to `X-Real-IP`.)
-- **A CDN or load balancer in front of the bundled Caddy** needs Caddy's `trusted_proxies` as well as
-  `RATE_LIMIT_TRUSTED_HOPS=2`, or every IP is recorded as empty
+- **A CDN or load balancer in front of the bundled Caddy** needs `TRUSTED_PROXIES` set on the proxy as well as
+  the right `RATE_LIMIT_TRUSTED_HOPS`, or every IP is recorded as empty
   ([§2](#2-set-the-trusted-proxy--forwarded-headers-correctly)).
 
 ### Known limits

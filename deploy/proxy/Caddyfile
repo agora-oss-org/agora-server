@@ -22,6 +22,22 @@
 	# ACME account email for Let's Encrypt expiry notices (optional; certs issue fine without it).
 	# Uncomment + set, or add `email you@example.com` here:
 	# email {$ACME_EMAIL}
+
+	# Proxies IN FRONT of this Caddy (a CDN, load balancer or another reverse proxy) whose
+	# X-Forwarded-For may be believed. Space-separated addresses / CIDR ranges, e.g.
+	#   TRUSTED_PROXIES="10.0.0.0/24 203.0.113.7"
+	# UNSET (the default) trusts nobody: Caddy discards any incoming X-Forwarded-For and writes one
+	# entry, the address that connected to it — correct when this Caddy is the internet-facing proxy
+	# (RATE_LIMIT_TRUSTED_HOPS=1). With a proxy in front and this unset, the app only ever sees that
+	# proxy's address: rate limiting collapses into one bucket and the signal ledger records no IP.
+	# Set it to the range those proxies CONNECT FROM (on a container network that is the network's
+	# subnet, not the proxy's public address), and raise RATE_LIMIT_TRUSTED_HOPS to the number of
+	# proxies in the chain, this one included.
+	# ⚠️ Only list ranges nobody else can connect from: a client that can reach this Caddy from a
+	# trusted range can forge its own address.
+	servers {
+		trusted_proxies static {$TRUSTED_PROXIES}
+	}
 }
 
 # Loads the (agora-site) snippet so the site block below can `import agora-site`. This Caddyfile AND the

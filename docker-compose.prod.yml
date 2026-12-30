@@ -422,6 +422,9 @@ services:
     image: agoraserver/agora-proxy:${AGORA_TAG:-latest}
     environment:
       SERVER_NAME: ${SERVER_NAME:-localhost}
+      # Proxies in FRONT of this Caddy whose X-Forwarded-For it may believe (space-separated IPs/CIDRs).
+      # Unset = trust nobody (right when Caddy faces the internet). See deploy/proxy/README.md.
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-}
       MAX_BODY_SIZE: ${MAX_BODY_SIZE:-25MB}
       ACME_EMAIL: ${ACME_EMAIL:-}
       # ACME CA endpoint. Defaults to Let's Encrypt STAGING (untrusted certs, but no prod rate-limit risk

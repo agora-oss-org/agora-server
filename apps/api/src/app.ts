@@ -24,6 +24,7 @@ import { relocateHiddenFiles } from "./lib/chat-files.js";
 import { drainPendingEmbeddings } from "./lib/pending-embeddings.js";
 import { hydrateSuspensionIndex } from "@agora/core/lib/suspensions";
 import { countActivity } from "@agora/core/middleware/security-activity";
+import { readBuildVersion } from "@agora/core/lib/build-version";
 import { purgeSecurityLedger } from "@agora/core/lib/security-ledger-purge";
 
 function safeEqual(a: string, b: string): boolean {
@@ -37,6 +38,10 @@ function safeEqual(a: string, b: string): boolean {
 // fork they actually run (set AGORA_SOURCE_URL). Empty string is treated as unset.
 const SOURCE_URL =
   (process.env.AGORA_SOURCE_URL || "").trim() || "https://github.com/jenova-marie/agora-server";
+
+// The release this process was built from (apps/api/package.json), reported by /health. `version` there
+// is the API contract version and stays "v7".
+const BUILD = readBuildVersion(import.meta.url);
 
 export function createApp() {
   const app = new Hono<{ Variables: Variables }>();
@@ -79,7 +84,7 @@ export function createApp() {
   // is secret-gated). No-op unless RATE_LIMIT_MAX / RATE_LIMIT_AUTH_MAX is configured.
   app.use("/v7/*", rateLimit);
 
-  app.get("/health", (c) => c.json({ ok: true, service: "agora", version: "v7", source: SOURCE_URL }));
+  app.get("/health", (c) => c.json({ ok: true, service: "agora", version: "v7", build: BUILD, source: SOURCE_URL }));
   // AGPL §13 source offer: a stable, human-reachable link to the running version's source.
   app.get("/source", (c) => c.redirect(SOURCE_URL, 302));
 

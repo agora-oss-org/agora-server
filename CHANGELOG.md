@@ -276,6 +276,37 @@ For client authors:
   metadata shape). Broken JSON in a field is a `400` instead of being dropped, a malformed id a `400`
   instead of a `500`.
 
+## [0.24.2] - 2026-12-30
+
+### Added
+
+- **`/health` reports the release a service is running.** `@agora/api` and `@agora/secure-chat` add
+  `build` (their own `package.json` version, e.g. `"0.24.2"`) beside the existing `version`, which is
+  the API contract version and stays `"v7"`. Secure-chat includes it in its 503 "still hydrating" body
+  too. Until now neither service said which release it was, so a service left behind on an old image
+  could only be told apart by its behaviour. `/health` is not routed by the bundled proxy, so this is
+  readable from inside the deployment only.
+
+## [0.24.1] - 2026-12-30
+
+### Added
+
+- **`TRUSTED_PROXIES` — tell the bundled Caddy which proxies in front of it to believe.** Space-separated
+  IPs/CIDR ranges, read by the `proxy` service (`servers { trusted_proxies static … }` in the baked
+  Caddyfile; passed through by all three compose files). Unset keeps today's behaviour: Caddy trusts
+  nobody and writes a one-entry `X-Forwarded-For`. Until now a deployment with a CDN, load balancer or
+  another reverse proxy in front had no way to set this short of mounting its own Caddyfile, so the app
+  only saw that proxy's address — rate limiting shared one bucket and the signal ledger recorded no IP.
+  Set it to the range the proxy connects from and raise `RATE_LIMIT_TRUSTED_HOPS` to the number of
+  proxies in the chain, Caddy included.
+
+### Fixed
+
+- **Scorer CI lint no longer depends on which ruff is installed.** `services/scorer/pyproject.toml` had no
+  `select`, so the rule set was the installed ruff's defaults; a newer ruff (0.17) widened them and the
+  `scorer` job failed with 110 errors on unchanged code. The rules are now listed explicitly
+  (`E4`, `E7`, `E9`, `F`).
+
 ## [0.24.0] - 2026-12-29
 
 ### Security
@@ -2863,7 +2894,9 @@ cloud Supabase — no stubbed endpoints remain.
   (`@agora/*`), a repointed fork of `@replyke/core`.
 - Backlog: rate limiting, refresh-token cleanup sweep, RLS write policies, turnkey deploy guide.
 
-[Unreleased]: https://github.com/jenova-marie/agora/compare/v0.24.0...HEAD
+[Unreleased]: https://github.com/jenova-marie/agora/compare/v0.24.2...HEAD
+[0.24.2]: https://github.com/jenova-marie/agora/compare/v0.24.1...v0.24.2
+[0.24.1]: https://github.com/jenova-marie/agora/compare/v0.24.0...v0.24.1
 [0.24.0]: https://github.com/jenova-marie/agora/compare/v0.23.0...v0.24.0
 [0.23.0]: https://github.com/jenova-marie/agora/compare/v0.22.1...v0.23.0
 [0.22.1]: https://github.com/jenova-marie/agora/compare/v0.22.0...v0.22.1

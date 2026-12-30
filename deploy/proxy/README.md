@@ -71,21 +71,27 @@ If something else already terminates TLS (a CDN, a cloud LB, an ingress controll
 `RATE_LIMIT_TRUSTED_HOPS` matched to the number of proxies in front of the app (2 if the external
 terminator chains in front of Caddy).
 
-⚠️ With a CDN/LB in front, the hop count alone is not enough. Caddy must also be told to trust it, in the
-Caddyfile's global options block (the shipped Caddyfile does not set this):
+⚠️ With a CDN/LB/reverse proxy in front, the hop count alone is not enough. Caddy must also be told to
+trust it — set **`TRUSTED_PROXIES`** on the `proxy` service (it feeds `servers { trusted_proxies static … }`
+in the baked Caddyfile):
 
 ```
-{
-	servers {
-		trusted_proxies static <ranges>   # your CDN/LB's address ranges, space-separated
-	}
-}
+TRUSTED_PROXIES=10.0.0.0/24            # space-separated IPs / CIDR ranges
+RATE_LIMIT_TRUSTED_HOPS=2              # proxies in the chain, this Caddy included
 ```
 
-Without it the forwarded chain has one entry, and with `RATE_LIMIT_TRUSTED_HOPS=2` the
-[signal ledger](../../docs/SECURITY.md#how-far-to-trust-the-ip-addresses) records the client IP as empty. Trust only
-the CDN/LB's own ranges. To change the Caddyfile in a prod deploy, mount your copy over the baked one
-([Optional / advanced](#optional--advanced)).
+- **Unset (default): Caddy trusts nobody.** It discards any incoming `X-Forwarded-For` and writes one
+  entry, the address that connected to it. That is right when Caddy faces the internet directly, and
+  wrong behind another proxy: the app then only ever sees that proxy's address, so rate limiting
+  collapses into one shared bucket and the
+  [signal ledger](../../docs/SECURITY.md#how-far-to-trust-the-ip-addresses) records the client IP as empty.
+- **List the range the proxy *connects from*,** which is not always its public address. On a container
+  network (Docker Swarm overlay, a Kubernetes pod network) it is that network's subnet.
+- **Count every proxy.** Each trusted proxy appends the address that connected to it, so with two
+  proxies in front of Caddy the app sees three entries and needs `RATE_LIMIT_TRUSTED_HOPS=3`. Check one
+  real request before relying on it.
+- **Only list ranges nobody else can connect from.** A client that can reach Caddy from a trusted range
+  can forge its own address.
 
 ## Onion / static-cert mode
 

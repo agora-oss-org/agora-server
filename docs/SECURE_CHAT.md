@@ -562,7 +562,8 @@ owned by `@agora/api` (which owns the suspension write endpoints):
 
 Because `@agora/secure-chat` treats Redis as a **hard dependency**, it exposes a **`/health` readiness
 gate** that returns `503` until the index has hydrated on boot — so an *empty* set can never fail open
-(the service won't accept traffic before it knows who is suspended).
+(the service won't accept traffic before it knows who is suspended). Both the 200 and the 503 body carry
+`build`, the release the process was built from.
 
 ---
 

@@ -103,7 +103,8 @@ The `proxy` service is a **Caddy** front door — the single public entrypoint. 
 every service, and adds HSTS + security headers, a body-size cap, and an authoritative
 `X-Forwarded-For`. For a real domain set `SERVER_NAME=your.domain` (DNS → this host so ACME can
 validate on `:80`) and `RATE_LIMIT_TRUSTED_HOPS=1` (the same value for the API and secure-chat: it also
-decides which IP the security ledger records).
+decides which IP the security ledger records). With a CDN, load balancer or another reverse proxy in front
+of Caddy, also set `TRUSTED_PROXIES` to the range it connects from and raise the hop count to match.
 
 - ⚠️ **ACME defaults to Let's Encrypt _staging_** (untrusted certs, but safe against prod rate limits
   while you validate DNS/firewall). Set `ACME_CA=https://acme-v02.api.letsencrypt.org/directory` for

@@ -643,5 +643,6 @@ entrypoint — firewall the now-internal `:4000`/`:4001`/
 agent, attempted email) for `SECURITY_EVENT_RETENTION_DAYS` (default 180) and hourly request counts per
 account and IP for `SECURITY_ACTIVITY_RETENTION_DAYS` (default 90). The bundled `cron` service purges older
 rows daily, but only when `CRON_SECRET` is set. Keep `RATE_LIMIT_TRUSTED_HOPS` equal to your proxy count or
-a wrong or empty IP is recorded. Your privacy notice should cover this: see
+a wrong or empty IP is recorded; with a proxy in front of the bundled Caddy, set `TRUSTED_PROXIES` too
+([how](../deploy/proxy/README.md#plain-http--behind-an-external-tls-terminator)). Your privacy notice should cover this: see
 [What Agora records about requests](SECURITY.md#-what-agora-records-about-requests).
